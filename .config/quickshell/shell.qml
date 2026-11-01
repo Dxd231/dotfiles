@@ -162,6 +162,8 @@ ShellRoot {
 
     KeybindsPanel {}
 
+    Blackboard {}
+
     MangaReader {}
 
     ClawdFloat { player: shell.activePlayer }

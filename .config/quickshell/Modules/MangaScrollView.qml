@@ -15,7 +15,9 @@ Flickable {
     property real zoom: 1
     property bool rtl: true
     readonly property real pageW: baseWidth * zoom
-    readonly property var offs: ML.offsets(pages, pageW)
+    // space between pages, so each rounded page stands on its own
+    property real gap: 8
+    readonly property var offs: ML.offsets(pages, pageW, gap)
     property int currentPage: 0
     // set while a jump is under way, so scrolling past pages on the way doesn't count as reading them
     property bool jumping: false
@@ -124,7 +126,7 @@ Flickable {
                 x: (sheet.width - width) / 2
                 y: fl.offs[index]
                 width: fl.pageW
-                height: fl.offs[index + 1] - fl.offs[index]
+                height: fl.offs[index + 1] - fl.offs[index] - fl.gap
                 Loader {
                     anchors.fill: parent
                     asynchronous: true

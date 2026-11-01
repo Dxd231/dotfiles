@@ -38,6 +38,7 @@ hl.bind(
 	{ description = "Apps: Wallpaper picker" }
 )
 hl.bind(mod .. "+ M", hl.dsp.exec_cmd("qs ipc call manga toggle"), { description = "Apps: Manga reader" })
+hl.bind(mod .. " + B", hl.dsp.exec_cmd("qs ipc call blackboard toggle"), { description = "Apps: Blackboard" })
 hl.bind(
 	mod .. "+ C",
 	hl.dsp.exec_cmd("qs -p .config/quickshell/shell.qml ipc call controlcenter toggle"),

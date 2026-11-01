@@ -290,6 +290,7 @@ hl.layer_rule({
 
 -- Remaining quickshell panels: no compositor animation, the shell animates them itself
 for _, ns in ipairs({
+	"quickshell:blackboard",
 	"quickshell:closing_apps",
 	"quickshell:closing_goodbye",
 	"quickshell:closing_tint",

@@ -1,6 +1,5 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Effects
 import qs
 import qs.Components
 import qs.Services
@@ -87,29 +86,13 @@ Item {
                             full: sv.zoom > 1.3 && cell.index === sv.viewIndex
                             vol: Manga.openVol
                             live: cell.index === sv.viewIndex && !cell.moving
-                            // the receding spread rounds its corners and dims
-                            layer.enabled: cell.moving
-                            layer.smooth: true
-                            layer.effect: MultiEffect {
-                                maskEnabled: true
-                                maskSource: pageMask
-                                maskThresholdMin: 0.5
-                                maskSpreadAtMin: 1.0
-                            }
-                            Item {
-                                id: pageMask
-                                anchors.fill: parent
-                                visible: false
-                                layer.enabled: true
-                                layer.smooth: true
-                                Rectangle {
-                                    anchors.fill: parent
-                                    radius: Motion.shapeLarge * cell.behind
-                                }
-                            }
+                            // pages are rounded; the receding spread rounds more and dims
+                            radius: Motion.shapeLarge + (Motion.shapeExtraLarge - Motion.shapeLarge) * cell.behind
+                            zoom: sv.zoom
                             Rectangle {
                                 anchors.fill: parent
                                 z: 5
+                                radius: parent.radius
                                 color: Colors.scrim
                                 opacity: 0.45 * cell.behind
                                 visible: opacity > 0.005

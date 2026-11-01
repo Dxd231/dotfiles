@@ -54,12 +54,12 @@ function fit(pages, view, areaW, areaH, gap) {
     return { h: h, ws: ars.map(a => a * h) };
 }
 
-// cumulative tops of a column of pages at a width: offs[i] .. offs[i + 1]
-function offsets(pages, width) {
+// cumulative tops of a column of pages at a width: page i spans offs[i] .. offs[i + 1] - gap
+function offsets(pages, width, gap) {
     const a = [0];
     let y = 0;
     for (const p of pages) {
-        y += p && p.w > 0 && p.h > 0 ? width * p.h / p.w : width * 1.42;
+        y += (p && p.w > 0 && p.h > 0 ? width * p.h / p.w : width * 1.42) + (gap || 0);
         a.push(y);
     }
     return a;
