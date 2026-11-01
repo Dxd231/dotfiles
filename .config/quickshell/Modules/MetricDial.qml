@@ -96,10 +96,12 @@ Rectangle {
             Row {
                 anchors.centerIn: parent
                 spacing: 2
-                RollingDigits {
+                StyledText {
                     anchors.verticalCenter: parent.verticalCenter
                     text: String(Math.round(card.percent))
-                    pixelSize: 38
+                    font.pixelSize: 38
+                    font.weight: Font.Bold
+                    font.letterSpacing: 0
                     color: card.level ? card.tone[2] : Colors.on_surface
                 }
                 StyledText {
@@ -118,17 +120,18 @@ Rectangle {
             Layout.fillWidth: true
             spacing: 6
             Repeater {
-                model: card.details
+                // a count, not the array: the array is rebuilt on every stat tick, which would recreate
+                // every pill (replaying Appear) instead of just updating its text
+                model: card.details.length
                 delegate: Rectangle {
                     id: pill
-                    required property var modelData
                     required property int index
-                    readonly property int sev: modelData[2] || 0
+                    readonly property var row: card.details[index] || ["", "", 0]
+                    readonly property int sev: row[2] || 0
                     Appear { delay: 120 + pill.index * 45; lift: 6 }
                     height: 30
-                    property real _w: pillRow.implicitWidth + 24
-                    Behavior on _w { Spring { speed: "fast" } }
-                    width: Math.max(0, _w)
+                    property real valueW: 0
+                    width: pillRow.implicitWidth + 24
                     radius: height / 2
                     color: sev ? card.severityColors(sev)[0] : Colors.surface_container_high
                     Behavior on color { ColorFade {} }
@@ -140,14 +143,26 @@ Rectangle {
                             anchors.verticalCenter: parent.verticalCenter
                             role: "labelMedium"
                             color: sev ? card.severityColors(sev)[1] : Colors.on_surface_variant
-                            text: modelData[0]
+                            text: pill.row[0]
                         }
-                        SwapText {
+                        // reserve the width of the value with every digit as an "8" (the widest), and keep the
+                        // largest seen, so the pill only grows when the value gains a digit, never per tick
+                        StyledText {
+                            id: valueProbe
+                            visible: false
+                            role: "labelLarge"
+                            emphasized: true
+                            text: String(pill.row[1]).replace(/\d/g, "8")
+                            onImplicitWidthChanged: pill.valueW = Math.max(pill.valueW, implicitWidth)
+                            Component.onCompleted: pill.valueW = Math.max(pill.valueW, implicitWidth)
+                        }
+                        StyledText {
                             anchors.verticalCenter: parent.verticalCenter
+                            width: pill.valueW
                             role: "labelLarge"
                             emphasized: true
                             color: sev ? card.severityColors(sev)[1] : Colors.on_surface
-                            value: modelData[1]
+                            text: pill.row[1]
                         }
                     }
                 }

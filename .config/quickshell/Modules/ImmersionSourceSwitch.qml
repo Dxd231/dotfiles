@@ -62,6 +62,7 @@ Item {
                     y: parent.height - 14
                     width: 14
                     height: 14
+                    calmRest: false
                     shapeRest: "star4"
                     shapeActive: "star4"
                     color: Colors.on_surface
@@ -75,6 +76,7 @@ Item {
                     y: 3
                     width: 11
                     height: 11
+                    calmRest: false
                     shapeRest: "sunny"
                     shapeActive: "sunny"
                     color: slot.here ? slot.modelData.on : slot.modelData.c

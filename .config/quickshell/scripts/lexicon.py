@@ -73,6 +73,11 @@ PUNCT_POS = {"補助記号", "記号", "空白"}
 SOUND_KANA = re.compile(r"[あ-おぁ-ぉア-オァ-ォうゔヴッっーんンはひふへほハヒフヘホわワゃャキ]+")
 SOUND_KEEP = {"はい", "いえ", "ええ", "うん", "ほう"}
 RANK = {"unknown": 0, "ignored": 1, "learning": 2, "known": 3}
+KANA_ONLY = re.compile(r"[\u3040-\u309f\u30a0-\u30ffー]+")
+HAS_KANJI = re.compile(r"[\u3400-\u9fff]")
+# JMdict spelling tags that mark a spelling as irregular / rare, so it is never the default form
+ODD_TAGS = {"⚠️", "ateji", "iK", "rK", "oK", "sK", "io", "ik", "gikun"}
+PRIO_TAG = re.compile(r"^(⭐|ichi\d*|news\d*k?|spec\d*|gai\d*|nf\d+)$")
 
 
 def send(obj):
@@ -106,20 +111,42 @@ class Store:
         self.db.execute("create table if not exists cuts(span text primary key, parts text)")
         self.db.execute("create table if not exists picks(surface text, base text, term text, reading text, primary key(surface, base))")
         self.db.commit()
-        self.manual, self.anki = {}, {}
+        # raw rows as the user / Anki wrote them; the dicts below are those rows merged by dictionary entry
+        # (見つける, 見付ける and みつける are one word), see reindex
+        self.canon = lambda term, reading="": term
+        self._mrows = {t: (r or "", s, up or 0) for t, r, s, up in self.db.execute("select term, reading, status, updated from manual")}
+        self._arows = {t: (r or "", s, ivl or 0, lap or 0, due or 0, note or 0)
+                       for t, r, s, ivl, lap, due, note in self.db.execute("select term, reading, status, ivl, lapses, due, note from anki")}
         self.names = {t: f for t, f in self.db.execute("select surface, flag from names")}
         self.cuts = {t: p.split("|") for t, p in self.db.execute("select span, parts from cuts")}
         self.picks = {(s, b): (t, r) for s, b, t, r in self.db.execute("select surface, base, term, reading from picks")}
-        self.readings = {}
-        for t, r, s in self.db.execute("select term, reading, status from manual"):
-            self.manual[t] = s
-            self.readings[t] = r or ""
-        self.card = {}
-        for t, r, s, ivl, lap, due, note in self.db.execute("select term, reading, status, ivl, lapses, due, note from anki"):
-            self.anki[t] = s
-            self.readings.setdefault(t, r or "")
-            self.card[t] = {"ivl": ivl or 0, "lapses": lap or 0, "due": bool(due), "note": note or 0}
+        self.reindex()
+
+    def reindex(self):
+        """Rebuilds manual / anki / card / readings keyed by the canonical spelling of each word. Several rows of one
+        word merge: the newest mark wins, the best card status wins (a younger learning card beats an older one)."""
+        manual, readings = {}, {}
+        for t, (r, s, _up) in sorted(self._mrows.items(), key=lambda kv: kv[1][2]):
+            c = self.canon(t, r)
+            manual[c] = s
+            readings[c] = r
+        anki, card = {}, {}
+        for t, (r, s, ivl, lap, due, note) in self._arows.items():
+            c = self.canon(t, r)
+            row = {"ivl": ivl, "lapses": lap, "due": bool(due), "note": note}
+            old = anki.get(c)
+            if old is None or RANK[s] > RANK[old]:
+                anki[c], card[c] = s, row
+            elif s == old:
+                o = card[c]
+                card[c] = {"ivl": min(o["ivl"], ivl) if s == "learning" else max(o["ivl"], ivl), "lapses": max(o["lapses"], lap),
+                           "due": o["due"] or bool(due), "note": o["note"] or note}
+            readings.setdefault(c, r)
+        self.manual, self.anki, self.card, self.readings = manual, anki, card, readings
         self._index_kana()
+
+    def rows_readings(self):
+        return [r for r, *_ in list(self._mrows.values()) + list(self._arows.values()) if r]
 
     def _index_kana(self):
         # cards written in kana (する, ある) also stand for the kanji headword Yomitan returns (為る, 有る)
@@ -140,13 +167,17 @@ class Store:
 
     def mark(self, term, reading, status):
         with self.lock:
-            if status == "clear":
-                self.manual.pop(term, None)
-                self.db.execute("delete from manual where term=?", (term,))
-            else:
-                self.manual[term] = status
-                self.db.execute("insert or replace into manual values(?,?,?,?)", (term, reading, status, time.time()))
+            c = self.canon(term, reading)
+            # every spelling of the word loses its old mark, so a clear really clears
+            for t in [t for t, (r, _s, _u) in self._mrows.items() if t == term or self.canon(t, r) == c]:
+                self._mrows.pop(t)
+                self.db.execute("delete from manual where term=?", (t,))
+            if status != "clear":
+                now = time.time()
+                self._mrows[c] = (reading or "", status, now)
+                self.db.execute("insert or replace into manual values(?,?,?,?)", (c, reading, status, now))
             self.db.commit()
+            self.reindex()
 
     def set_name(self, surface, flag):
         with self.lock:
@@ -183,26 +214,24 @@ class Store:
             self.db.execute("delete from anki")
             self.db.executemany("insert or replace into anki(term, reading, status, ivl, lapses, due, note) values(?,?,?,?,?,?,?)", rows)
             self.db.commit()
-            self.anki = {r[0]: r[2] for r in rows}
-            for r in rows:
-                self.readings.setdefault(r[0], r[1] or "")
-            self.card = {r[0]: {"ivl": r[3], "lapses": r[4], "due": bool(r[5]), "note": r[6]} for r in rows}
-            self._index_kana()
+            self._arows = {r[0]: (r[1] or "", r[2], r[3] or 0, r[4] or 0, r[5] or 0, r[6] or 0) for r in rows}
+            self.reindex()
 
     def set_anki(self, term, reading, status, card=None):
+        """The cards of one word, as recheck_anki found them: replaces the rows of every spelling of the word."""
         with self.lock:
+            c = self.canon(term, reading)
+            for t in [t for t, (r, *_x) in self._arows.items() if t == term or self.canon(t, r) == c]:
+                self._arows.pop(t)
+                self.db.execute("delete from anki where term=?", (t,))
             if status:
-                c = card or {}
+                k = card or {}
+                row = (reading or "", status, k.get("ivl", 0), k.get("lapses", 0), int(bool(k.get("due"))), k.get("note", 0))
+                self._arows[c] = row
                 self.db.execute("insert or replace into anki(term, reading, status, ivl, lapses, due, note) values(?,?,?,?,?,?,?)",
-                                (term, reading, status, c.get("ivl", 0), c.get("lapses", 0), int(bool(c.get("due"))), c.get("note", 0)))
-                self.anki[term] = status
-                self.card[term] = {"ivl": c.get("ivl", 0), "lapses": c.get("lapses", 0), "due": bool(c.get("due")), "note": c.get("note", 0)}
-            else:
-                self.db.execute("delete from anki where term=?", (term,))
-                self.anki.pop(term, None)
-                self.card.pop(term, None)
+                                (c, reading) + row[1:])
             self.db.commit()
-            self._index_kana()
+            self.reindex()
 
     def reading_of(self, term):
         return self.readings.get(term, "")
@@ -382,7 +411,7 @@ def apply_cuts(words, cuts):
 
 class Yomitan:
     def __init__(self):
-        self.path = os.path.join(STATE, "lookups6.json")
+        self.path = os.path.join(STATE, "lookups7.json")
         self.cache = {}
         self.kanji_cache = {}
         self.up = False
@@ -412,24 +441,139 @@ class Yomitan:
             print("save failed:", e)
 
     @staticmethod
+    def _ranks(entry, term):
+        """(best rank over every spelling, best rank of this spelling's own); 0 = none. JPDB also ranks the kana
+        spelling of a kanji word (displayValue ends in ㋕); that says nothing about how common the kanji word
+        is, so the auto-known rule ignores it."""
+        allr = [f["frequency"] for f in entry.get("frequencies", [])
+                if f.get("frequencyMode") == "rank-based" and isinstance(f.get("frequency"), (int, float))]
+        kana_term = KANA_ONLY.fullmatch(term) is not None
+        own = [f["frequency"] for f in entry.get("frequencies", [])
+               if f.get("frequencyMode") == "rank-based" and isinstance(f.get("frequency"), (int, float))
+               and (kana_term or "㋕" not in str(f.get("displayValue", "")))]
+        return (min(allr) if allr else 0), (min(own) if own else 0)
+
+    @staticmethod
+    def _seq(entry):
+        """JMdict's id of the word: every spelling of it (見つける, 見付ける) carries the same one. 0 = not in JMdict."""
+        for d in entry.get("definitions", []):
+            if d.get("dictionary", "").startswith("JMdict") and d.get("sequences"):
+                return d["sequences"][0]
+        return 0
+
+    @staticmethod
+    def _uk(entry):
+        """JMdict says the word is usually written in kana"""
+        return any(t.get("name") == "uk" for d in entry.get("definitions", []) if d.get("dictionary", "").startswith("JMdict")
+                   for t in d.get("tags", []))
+
+    @staticmethod
     def _summary(entry):
         hw = entry["headwords"][0]
-        ranks = [f["frequency"] for f in entry.get("frequencies", [])
-                 if f.get("frequencyMode") == "rank-based" and isinstance(f.get("frequency"), (int, float))]
         pitch = []
         for p in entry.get("pronunciations", []):
             for x in p.get("pronunciations", []):
                 if x.get("type") == "pitch-accent" and isinstance(x.get("positions"), int):
                     pitch.append(x["positions"])
         chain = [r["name"] for c in entry.get("inflectionRuleChainCandidates", [])[:1] for r in c.get("inflectionRules", [])]
-        # JPDB also ranks the kana spelling of a kanji word (displayValue ends in ㋕); that says nothing about
-        # how common the kanji word is, so the auto-known rule ignores it
-        kana_term = re.fullmatch(r"[\u3040-\u309f\u30a0-\u30ffー]+", hw["term"]) is not None
-        own = [f["frequency"] for f in entry.get("frequencies", [])
-               if f.get("frequencyMode") == "rank-based" and isinstance(f.get("frequency"), (int, float))
-               and (kana_term or "㋕" not in str(f.get("displayValue", "")))]
-        return {"term": hw["term"], "reading": hw["reading"], "freq": min(ranks) if ranks else 0,
-                "rank": min(own) if own else 0, "pitch": pitch[:1], "chain": chain}
+        freq, rank = Yomitan._ranks(entry, hw["term"])
+        return {"term": hw["term"], "reading": hw["reading"], "freq": freq, "rank": rank, "pitch": pitch[:1], "chain": chain}
+
+    # ---- one word, many spellings: groups of entries sharing a JMdict id, cached per reading ----
+
+    def _build_groups(self, reading, entries):
+        """[{seq, uk, canon, terms, freq, rank}] for the JMdict words read `reading`. canon is the default spelling:
+        the best kanji one (priority tags, then frequency, never an irregular one), or the kana reading when JMdict says
+        the word is usually written in kana (する, うるさい), or the only spelling a kana word has."""
+        by = {}
+        for e in entries:
+            h = e["headwords"][0]
+            seq = self._seq(e)
+            if kata_to_hira(h["reading"]) != reading or not seq:      # スゴイ is read すごい
+                continue
+            g = by.setdefault(seq, {"seq": seq, "uk": False, "freq": 0, "rank": 0, "t": {}})
+            g["uk"] = g["uk"] or self._uk(e)
+            allr, own = self._ranks(e, h["term"])
+            for key, v in (("freq", allr), ("rank", own)):
+                if v and (not g[key] or v < g[key]):
+                    g[key] = v
+            if not re.search(r"[\u3040-\u30ff\u3400-\u9fff]", h["term"]):      # １ and 1 are spellings of 一, but not the word
+                continue
+            c = g["t"].setdefault(h["term"], {"tags": set(), "rank": 0})
+            c["tags"].update(t.get("name") for t in h.get("tags", []))
+            if own and (not c["rank"] or own < c["rank"]):
+                c["rank"] = own
+        out = []
+        for g in by.values():
+            terms = list(g["t"])
+            if not terms:
+                continue
+            kanji = [t for t in terms if HAS_KANJI.search(t)]
+            good = [t for t in kanji if not (g["t"][t]["tags"] & ODD_TAGS)] or kanji
+            score = lambda t: (sum(1 for x in g["t"][t]["tags"] if x and PRIO_TAG.match(x)), -(g["t"][t]["rank"] or 10 ** 9))
+            if g["uk"]:
+                canon = reading
+            else:
+                canon = max(good or terms, key=score)
+            out.append({"seq": g["seq"], "uk": g["uk"], "canon": canon, "terms": terms + ([reading] if g["uk"] else []),
+                        "freq": g["freq"], "rank": g["freq"] if g["uk"] else g["rank"]})   # a kana word is as common as its kana spelling
+        return out
+
+    def prime(self, readings):
+        """Looks up the word groups of readings not seen before (one batch request per 40)."""
+        need = [r for r in dict.fromkeys(kata_to_hira(r) for r in readings) if r and "r:" + r not in self.cache]
+        if not need or not self.up:
+            return
+        for i in range(0, len(need), 40):
+            batch = need[i:i + 40]
+            try:
+                res = post(YOMITAN + "/termEntries", {"term": batch}, 30)
+            except Exception as e:
+                print("termEntries (readings) failed:", e)
+                self.up = False
+                return
+            for r in res:
+                rd = batch[r["index"]]
+                self.cache["r:" + rd] = self._build_groups(rd, r.get("dictionaryEntries", []))
+                self.dirty += 1
+        self.save()
+
+    def _group_for(self, reading, term, seq=0):
+        reading = kata_to_hira(reading or "")
+        groups = (self.cache.get("r:" + reading) or []) if reading else []
+        if seq:
+            for g in groups:
+                if g["seq"] == seq:
+                    return g
+        for g in groups:
+            if term in g["terms"]:
+                return g
+        # a kana-only spelling (a dictionary without JMdict ids) of the only word read this way
+        if len(groups) == 1 and KANA_ONLY.fullmatch(term) and kata_to_hira(term) == reading:
+            return groups[0]
+        return None
+
+    def canon_term(self, term, reading=""):
+        g = self._group_for(reading, term)
+        return g["canon"] if g else term
+
+    def variants(self, term, reading=""):
+        """every spelling of the word `term` is a spelling of (the kana one only for a usually-kana word)"""
+        g = self._group_for(reading, term)
+        return list(dict.fromkeys([term] + (g["terms"] if g else [])))
+
+    def finish(self, s, seq=0):
+        """a summary in its canonical spelling, with the frequency of the best spelling of the word"""
+        g = self._group_for(s["reading"], s["term"], seq)
+        if g:
+            s["written"] = s["term"]
+            s["term"] = g["canon"]
+            if not re.search(r"[\u30a0-\u30ff]", g["canon"]):      # スゴイ is read すごい; a katakana word keeps its reading
+                s["reading"] = kata_to_hira(s["reading"])
+            v = [x for x in (s["freq"], g["freq"]) if x]
+            s["freq"] = min(v) if v else 0
+            s["rank"] = g["rank"] or s["rank"]      # the same for every spelling of the word
+        return s
 
     @staticmethod
     def _matches(surface, entries):
@@ -461,7 +605,7 @@ class Yomitan:
         for e in cands:
             h = e["headwords"][0]
             if hint.get("pick"):
-                if (h["term"], h["reading"]) == tuple(hint["pick"]):
+                if (h["term"], h["reading"]) == tuple(hint["pick"]) or self._is_pick(e, hint["pick"]):
                     return e
                 continue
             score = 0
@@ -474,6 +618,11 @@ class Yomitan:
             if score > top:
                 best, top = e, score
         return best
+
+    def _is_pick(self, e, pick):
+        h = e["headwords"][0]
+        g = self._group_for(h["reading"], h["term"], self._seq(e))
+        return g is not None and (g["canon"], kata_to_hira(h["reading"])) == tuple(pick)
 
     @staticmethod
     def _key(surface, hint):
@@ -502,36 +651,60 @@ class Yomitan:
                     print("termEntries failed:", e)
                     self.up = False
                     break
+                pend = []
                 for r in res:
                     s = batch[r["index"]]
                     for k, h in need[s].items():
                         e = self._pick(s, r.get("dictionaryEntries", []), h)
                         e = self._follow(e) if e else e
-                        self.cache[k] = self._summary(e) if e else None
-                        self.dirty += 1
+                        if e:
+                            pend.append((k, self._summary(e), self._seq(e)))
+                        else:
+                            self.cache[k] = None
+                            self.dirty += 1
+                self.prime([sm["reading"] for _k, sm, _q in pend])
+                for k, sm, seq in pend:
+                    self.cache[k] = self.finish(sm, seq)
+                    self.dirty += 1
             self.save()
         return [self.cache.get(k) for k in keys]
 
     def alternates(self, surface):
-        """distinct headwords Yomitan offers for a surface, in its order"""
+        """the words Yomitan offers for a surface, in its order; spellings of one word are one row, in the default spelling"""
         res = post(YOMITAN + "/termEntries", {"term": surface}, 15)
+        ents = list(self._matches(surface, res.get("dictionaryEntries", [])))
+        self.prime([e["headwords"][0]["reading"] for e in ents])
         out, seen = [], set()
-        for e in self._matches(surface, res.get("dictionaryEntries", [])):
+        for e in ents:
             h = e["headwords"][0]
-            if (h["term"], h["reading"]) in seen:
+            g = self._group_for(h["reading"], h["term"], self._seq(e))
+            term = g["canon"] if g else h["term"]
+            if (term, kata_to_hira(h["reading"])) in seen:
                 continue
-            seen.add((h["term"], h["reading"]))
+            seen.add((term, kata_to_hira(h["reading"])))
             chain = [r["name"] for c in e.get("inflectionRuleChainCandidates", [])[:1] for r in c.get("inflectionRules", [])]
-            out.append({"term": h["term"], "reading": h["reading"], "chain": chain})
+            out.append({"term": term, "reading": kata_to_hira(h["reading"]) if g else h["reading"], "chain": chain})
         return out
 
     def entry(self, surface, term, reading):
-        res = post(YOMITAN + "/termEntries", {"term": surface}, 15)
-        ents = res.get("dictionaryEntries", [])
+        """the dictionary entry for a word in its default spelling: an entry written exactly so, else one of its other
+        spellings (JMdict's, preferably, so the glossary is there), else the first Yomitan lists"""
+        ents = post(YOMITAN + "/termEntries", {"term": surface}, 15).get("dictionaryEntries", [])
+        if not any(e["headwords"][0]["term"] == term for e in ents):
+            ents = ents + post(YOMITAN + "/termEntries", {"term": term}, 15).get("dictionaryEntries", [])
+        self.prime([e["headwords"][0]["reading"] for e in ents])
+        best, top = None, 0
         for e in ents:
             h = e["headwords"][0]
-            if h["term"] == term and (not reading or h["reading"] == reading):
-                return e
+            if reading and kata_to_hira(h["reading"]) != kata_to_hira(reading):
+                continue
+            jm = bool(self._seq(e))
+            g = self._group_for(h["reading"], h["term"], self._seq(e))
+            score = 3 if h["term"] == term and jm else 2 if g and g["canon"] == term and jm else 1 if h["term"] == term else 0
+            if score > top:
+                best, top = e, score
+        if best:
+            return best
         return self._follow(ents[0]) if ents else None
 
     def kanji(self, ch):
@@ -719,17 +892,19 @@ def _due_ids(extra=""):
 def recheck_anki(store, term, reading="", rank=0):
     """Re-reads the cards of one word, so a card deleted (or suspended, or matured) in Anki is noticed when the
     word is looked at instead of at the next full sync."""
-    esc = term.replace("\\", "\\\\").replace('"', '\\"').replace("*", "\\*").replace("_", "\\_")
+    spellings = yom.variants(term, reading)          # a card may spell the word any of its ways
     best, card = None, None
     due = _due_ids()
-    for query, wf, rf, kind in ANKI_SOURCES:
-        ids = anki("findCards", query='(%s) "%s:*%s*"' % (query, wf, esc))
-        for c in anki("cardsInfo", cards=ids) if ids else []:
-            if plain(c.get("fields", {}).get(wf, {}).get("value")) != term:
-                continue
-            st = _grade(c, kind)
-            if st and (best is None or RANK[st] > RANK[best]):
-                best, card = st, _card(c, due)
+    for spelling in spellings:
+        esc = spelling.replace("\\", "\\\\").replace('"', '\\"').replace("*", "\\*").replace("_", "\\_")
+        for query, wf, rf, kind in ANKI_SOURCES:
+            ids = anki("findCards", query='(%s) "%s:*%s*"' % (query, wf, esc))
+            for c in anki("cardsInfo", cards=ids) if ids else []:
+                if plain(c.get("fields", {}).get(wf, {}).get("value")) != spelling:
+                    continue
+                st = _grade(c, kind)
+                if st and (best is None or RANK[st] > RANK[best]):
+                    best, card = st, _card(c, due)
     before = store.anki.get(term)
     if best != before or (card and card != store.card.get(term)):
         store.set_anki(term, reading, best, card)
@@ -757,6 +932,8 @@ def sync_anki(store):
                     best[term] = (term, reading, st, k["ivl"], k["lapses"], int(k["due"]), k["note"])
                 elif st == old[2]:                   # several cards of one word: lapses add up, due if any is
                     best[term] = old[:4] + (max(old[4], k["lapses"]), int(old[5] or k["due"]), old[6])
+    if yom.alive():
+        yom.prime([v[1] for v in best.values()])
     store.replace_anki(list(best.values()))
     return {"known": sum(1 for v in best.values() if v[2] == "known"),
             "learning": sum(1 for v in best.values() if v[2] == "learning")}
@@ -766,6 +943,8 @@ def sync_anki(store):
 
 store = Store()
 yom = Yomitan()
+store.canon = yom.canon_term       # rows of one word (見つける / 見付ける / みつける) merge once Yomitan has grouped them
+store.reindex()
 
 
 # ソロ, コンクール: loan words are not tracked (plain, outside the stats) unless a card or a mark of yours says otherwise.
@@ -1396,6 +1575,8 @@ def handle(req):
         if not e:
             return {"error": "no-entry"}
         s = Yomitan._summary(e)
+        yom.prime([s["reading"]])
+        s = yom.finish(s, Yomitan._seq(e))
         s["alts"] = yom.alternates(surface)
         s["freqs"] = [{"dict": f["dictionary"], "value": f.get("displayValue") or str(f.get("frequency", ""))}
                       for f in e.get("frequencies", []) if f.get("headwordIndex", 0) == 0]
@@ -1471,6 +1652,13 @@ def run(req):
     send(res)
 
 
+def warm():
+    """groups the readings of the words already in words.db, so their rows merge by dictionary entry"""
+    if yom.up:
+        yom.prime(store.rows_readings())
+        store.reindex()
+
+
 def main():
     try:
         tagger()
@@ -1478,6 +1666,7 @@ def main():
         send({"ready": False, "error": "fugashi: %s" % e})
         return 1
     send({"ready": True, "yomitan": yom.alive(), "words": store.counts()})
+    threading.Thread(target=warm, daemon=True).start()
     for line in sys.stdin:
         line = line.strip()
         if not line:

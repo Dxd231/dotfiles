@@ -22,6 +22,8 @@ Item {
     property var shapeActive: "star4"
     property bool active: false
     property bool spinning: false
+    property bool calmRest: true
+    property bool hovered: false
     property real spinSpeed: 22
     property color color: Colors.primary_container
     property alias badgeScale: badge.badgeScale
@@ -42,7 +44,7 @@ Item {
 
     onNudgingChanged: {
         if (!nudging)
-            badge._go(active ? shapeActive : shapeRest);
+            badge._go(badge._target());
     }
 
     Shape {
@@ -99,6 +101,8 @@ Item {
         anchors.centerIn: parent
         width: 24
         height: 24
+        calmRest: gb.calmRest
+        hovered: gb.hovered
         shapeRest: gb.shapeRest
         shapeActive: gb.shapeActive
         active: gb.active

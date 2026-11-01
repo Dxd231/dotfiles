@@ -25,7 +25,7 @@ Scope {
     onShowKeyChanged: _restage()
     Timer { id: settleTimer; interval: 600; onTriggered: root.cardsSettled = true }
     property bool pinned: false   // stays open when the pointer leaves
-    property string filter: "all" // all | video (shown as Anime) | book | manga
+    property string filter: "all" // all | video (shown as Anime) | manga | book
     readonly property bool hovering: edgeHover.hovered || panelHover.hovered
 
     // overlays inside the panel: "" | "fix" (pick another AniList entry) | "connect"
@@ -38,6 +38,23 @@ Scope {
     property string showKey: ""
     readonly property var show: showKey === "" ? null : (Immersion.shelfList.find(s => s.key === showKey) || null)
     property real menuX: 0
+    // the menu's rows in groups; unavailable ones are left out rather than greyed
+    readonly property var menuGroups: {
+        const g = menuShown === "card" ? [
+            [{ id: "pin", text: targetPinned ? "Unpin" : "Pin", icon: "push_pin", on: pinKey !== "" }],
+            [
+                { id: "open", text: "Open on AniList", icon: "open_in_new", on: !!AniList.entryFor(alKey(target), alSeason(target)) && kindOf(target) !== "book" },
+                { id: "fix", text: "Fix match…", icon: "edit", on: kindOf(target) !== "book" },
+                { id: "unlink", text: "Unlink", icon: "link_off", on: kindOf(target) !== "book" }
+            ],
+            [{ id: "remove", text: "Remove from shelf", icon: "delete", on: pinKey !== "" }]
+        ] : menuShown === "account" ? [
+            [{ id: "sync", text: "Sync now", icon: "sync", on: true }],
+            [{ id: "out", text: "Disconnect", icon: "logout", on: true }]
+        ] : [];
+        let n = 0;
+        return g.map(x => x.filter(e => e.on).map(e => Object.assign({}, e, { n: n++ }))).filter(x => x.length > 0);
+    }
     property real menuY: 0
     // the menu keeps its entries while the exit animation plays
     property string menuShown: ""
@@ -240,6 +257,7 @@ Scope {
                         open: root.show !== null
                         IconButton {
                             icon: "arrow_back"
+                            style: "tonal"
                             onClicked: root.showKey = ""
                         }
                     }
@@ -261,33 +279,35 @@ Scope {
                         horizontal: true
                         gap: 5
                         open: root.show === null
-                        IconButton {
-                            icon: "push_pin"
-                            checkable: true
-                            checked: root.pinned
-                            onClicked: root.pinned = !root.pinned
-                        }
-                    }
-                    Collapse {
-                        horizontal: true
-                        gap: 5
-                        open: root.show === null
-                        Button {
-                            id: account
-                            size: "xs"
-                            style: "tonal"
-                            icon: "sync"
-                            text: AniList.connected ? AniList.viewer.name : "AniList"
-                            highlighted: root.menu === "account"
-                            onClicked: {
-                                if (!AniList.connected) {
-                                    root.sheet = "connect";
-                                    return;
+                        Row {
+                            spacing: 2
+                            ConnectedButton {
+                                height: 40
+                                icon: "push_pin"
+                                position: "first"
+                                selected: root.pinned
+                                showCheck: false
+                                iconFilled: root.pinned
+                                onClicked: root.pinned = !root.pinned
+                            }
+                            ConnectedButton {
+                                id: account
+                                height: 40
+                                icon: "sync"
+                                text: AniList.connected ? AniList.viewer.name : "AniList"
+                                position: "last"
+                                selected: root.menu === "account"
+                                showCheck: false
+                                onClicked: {
+                                    if (!AniList.connected) {
+                                        root.sheet = "connect";
+                                        return;
+                                    }
+                                    const p = account.mapToItem(panel, 0, account.height + 4);
+                                    root.menuX = Math.min(p.x, panel.width - 208);
+                                    root.menuY = p.y;
+                                    root.menu = "account";
                                 }
-                                const p = account.mapToItem(panel, 0, account.height + 4);
-                                root.menuX = Math.min(p.x, panel.width - 188);
-                                root.menuY = p.y;
-                                root.menu = "account";
                             }
                         }
                     }
@@ -296,24 +316,32 @@ Scope {
                 Collapse {
                     open: root.show === null
                     gap: 12
-                    Row {
-                        spacing: 2
-                        Repeater {
-                            model: [
-                                { id: "all", text: "All", icon: "apps" },
-                                { id: "video", text: "Anime", icon: "movie" },
-                                { id: "book", text: "Book", icon: "menu_book" },
-                                { id: "manga", text: "Manga", icon: "auto_stories" }
-                            ]
-                            ConnectedButton {
-                                required property var modelData
-                                required property int index
-                                height: 36
-                                text: modelData.text
-                                icon: modelData.icon
-                                position: index === 0 ? "first" : index === 3 ? "last" : "middle"
-                                selected: root.filter === modelData.id
-                                onClicked: root.filter = modelData.id
+                    Rectangle {
+                        implicitHeight: 56
+                        radius: Motion.shapeFull
+                        color: Colors.surface_container_high
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.margins: 8
+                            spacing: 2
+                            Repeater {
+                                model: [
+                                    { id: "all", text: "All", icon: "apps" },
+                                    { id: "video", text: "Anime", icon: "movie" },
+                                    { id: "manga", text: "Manga", icon: "auto_stories" },
+                                    { id: "book", text: "Book", icon: "menu_book" }
+                                ]
+                                ConnectedButton {
+                                    required property var modelData
+                                    required property int index
+                                    Layout.fillWidth: true
+                                    Layout.fillHeight: true
+                                    text: modelData.text
+                                    icon: modelData.icon
+                                    position: index === 0 ? "first" : index === 3 ? "last" : "middle"
+                                    selected: root.filter === modelData.id
+                                    onClicked: root.filter = modelData.id
+                                }
                             }
                         }
                     }
@@ -355,8 +383,8 @@ Scope {
                                     root.pinKey = root.show ? Immersion.partId(cell.modelData) : cell.modelData.key;
                                     root.targetPinned = !!cell.modelData.pinned;
                                     root.menuItem = cell.modelData;
-                                    root.menuX = Math.min(p.x, panel.width - 188);
-                                    root.menuY = Math.min(p.y, panel.height - 186);
+                                    root.menuX = Math.min(p.x, panel.width - 208);
+                                    root.menuY = p.y;
                                     root.menu = "card";
                                 } else if (m.button === Qt.MiddleButton) {
                                     // straight to the part the card shows
@@ -422,6 +450,7 @@ Scope {
                                         opacity: !cell.modelData.cover || coverImg.status === Image.Error ? 1 : 0
                                         visible: opacity > 0
                                         Behavior on opacity { Fade {} }
+                                        calmRest: false
                                         shapeRest: root.kindOf(cell.modelData) === "video" ? "clover4" : root.kindOf(cell.modelData) === "manga" ? "pentagon" : "cookie4"
                                         spinning: root.open && tile.hovered
                                         color: Colors.primary_container
@@ -475,16 +504,35 @@ Scope {
                         visible: opacity > 0
                         Behavior on opacity { Fade { speed: "default" } }
                         Behavior on scale { Spring { speed: "default" } }
-                        spacing: 8
-                        Icon {
+                        spacing: 6
+                        ShapeBadge {
                             Layout.alignment: Qt.AlignHCenter
-                            name: "menu_book"
-                            size: 40
-                            color: Colors.on_surface_variant
+                            Layout.preferredWidth: 72
+                            Layout.preferredHeight: 72
+                            shapeRest: "cookie4"
+                            shapeActive: "clover4"
+                            active: root.filter !== "all"
+                            spinning: root.open && root.shown.length === 0
+                            color: Colors.primary_container
+                            Icon {
+                                anchors.centerIn: parent
+                                name: root.filter === "video" ? "movie" : root.filter === "manga" ? "auto_stories" : "menu_book"
+                                size: 32
+                                color: Colors.on_primary_container
+                            }
                         }
                         StyledText {
+                            Layout.alignment: Qt.AlignHCenter
+                            Layout.topMargin: 6
+                            role: "titleMedium"
+                            emphasized: true
+                            text: root.filter === "video" ? "No anime yet" : root.filter === "manga" ? "No manga yet" : root.filter === "book" ? "No books yet" : "Nothing on the shelf yet"
+                            color: Colors.on_surface
+                        }
+                        StyledText {
+                            Layout.alignment: Qt.AlignHCenter
                             role: "bodyMedium"
-                            text: "Nothing watched or read yet"
+                            text: "Watch or read something and it lands here"
                             color: Colors.on_surface_variant
                         }
                     }
@@ -511,12 +559,12 @@ Scope {
                 id: menuCard
                 visible: root.menu !== "" || opacity > 0
                 x: root.menuX
-                y: root.menuY
+                y: Math.min(root.menuY, panel.height - height - 8)
                 Behavior on x { Spring { speed: "fast" } }
                 Behavior on y { Spring { speed: "fast" } }
-                width: 180
+                width: 200
                 height: menuCol.implicitHeight + 16
-                radius: Motion.shapeLarge
+                radius: Motion.shapeExtraLarge
                 color: Colors.surface_container_highest
                 transformOrigin: Item.TopLeft
                 opacity: 0
@@ -544,53 +592,53 @@ Scope {
                     id: menuCol
                     anchors.fill: parent
                     anchors.margins: 8
-                    spacing: 2
+                    spacing: 8
                     Repeater {
-                        model: root.menuShown === "card" ? [
-                            { id: "pin", text: root.targetPinned ? "Unpin" : "Pin", icon: "push_pin", on: root.pinKey !== "" },
-                            { id: "open", text: "Open on AniList", icon: "open_in_new", on: !!AniList.entryFor(root.alKey(root.target), root.alSeason(root.target)) && root.kindOf(root.target) !== "book" },
-                            { id: "fix", text: "Fix match…", icon: "edit", on: root.kindOf(root.target) !== "book" },
-                            { id: "unlink", text: "Unlink", icon: "link_off", on: root.kindOf(root.target) !== "book" },
-                            { id: "remove", text: "Remove from shelf", icon: "delete", on: root.pinKey !== "" }
-                        ] : root.menuShown === "account" ? [
-                            { id: "sync", text: "Sync now", icon: "sync", on: true },
-                            { id: "out", text: "Disconnect", icon: "logout", on: true }
-                        ] : []
-                        Button {
+                        model: root.menuGroups
+                        Column {
+                            id: grp
                             required property var modelData
-                            required property int index
                             width: menuCol.width
-                            size: "xs"
-                            style: "text"
-                            enabled: modelData.on
-                            text: modelData.text
-                            icon: modelData.icon
-                            Appear {
-                                shown: root.menu !== ""
-                                delay: index * 18
-                                lift: 6
-                                from: 0.96
-                            }
-                            onClicked: {
-                                const t = root.target;
-                                root.menu = "";
-                                if (modelData.id === "pin")
-                                    Immersion.togglePin(root.pinKey);
-                                else if (modelData.id === "open")
-                                    AniList.openEntry(root.alKey(t), root.alSeason(t));
-                                else if (modelData.id === "fix")
-                                    root.openFix(t);
-                                else if (modelData.id === "unlink")
-                                    AniList.pin(root.alKey(t), root.alSeason(t), null, root.searchTerm(t), root.alType(t));
-                                else if (modelData.id === "remove") {
-                                    const c = root.menuItem;
-                                    const part = root.kindOf(c) === "video" ? root.partLabel(c) : c.name;
-                                    Immersion.removeFromShelf(root.pinKey, c.last, root.show ? root.showTitle + " " + part : (c.title || c.name));
+                            spacing: 2
+                            Repeater {
+                                model: grp.modelData
+                                MenuItem {
+                                    id: entry
+                                    required property var modelData
+                                    required property int index
+                                    width: grp.width
+                                    text: modelData.text
+                                    icon: modelData.icon
+                                    tone: modelData.id === "remove" || modelData.id === "out" ? "error" : "normal"
+                                    position: grp.modelData.length === 1 ? "only" : index === 0 ? "first" : index === grp.modelData.length - 1 ? "last" : "middle"
+                                    Appear {
+                                        shown: root.menu !== ""
+                                        delay: modelData.n * 18
+                                        lift: 6
+                                        from: 0.96
+                                    }
+                                    onClicked: {
+                                        const t = root.target;
+                                        root.menu = "";
+                                        if (modelData.id === "pin")
+                                            Immersion.togglePin(root.pinKey);
+                                        else if (modelData.id === "open")
+                                            AniList.openEntry(root.alKey(t), root.alSeason(t));
+                                        else if (modelData.id === "fix")
+                                            root.openFix(t);
+                                        else if (modelData.id === "unlink")
+                                            AniList.pin(root.alKey(t), root.alSeason(t), null, root.searchTerm(t), root.alType(t));
+                                        else if (modelData.id === "remove") {
+                                            const c = root.menuItem;
+                                            const part = root.kindOf(c) === "video" ? root.partLabel(c) : c.name;
+                                            Immersion.removeFromShelf(root.pinKey, c.last, root.show ? root.showTitle + " " + part : (c.title || c.name));
+                                        }
+                                        else if (modelData.id === "sync")
+                                            AniList.syncProgress();
+                                        else
+                                            AniList.logout();
+                                    }
                                 }
-                                else if (modelData.id === "sync")
-                                    AniList.syncProgress();
-                                else
-                                    AniList.logout();
                             }
                         }
                     }
@@ -613,10 +661,13 @@ Scope {
                     anchors.margins: 16
                     spacing: 12
 
+                    Appear { shown: root.sheet !== ""; lift: 16; from: 0.96 }
+
                     RowLayout {
                         Layout.fillWidth: true
                         IconButton {
                             icon: "arrow_back"
+                            style: "tonal"
                             onClicked: root.sheet = ""
                         }
                         StyledText {
@@ -632,6 +683,7 @@ Scope {
                     TextField {
                         Layout.fillWidth: true
                         visible: root.lastSheet === "fix"
+                        compact: true
                         label: "Search AniList"
                         leadingIcon: "search"
                         text: root.target ? root.searchTerm(root.target) : ""
@@ -650,10 +702,15 @@ Scope {
                             required property var modelData
                             width: ListView.view.width
                             height: 84
-                            restRadius: Motion.shapeLarge
+                            // the entry this card is matched to now: colour and shape change
+                            readonly property bool current: {
+                                const m = AniList.entryFor(root.alKey(root.target), root.alSeason(root.target));
+                                return !!m && m.id === modelData.id;
+                            }
+                            restRadius: current ? Motion.shapeExtraLarge : Motion.shapeLarge
                             pressedRadius: Motion.shapeMedium
-                            color: Colors.surface_container_high
-                            contentColor: Colors.on_surface
+                            color: current ? Colors.secondary_container : Colors.surface_container_high
+                            contentColor: current ? Colors.on_secondary_container : Colors.on_surface
                             onClicked: {
                                 AniList.pin(root.alKey(root.target), root.alSeason(root.target), hit.modelData.id, root.searchTerm(root.target), root.alType(root.target));
                                 root.sheet = "";
@@ -678,7 +735,7 @@ Scope {
                                         role: "titleSmall"
                                         emphasized: true
                                         text: hit.modelData.native || hit.modelData.romaji
-                                        color: Colors.on_surface
+                                        color: hit.contentColor
                                         elide: Text.ElideRight
                                     }
                                     StyledText {
@@ -698,23 +755,80 @@ Scope {
                                 }
                             }
                         }
-                        StyledText {
+                        LoadingIndicator {
                             anchors.centerIn: parent
-                            visible: parent.count === 0
-                            role: "bodyMedium"
-                            text: AniList.searching ? "Searching…" : "No results"
-                            color: Colors.on_surface_variant
+                            contained: true
+                            opacity: AniList.searching ? 1 : 0
+                            scale: opacity
+                            visible: opacity > 0.01
+                            Behavior on opacity { Fade {} }
+                        }
+                        ColumnLayout {
+                            anchors.centerIn: parent
+                            spacing: 10
+                            opacity: parent.count === 0 && !AniList.searching ? 1 : 0
+                            scale: 0.9 + 0.1 * opacity
+                            visible: opacity > 0.01
+                            Behavior on opacity { Fade {} }
+                            ShapeBadge {
+                                Layout.alignment: Qt.AlignHCenter
+                                Layout.preferredWidth: 56
+                                Layout.preferredHeight: 56
+                                shapeRest: "pentagon"
+                                color: Colors.secondary_container
+                                Icon {
+                                    anchors.centerIn: parent
+                                    name: "search_off"
+                                    size: 26
+                                    color: Colors.on_secondary_container
+                                }
+                            }
+                            StyledText {
+                                Layout.alignment: Qt.AlignHCenter
+                                role: "titleSmall"
+                                emphasized: true
+                                text: "No results"
+                                color: Colors.on_surface
+                            }
                         }
                     }
 
                     // connect
-                    StyledText {
-                        Layout.fillWidth: true
-                        visible: root.lastSheet === "connect"
-                        role: "bodyMedium"
-                        wrapMode: Text.Wrap
-                        color: Colors.on_surface_variant
-                        text: "Create a client at anilist.co/settings/developer with the redirect URL https://anilist.co/api/v2/oauth/pin, paste its ID, authorize, then paste the token AniList shows you."
+                    Repeater {
+                        model: [
+                            "Create a client at anilist.co/settings/developer with the redirect URL https://anilist.co/api/v2/oauth/pin",
+                            "Paste its ID",
+                            "Authorize, then paste the token AniList shows you"
+                        ]
+                        RowLayout {
+                            required property string modelData
+                            required property int index
+                            Layout.fillWidth: true
+                            visible: root.lastSheet === "connect"
+                            spacing: 10
+                            ShapeBadge {
+                                Layout.alignment: Qt.AlignTop
+                                Layout.preferredWidth: 28
+                                Layout.preferredHeight: 28
+                                shapeRest: "cookie4"
+                                color: Colors.secondary_container
+                                StyledText {
+                                    anchors.centerIn: parent
+                                    role: "labelMedium"
+                                    emphasized: true
+                                    text: String(index + 1)
+                                    color: Colors.on_secondary_container
+                                }
+                            }
+                            StyledText {
+                                Layout.fillWidth: true
+                                Layout.alignment: Qt.AlignVCenter
+                                role: "bodyMedium"
+                                wrapMode: Text.Wrap
+                                text: modelData
+                                color: Colors.on_surface_variant
+                            }
+                        }
                     }
                     TextField {
                         id: clientField
@@ -745,11 +859,15 @@ Scope {
                         password: true
                         onAccepted: t => AniList.login(t.trim(), clientField.text.trim())
                     }
-                    StyledText {
+                    RowLayout {
                         visible: root.lastSheet === "connect" && AniList.loginFailed
-                        role: "labelMedium"
-                        text: "AniList didn't accept that token"
-                        color: Colors.error
+                        spacing: 6
+                        Icon { name: "error"; size: 18; color: Colors.error }
+                        StyledText {
+                            role: "labelMedium"
+                            text: "AniList didn't accept that token"
+                            color: Colors.error
+                        }
                     }
                     Button {
                         visible: root.lastSheet === "connect"

@@ -87,6 +87,8 @@ BarChip {
         anchors.verticalCenter: parent.verticalCenter
         width: 24
         height: 24
+        calmRest: true
+        hovered: chip.hovered
         shapeRest: chip.only ? Tasks.shapeFor(chip.only) : "cookie9"
         shapeActive: "sunny"
         active: chip.checked || chip.allDone

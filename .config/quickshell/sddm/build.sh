@@ -13,7 +13,7 @@ for c in WavyRing MorphShape LoadingIndicator RollingDigits Icon Elevation Sprin
          StyledText IconButton StateLayer Clickable ShapeBadge Appear ShapeField; do
     grep -v '^import qs' "$SHELL_DIR/Components/$c.qml" > "$OUT/$c.qml"
 done
-for s in Motion Typography; do
+for s in Motion Typography Shapes; do
     cp "$SHELL_DIR/$s.qml" "$OUT/$s.qml"
 done
 cp "$SRC"/Main.qml "$SRC"/GreeterView.qml "$SRC"/metadata.desktop "$SRC"/theme.conf "$OUT/"
@@ -32,6 +32,7 @@ cat > "$OUT/qmldir" <<'Q'
 singleton Colors state/Colors.qml
 singleton Motion Motion.qml
 singleton Typography Typography.qml
+singleton Shapes Shapes.qml
 singleton IconPaths IconPaths.qml
 Q
 # Icon.qml is the only component that does `import qs.Components`; it is already stripped above.

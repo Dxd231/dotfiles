@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Wrapper to run your custom Quickshell share picker instance
+# xdg-desktop-portal-hyprland screen-share picker (custom_picker_binary in xdph.conf).
+# The choice is made in the running shell (CaptureOverlay in share mode, `qs ipc call capture share`).
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # The shell's recorder (Services/Capture.qml) writes the window it wants to record here just before it
@@ -35,15 +36,50 @@ PY
     fi
 fi
 
-# Ensure symlinks in .share exist
-mkdir -p "$SCRIPT_DIR/.share"
-ln -sfn "$SCRIPT_DIR" "$SCRIPT_DIR/.share/quickshell"
-ln -sfn /usr/share/quickshell-share-picker/lib "$SCRIPT_DIR/.share/lib"
-ln -sfn /usr/share/quickshell-share-picker/fixtures "$SCRIPT_DIR/.share/fixtures"
-ln -sfn ../Colors.qml "$SCRIPT_DIR/Colors.qml"
-ln -sfn ../Motion.qml "$SCRIPT_DIR/Motion.qml"
-ln -sfn ../Typography.qml "$SCRIPT_DIR/Typography.qml"
-ln -sfn ../Components "$SCRIPT_DIR/Components"
+# Ask the running shell. It writes the choice to $out as JSON: screen / window / region / cancel / busy.
+req=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/qs-share.XXXXXX") || exit 1
+trap 'rm -rf "$req"' EXIT
+out="$req/result.json"
+if ! qs ipc call capture share "$out" >/dev/null 2>&1; then
+    # no shell to ask: the stock picker still answers the portal
+    exec quickshell-share-picker "$@"
+fi
+for _ in $(seq 1 1200); do
+    [ -s "$out" ] && break
+    sleep 0.1
+done
+if [ ! -s "$out" ]; then
+    qs ipc call capture cancel >/dev/null 2>&1
+    exit 1
+fi
 
-export QSP_SHARE_DIR="$SCRIPT_DIR/.share"
-exec quickshell-share-picker "$@"
+python3 -I - "$out" <<'PY'
+import json, os, sys
+try:
+    r = json.load(open(sys.argv[1]))
+except (OSError, ValueError):
+    sys.exit(1)
+kind = r.get("kind")
+if kind == "screen":
+    print("[SELECTION]/screen:%s" % r["name"])
+elif kind == "region":
+    print("[SELECTION]/region:%s@%d,%d,%d,%d" % (r["name"], r["x"], r["y"], r["w"], r["h"]))
+elif kind == "window":
+    want = str(r["addr"]).lower().replace("0x", "")
+    for rec in os.environ.get("XDPH_WINDOW_SHARING_LIST", "").split("[HA>]"):
+        try:
+            head, addr = rec.split("[HE>]")
+            if format(int(addr.strip()), "x") == want:
+                print("[SELECTION]/window:%d" % int(head.split("[HC>]")[0]))
+                sys.exit(0)
+        except ValueError:
+            pass
+    sys.exit(1)
+elif kind == "busy":
+    sys.exit(3)
+else:
+    sys.exit(1)
+PY
+rc=$?
+[ "$rc" -eq 3 ] && exec quickshell-share-picker "$@"
+exit "$rc"

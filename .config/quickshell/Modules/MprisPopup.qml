@@ -53,7 +53,7 @@ PanelWindow {
     property int slideDir: 1                 // 1 sends the old text left, -1 right
     property int nextDir: 1                  // set by "previous" so the next change slides the other way
     readonly property var discLobes: [12, 9, 7, 10, 8]
-    readonly property var haloShapes: ["cookie4", "flower", "softBurst", "clover4", "gem", "cookie9"]
+    readonly property var haloShapes: ["cookie4", "flower", "softBurst", "clover4", "squircle", "cookie9"]
     property int trackCount: 0
     property int lobes: 12
     property int fromLobes: 12

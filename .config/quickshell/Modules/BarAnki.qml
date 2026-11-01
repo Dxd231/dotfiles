@@ -40,6 +40,8 @@ BarChip {
         ring: false
         // nothing mined yet today
         nudging: Anki.fresh && Anki.minedToday === 0
+        calmRest: true
+        hovered: chip.hovered
         shapeRest: "cookie9"
         shapeActive: "star4"
         active: chip.checked || chip.nudge

@@ -173,6 +173,7 @@ PanelWindow {
             layoutDirection: Qt.LeftToRight
 
             BarRecording {}
+            BarReplay {}
 
             // CPU + memory
             BarChip {
@@ -283,6 +284,7 @@ PanelWindow {
                     anchors.centerIn: parent
                     width: 24
                     height: 24
+                    calmRest: false
                     shapeRest: "star4"
                     shapeActive: "sunny"
                     // the user asked for this four-point star, so it stays thin at bar size
@@ -329,6 +331,8 @@ PanelWindow {
         property color glyph
         anchors.verticalCenter: parent.verticalCenter
         shapeActive: "sunny"
+        calmRest: true
+        hovered: stats.hovered
         active: stats.checked
         // turns while the popup is open, and while usage is high (faster the higher it is). The speed eases
         // up and down on a spring, and the frame animation only runs while there is some left to turn

@@ -57,11 +57,12 @@ BarPopup {
     // list that reads them would change under the tracker mid-bind and unbind the node inside its own
     // first info callback (a crash while a recorder's capture stream was around)
     readonly property var outStreams: Pipewire.nodes.values.filter(n => n && n.type === PwNodeType.AudioOutStream)
-    readonly property var streams: outStreams.filter(n => !isBlacklisted(n))
+    // shown only once bound (ready), so rows never appear half-filled (wrong name/icon, 0%) and then correct themselves
+    readonly property var streams: outStreams.filter(n => n.ready && !isBlacklisted(n))
 
-    // bind audio params only for what is on screen
+    // streams stay bound even while closed, so the first open already has their properties and volumes
     PwObjectTracker { objects: [win.sink] }
-    PwObjectTracker { objects: win.isOpen ? win.outStreams : [] }
+    PwObjectTracker { objects: win.outStreams }
 
     IpcHandler {
         target: "volumePopup"

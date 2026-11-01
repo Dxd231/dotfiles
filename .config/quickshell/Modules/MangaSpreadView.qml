@@ -28,6 +28,14 @@ Item {
     // a new volume, an offset toggle or a mode switch lands without sliding
     onViewsChanged: Qt.callLater(() => vp.jump(sv.viewIndex))
 
+    // left and right edge of the current view's pages, in this item's coordinates
+    function pageSpan() {
+        const v = views[viewIndex] || [];
+        const s = ML.fit(pages, v, width, height, gap);
+        const w = s.ws.reduce((a, b) => a + b, 0) + gap * Math.max(0, v.length - 1);
+        return { l: (width - w) / 2, r: (width + w) / 2 };
+    }
+
     clip: true
 
     Repeater {

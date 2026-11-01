@@ -35,8 +35,10 @@ Scope {
         margins.right: 24
         exclusiveZone: 0
         visible: root.shown || card.opacity > 0
+        // fixed size: the card's height springs, and resizing the layer surface every frame is what jerks
         implicitWidth: card.width + 16
-        implicitHeight: card.height + 16
+        implicitHeight: 460
+        mask: Region { item: card }
         color: "transparent"
 
         Elevation {
@@ -51,7 +53,8 @@ Scope {
         Rectangle {
             id: card
             x: 8
-            y: 8
+            anchors.bottom: parent.bottom
+            anchors.bottomMargin: 8
             width: 340
             height: col.implicitHeight + 32
             radius: Motion.shapeExtraLarge

@@ -181,6 +181,7 @@ BarPopup {
                     ShapeBadge {
                         Layout.preferredWidth: 36
                         Layout.preferredHeight: 36
+                        calmRest: false
                         shapeRest: tile.modelData.shape
                         shapeActive: tile.modelData.shape
                         color: tile.modelData.first && Anki.streak > 0 ? Colors.tertiary_container : Colors.primary_container

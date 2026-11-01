@@ -47,6 +47,8 @@ Clickable {
         anchors.verticalCenter: parent.verticalCenter
         width: 20
         height: 20
+        calmRest: true
+        hovered: chip.hovered
         shapeRest: chip.modeShapes[Pomodoro.mode]
         shapeActive: "sunny"
         active: chip.checked

@@ -18,6 +18,8 @@ QtObject {
     readonly property var springStandardFastSpatial: springOf(1400, 0.9)
     readonly property var springStandardDefaultSpatial: springOf(700, 0.9)
     readonly property var springStandardSlowSpatial: springOf(300, 0.9)
+    // A landing bounce (a card popping into place, a badge turning in): lively, overshoots a couple of times.
+    readonly property var springLanding: ({ "spring": 3.4, "damping": 0.18 })
 
     // ---- Cubic-bezier equivalents of the springs (for timed/sequenced animations) ----
     readonly property var expressiveFastSpatial: [0.42, 1.67, 0.21, 0.90, 1, 1]

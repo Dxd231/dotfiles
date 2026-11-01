@@ -51,14 +51,24 @@ Flickable {
         goal = clampY(goal + dy);
         sy.target = goal;
     }
+    // an unmapped window has no size and every offset is 0: a jump then would land on the first page
+    readonly property bool sized: pageW > 0 && height > 0
+    onSizedChanged: if (sized) jumpTo(currentPage, false)
     function jumpTo(page, animate) {
+        if (!sized) {
+            currentPage = Math.max(0, Math.min(pages.length - 1, page));
+            return;
+        }
         jumping = true;
         jumpTimer.restart();
         goal = clampY(offs[Math.max(0, Math.min(pages.length - 1, page))]);
         if (animate)
             sy.target = goal;
-        else
+        else {
             sy.jump(goal);
+            // the spring's value may already equal the goal (an unmapped window clamped contentY to 0 behind its back)
+            contentY = goal;
+        }
     }
     Timer { id: jumpTimer; interval: 700; onTriggered: fl.jumping = false }
 
@@ -78,6 +88,9 @@ Flickable {
 
     onContentYChanged: {
         updateNear();
+        // an unmapped window has no size: every offset is 0 and the last page would count as seen
+        if (pageW <= 0 || height <= 0)
+            return;
         const p = ML.pageAt(offs, contentY + height * 0.4);
         if (p !== currentPage) {
             currentPage = p;
@@ -89,6 +102,8 @@ Flickable {
     property real _lastW: pageW
     onOffsChanged: {
         updateNear();
+        if (pageW <= 0)
+            return;
         if (_lastW > 0 && pageW !== _lastW && contentHeight > 0) {
             goal = clampY(contentY * (pageW / _lastW));
             sy.jump(goal);

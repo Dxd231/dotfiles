@@ -53,6 +53,7 @@ BarChip {
                 anchors.centerIn: parent
                 width: 14
                 height: 14
+                calmRest: false
                 shapeRest: "boom"
                 shapeActive: "boom"
                 color: Colors.error
@@ -79,7 +80,7 @@ BarChip {
         }
         RollingDigits {
             anchors.verticalCenter: parent.verticalCenter
-            opacity: Capture.recStopping ? 0 : 1
+            opacity: Capture.recStopping || !Capture.recReady ? 0 : 1
             visible: opacity > 0
             width: implicitWidth * Math.max(0, opacity)
             Behavior on opacity { Fade {} }
@@ -87,16 +88,16 @@ BarChip {
             color: chip.contentColor
             text: chip.clock(Capture.elapsed)
         }
-        // between pressing stop and the file being finished
+        // between the launch and the first bytes, and between pressing stop and the file being finished
         StyledText {
             anchors.verticalCenter: parent.verticalCenter
-            opacity: Capture.recStopping ? 1 : 0
+            opacity: Capture.recStopping || !Capture.recReady ? 1 : 0
             visible: opacity > 0
             Behavior on opacity { Fade {} }
             role: "labelLarge"
             emphasized: true
             color: chip.contentColor
-            text: "Saving…"
+            text: Capture.recStopping ? "Saving…" : "Starting…"
         }
         Icon {
             anchors.verticalCenter: parent.verticalCenter

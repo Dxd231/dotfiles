@@ -172,7 +172,7 @@ BarPopup {
             width: 64
             height: 64
             shapeRest: "cookie4"
-            shapeActive: "gem"
+            shapeActive: "sunny"
             active: win.haveFile && !win.busy && !win.bad && !!win.cur && win.cur.state === "saved"
             busy: win.busy
             color: win.bad ? Colors.error_container : Colors.primary_container

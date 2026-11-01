@@ -131,7 +131,7 @@ Item {
         anchors.rightMargin: word.fontPx * 0.04
         height: word.ulH
         radius: height / 2
-        color: word.status === "learning" ? Colors.secondary : Colors.tertiary
+        color: Lexicon.ulColor(word.status, word.tok ? word.tok.freq || 0 : 0)
         Behavior on color { ColorFade {} }
     }
     WavyUnderline {

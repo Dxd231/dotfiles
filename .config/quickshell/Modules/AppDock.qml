@@ -782,7 +782,7 @@ Scope {
         const p = pins[pinIdx]
         if (!p) return
 
-        dockPreview.close()
+        dockWindowPicker.close()
         const wins = dockRoot.windowsFor(p.id)
         if (wins.length === 0) {
             dockRoot.launchApp(p.raw, p.id)
@@ -823,18 +823,18 @@ Scope {
 
     readonly property bool shouldReveal: dockRoot.dockPinned
         || (dockRoot.hoverToReveal && dockRoot.isHovered)
-        || dockPreview.isOpen
+        || dockWindowPicker.isOpen
         || (dockRoot.launcher && dockRoot.launcher.isOpenLauncher)
         || !dockRoot.hasActiveWindow
 
     property bool expanded: shouldReveal
 
     onShouldRevealChanged: {
-        if (!shouldReveal) dockPreview.close()
+        if (!shouldReveal) dockWindowPicker.close()
     }
 
-    DockPreview {
-        id: dockPreview
+    DockWindowPicker {
+        id: dockWindowPicker
         dockRoot: dockRoot
     }
 
@@ -1152,7 +1152,7 @@ Scope {
                                     dockRoot.lastAppPinActionTime = Date.now();
                                     dockRoot.dockPinned = !dockRoot.dockPinned;
                                 } else {
-                                    dockPreview.close();
+                                    dockWindowPicker.close();
                                     dockRoot.toggleLauncher();
                                 }
                             }
@@ -1182,12 +1182,12 @@ Scope {
                                     else if (cell.canPin || cell.isApp)
                                         dockRoot.pin(cell.appKey, cell.entry?.id ? String(cell.entry.id).replace(/\.desktop$/, "") : cell.rawAppId);
                                 } else if (cell.isPin && !cell.running) {
-                                    dockPreview.close();
+                                    dockWindowPicker.close();
                                     dockRoot.launchApp(cell.rawAppId, cell.appKey);
                                 } else if ((cell.isPin || cell.isApp) && cell.wins.length > 1) {
-                                    dockPreview.toggleFor(cell);
+                                    dockWindowPicker.toggleFor(cell);
                                 } else {
-                                    dockPreview.close();
+                                    dockWindowPicker.close();
                                     dockRoot.focusToplevel(cell.isWin ? cell.tl : cell.wins[0]);
                                 }
                             }
@@ -1260,7 +1260,7 @@ Scope {
 
                             // M3 plain tooltip
                             Rectangle {
-                                readonly property bool shown: appButton.hovered && !(dockPreview.isOpen && dockPreview.targetAppKey === cell.appKey)
+                                readonly property bool shown: appButton.hovered && !(dockWindowPicker.isOpen && dockWindowPicker.targetAppKey === cell.appKey)
                                 anchors.bottom: parent.top
                                 anchors.bottomMargin: 22
                                 anchors.horizontalCenter: parent.horizontalCenter

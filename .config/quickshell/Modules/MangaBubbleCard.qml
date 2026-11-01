@@ -204,6 +204,13 @@ Item {
                  mtitle: v ? v.series + " " + v.title : "", mpage: m.idx + 1 };
     }
 
+    // the context of the i-th token of a row of the shown bubble
+    function wordCtx(row, i) {
+        const j = row.map(t => t.s);
+        return Object.assign({ prefix: j.slice(0, i).join(""), suffix: j.slice(i + 1).join(""),
+                 flat: shownCur ? shownCur.text : "", start: -1, toks: row, index: i }, mangaCtx());
+    }
+
     // ---- the word ----
     property var popTok: null
     property rect popAnchor: Qt.rect(0, 0, 0, 0)
@@ -507,11 +514,7 @@ Item {
                             tok: modelData
                             fontPx: card.fontPx
                             active: root.popOpen && root.popTok !== null && root.popTok.key === modelData.key
-                            function ctx() {
-                                const j = line.modelData.map(t => t.s);
-                                return Object.assign({ prefix: j.slice(0, index).join(""), suffix: j.slice(index + 1).join(""),
-                                         flat: root.shownCur ? root.shownCur.text : "", start: -1, toks: line.modelData, index: index }, root.mangaCtx());
-                            }
+                            function ctx() { return root.wordCtx(line.modelData, index); }
                             onPointerIn: where => root.wordEnter(modelData, where, ctx())
                             onPointerOut: root.wordLeave(modelData)
                             onClicked: where => root.wordClick(modelData, where, ctx())
@@ -565,7 +568,45 @@ Item {
         onKanjiOpened: root.popPinned = true
         onPicked: s => Lexicon.mark(popup.tok, s)
         onCloseRequested: root.closeWord()
-        // another entry was chosen: the line is cut again; the simplest honest answer is to close
-        onRetargetRequested: root.closeWord()
+        // another entry was chosen: the bubble is cut again and the card follows the word once the cut is in
+        onRetargetRequested: surface => root._retarget = surface
+    }
+
+    property string _retarget: ""
+    Connections {
+        target: Lexicon
+        function onReparsed(sf) {
+            // cached cuts holding the word are stale, in every bubble
+            for (const k of Object.keys(root._seg))
+                if (k.indexOf(sf) >= 0)
+                    delete root._seg[k];
+            const c = root.shownCur;
+            if (!c || !root.open)
+                return;
+            const retarget = root._retarget === sf && root.popOpen;
+            root._retarget = "";
+            Lexicon.segmentText(c.text, rows => {
+                // the pointer may have moved to another bubble or text while the words were cut
+                const cur = root.shownCur;
+                if (!cur || cur.key !== c.key || cur.text !== c.text)
+                    return;
+                root._seg[c.key + "|" + c.text] = rows;
+                root.rows = rows;
+                if (!retarget)
+                    return;
+                for (const row of rows) {
+                    const i = row.findIndex(t => t.k === "word" && t.s === sf);
+                    if (i < 0)
+                        continue;
+                    const ctx = root.wordCtx(row, i);
+                    root.popCtx = ctx;
+                    root.popTok = row[i];
+                    Lexicon.focusTok = row[i];
+                    Lexicon.focusCtx = ctx;
+                    return;
+                }
+                root.closeWord();
+            });
+        }
     }
 }

@@ -16,6 +16,8 @@ Item {
 
     implicitWidth: 48
     implicitHeight: 48
+    // shrinks with a box smaller than 48 so the shape never spills out of (and gets clipped by) it
+    readonly property real _k: Math.max(0, Math.min(1, Math.min(width, height) / 48))
 
     // the spec's sequence, by name
     readonly property var seq: ["softBurst", "cookie9", "pentagon", "pill", "sunny", "cookie4", "oval"]
@@ -51,6 +53,7 @@ Item {
         anchors.centerIn: parent
         width: 38
         height: 38
+        scale: indicator._k
         // extra quarter turn per morph, on top of the continuous spin
         rotation: indicator.spin + (indicator.shape + indicator.morph) * 90
         preferredRendererType: Shape.CurveRenderer

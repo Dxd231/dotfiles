@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import QtQuick.Layouts
 import Quickshell
 import Quickshell.Io
 import Quickshell.Services.Pipewire
@@ -7,8 +8,8 @@ import Quickshell.Wayland
 import qs
 import qs.Components
 
-// Volume OSD: floating surface with an M3 Expressive medium slider (inset icon),
-// mute toggle and a shortcut to the full mixer.
+// Volume OSD: one pill with a morphing mute badge, an M3 Expressive medium slider,
+// a big percentage and a shortcut to the full mixer.
 Scope {
     id: osd
 
@@ -23,6 +24,8 @@ Scope {
     readonly property real maxVolume: ceiling > 1 || (audio && audio.volume > 1) ? 1.5 : 1
     readonly property real volume: audio ? Math.max(0, Math.min(maxVolume, audio.volume)) : 0
     readonly property bool muted: audio ? audio.muted : false
+    // muted or turned all the way down: the badge shows both the same way
+    readonly property bool silent: muted || volume <= 0
 
     property bool shown: false
     property bool ready: false // suppress the OSD for volume events fired during startup
@@ -53,7 +56,15 @@ Scope {
 
     Connections {
         target: osd.audio
-        function onVolumeChanged() { if (osd.ready) osd.show(); }
+        function onVolumeChanged() {
+            if (!osd.ready)
+                return;
+            osd.show();
+            if (!osd.muted) {
+                badge.badgeScale = 1.12;
+                pulseBack.restart();
+            }
+        }
         function onMutedChanged() { if (osd.ready) osd.show(); }
     }
 
@@ -88,7 +99,7 @@ Scope {
             id: surface
             x: 16
             y: 8
-            width: 420
+            width: 460
             height: 72
             radius: Motion.shapeExtraLarge
             color: Colors.surface_container
@@ -103,17 +114,69 @@ Scope {
                 onHoveredChanged: if (!hovered) hideTimer.restart()
             }
 
-            Row {
-                anchors.centerIn: parent
-                spacing: 8
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: 12
+                anchors.rightMargin: 12
+                spacing: 12
+
+                // mute: the badge morphs to a calm squircle and greys out while muted
+                Clickable {
+                    id: muteButton
+                    Layout.alignment: Qt.AlignVCenter
+                    implicitWidth: 48
+                    implicitHeight: 48
+                    color: "transparent"
+                    restRadius: Motion.shapeFull
+                    pressedRadius: Motion.shapeMedium
+                    onClicked: {
+                        if (osd.audio)
+                            osd.audio.muted = !osd.audio.muted;
+                    }
+
+                    ShapeBadge {
+                        id: badge
+                        anchors.fill: parent
+                        shapeRest: osd.volume > 1 ? "sunny" : "cookie4"
+                        shapeActive: "squircle"
+                        active: osd.muted
+                        color: osd.silent ? Colors.error_container : osd.volume > 1 ? Colors.tertiary_container : Colors.primary_container
+                        Behavior on color { ColorFade {} }
+
+                        // the shape turns like a knob with the level (half a turn per 100%), settling with overshoot
+                        property real knob: osd.silent ? 0 : osd.volume * 180
+                        Behavior on knob { Spring { speed: "default" } }
+                        turn: knob
+
+                        // silent (muted or at 0): it keeps turning like the workspace shape; the speed eases up and
+                        // down on a spring so it never snaps
+                        property real spinTarget: osd.silent ? 90 : 0
+                        property real spinNow: spinTarget
+                        Behavior on spinNow { Spring { speed: "slow" } }
+                        spinSpeed: Math.max(0, spinNow)
+                        spinning: spinTarget > 0 || spinNow > 0.5
+
+                        Timer {
+                            id: pulseBack
+                            interval: 120
+                            onTriggered: badge.badgeScale = 1
+                        }
+
+                        Icon {
+                            anchors.centerIn: parent
+                            size: 24
+                            name: osd.muted ? "volume_off" : osd.volume <= 0 ? "volume_mute" : osd.volume < 0.5 ? "volume_down" : "volume_up"
+                            color: osd.silent ? Colors.on_error_container : osd.volume > 1 ? Colors.on_tertiary_container : Colors.on_primary_container
+                        }
+                    }
+                }
 
                 Slider {
                     id: slider
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: 268
+                    Layout.fillWidth: true
+                    Layout.alignment: Qt.AlignVCenter
                     size: "m"
                     to: osd.maxVolume
-                    icon: osd.muted ? "volume_off" : osd.volume <= 0 ? "volume_mute" : osd.volume < 0.5 ? "volume_down" : "volume_up"
                     value: osd.muted ? 0 : osd.volume
                     activeColor: osd.muted ? Colors.outline : osd.volume > 1 ? Colors.tertiary : Colors.primary
                     onMoved: v => {
@@ -123,31 +186,44 @@ Scope {
                     onPressedChanged: if (!pressed) hideTimer.restart()
                 }
 
+                // big percentage in a fixed slot; "Off" cross-fades with the digits while muted
                 Item {
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: 48
-                    height: pct.implicitHeight
-                    // the digits roll as the volume moves
-                    RollingDigits {
-                        id: pct
+                    Layout.alignment: Qt.AlignVCenter
+                    Layout.preferredWidth: 72
+                    Layout.preferredHeight: pct.implicitHeight
+
+                    Row {
                         anchors.centerIn: parent
-                        pixelSize: 14
-                        weight: Font.Medium
-                        color: Colors.on_surface_variant
-                        text: osd.muted ? "Off" : String(Math.round(osd.volume * 100))
+                        spacing: 2
+                        opacity: osd.muted ? 0 : 1
+                        Behavior on opacity { Fade {} }
+
+                        RollingDigits {
+                            id: pct
+                            pixelSize: 22
+                            weight: Font.Bold
+                            color: osd.volume > 1 ? Colors.tertiary : Colors.on_surface
+                            text: String(Math.round(osd.volume * 100))
+                        }
+                        StyledText {
+                            y: pct.height - height - 3
+                            role: "labelLarge"
+                            color: Colors.on_surface_variant
+                            text: "%"
+                        }
+                    }
+                    StyledText {
+                        anchors.centerIn: parent
+                        role: "titleLarge"
+                        color: Colors.error
+                        text: "Off"
+                        opacity: osd.muted ? 1 : 0
+                        Behavior on opacity { Fade {} }
                     }
                 }
 
                 IconButton {
-                    anchors.verticalCenter: parent.verticalCenter
-                    icon: osd.muted ? "volume_off" : "volume_up"
-                    style: "tonal"
-                    checkable: true
-                    checked: osd.muted
-                    onClicked: if (osd.audio) osd.audio.muted = !osd.audio.muted
-                }
-                IconButton {
-                    anchors.verticalCenter: parent.verticalCenter
+                    Layout.alignment: Qt.AlignVCenter
                     icon: "tune"
                     onClicked: {
                         if (osd.volumePopup)

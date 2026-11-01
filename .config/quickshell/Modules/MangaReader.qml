@@ -16,7 +16,7 @@ import "../Components/MangaLayout.js" as ML
 //
 // Keys: ←/→ or Space turn pages (j/k, PgUp/PgDn scroll), Home/End, 1 2 3 or m pick the mode, o shifts the
 // spread pairing, d flips the direction, + - 0 zoom, [ ] page width when scrolling, l library, n/p next and
-// previous volume, Esc closes. Click the left/right third to turn, double-click the middle to zoom.
+// previous volume, Esc closes. Click the margin beside the page to turn, double-click the page to zoom.
 PanelWindow {
     id: win
 
@@ -36,6 +36,7 @@ PanelWindow {
     property int offset: 0
     property real widthPct: 0.5         // scroll mode: page width as a share of the screen
     property int page: 0
+    property int mark: 0                // the page last saved as progress: where a resume in scroll mode goes back to
     property bool libOpen: false
     property bool endShown: false
     property real extractFrac: -1       // 0..1 while an archive unpacks
@@ -163,9 +164,13 @@ PanelWindow {
             furthest = r.progress ? r.progress.max : 0;
             offset = r.prefs && r.prefs.offset ? r.prefs.offset : 0;
             page = r.progress && !r.progress.finished ? Math.min(r.progress.page, Math.max(0, r.pages.length - 1)) : 0;
+            mark = page;
             resetZoom();
             turns = 0;
             Manga.ocrFocus(r.vol, page);
+            // the scroll view was made before the saved page was known
+            if (mode === "scroll")
+                Qt.callLater(() => { if (scrollLoader.item) scrollLoader.item.jumpTo(page, false); });
             Qt.callLater(() => { loaded = true; });
         }
     }
@@ -209,8 +214,13 @@ PanelWindow {
             case "resume":
                 // back from the background: the same book and page, the page text read from here on
                 win.libOpen = false;
-                if (win.vol)
+                if (win.vol) {
                     Manga.ocrFocus(win.vol.vol, win.page);
+                    if (win.mode === "scroll") {
+                        win.page = win.mark;
+                        Qt.callLater(() => { if (scrollLoader.item) scrollLoader.item.jumpTo(win.mark, false); });
+                    }
+                }
                 break;
             case "next": win.next(); break;
             case "prev": win.prev(); break;
@@ -403,13 +413,14 @@ PanelWindow {
         const done = mode === "scroll" ? page >= pages.length - 1 : viewIndex >= views.length - 1;
         Manga.request({ op: "progress", vol: vol.vol, page: lastOfView, finished: done });
         furthest = Math.max(furthest, lastOfView);
+        mark = lastOfView;
         // the text of the pages ahead is read first
         Manga.ocrFocus(vol.vol, page);
     }
     onPageChanged: {
         bubbleLayer.closeAll();
         lastInput = Date.now();
-        if (loaded) {
+        if (loaded && active) {
             turns++;
             saveSoon.restart();
         }
@@ -443,7 +454,14 @@ PanelWindow {
     onZoomChanged: bubbleLayer.closeAll()
     onPanXChanged: bubbleLayer.closeAll()
     onPanYChanged: bubbleLayer.closeAll()
-    onLibOpenChanged: bubbleLayer.closeAll()
+    onLibOpenChanged: {
+        bubbleLayer.closeAll();
+        // the chrome starts hidden on the way in and out; the pointer brings it back
+        chrome.topOn = false;
+        chrome.botOn = false;
+        chrome.topTimer.stop();
+        chrome.botTimer.stop();
+    }
     function liveState() {
         return { zoomV: zoomV, panXV: panXV, panYV: panYV, viewPos: spreadLoader.item ? spreadLoader.item.viewPos : -1,
                  contentY: scrollLoader.item ? scrollLoader.item.contentY : -1 };
@@ -469,6 +487,8 @@ PanelWindow {
                     bubbleLayer.closeAll();
                 else if (win.zoom > 1.001)
                     win.resetZoom();
+                else if (win.libOpen && library.selVol >= 0)
+                    library.selVol = -1;
                 else if (win.libOpen && win.vol)
                     win.libOpen = false;
                 else
@@ -487,13 +507,12 @@ PanelWindow {
                     bubbleLayer.mine();
                 else if (k === Qt.Key_F)
                     Lexicon.cycleFurigana();
+                else if (k === Qt.Key_G)
+                    Lexicon.cycleFocus();
                 else
                     ok = false;
             } else if (win.libOpen) {
-                if (k === Qt.Key_Return || k === Qt.Key_Enter)
-                    library.continueHero();
-                else
-                    ok = false;
+                ok = library.key(ev);
             } else if (k === Qt.Key_Left) {
                 if (win.pageMode) win.rtl ? win.next() : win.prev();
                 else ok = false;
@@ -554,11 +573,15 @@ PanelWindow {
         // a hover handler hides the pointer from every item below it, so on the chrome it would blind the bubbles on the pages
         HoverHandler {
             id: hov
+            onHoveredChanged: if (!hovered) {
+                if (chrome.botOn) chrome.botTimer.restart();
+                if (chrome.topOn) chrome.topTimer.restart();
+            }
             onPointChanged: {
                 const y = point.position.y;
                 win.lastInput = Date.now();
-                if (y < 96) { chrome.topOn = true; chrome.topTimer.stop(); } else if (chrome.topOn) chrome.topTimer.restart();
-                if (y > chrome.height - 150) { chrome.botOn = true; chrome.botTimer.stop(); } else if (chrome.botOn) chrome.botTimer.restart();
+                if (y < 96) { chrome.topOn = true; chrome.topTimer.restart(); } else if (chrome.topOn) chrome.topTimer.restart();
+                if (y > chrome.height - 150) { chrome.botOn = true; chrome.botTimer.restart(); } else if (chrome.botOn) chrome.botTimer.restart();
             }
         }
 
@@ -608,6 +631,8 @@ PanelWindow {
                         baseWidth: Math.min(stage.width, stage.width * win.widthPct)
                         zoom: win.zoom
                         onPageSeen: p => {
+                            if (!win.active)
+                                return;
                             win.page = p;
                             win.lastInput = Date.now();
                         }
@@ -669,23 +694,27 @@ PanelWindow {
             Timer { id: wheelCool; interval: 220 }
             TapHandler {
                 enabled: win.pageMode && !win.libOpen
+                // -1 = the margin left of the page(s), 1 = right of them, 0 = on them (or zoomed in)
+                function side(x) {
+                    const sv = spreadLoader.item;
+                    if (win.zoom > 1.001 || !sv)
+                        return 0;
+                    const s = sv.pageSpan();
+                    return x < s.l ? -1 : (x > s.r ? 1 : 0);
+                }
                 onTapped: pt => {
-                    const x = pt.position.x, w = stage.width;
-                    if (win.zoom > 1.001 || (x >= w / 3 && x <= w * 2 / 3))
-                        return;
-                    const left = x < w / 3;
-                    (left === win.rtl) ? win.next() : win.prev();
+                    const sd = side(pt.position.x);
+                    if (sd !== 0)
+                        ((sd < 0) === win.rtl) ? win.next() : win.prev();
                 }
                 onSingleTapped: pt => {
-                    const x = pt.position.x, w = stage.width;
-                    if (win.zoom > 1.001 || (x >= w / 3 && x <= w * 2 / 3))
+                    if (side(pt.position.x) === 0)
                         chrome.toggle();
                 }
                 onDoubleTapped: pt => {
-                    const x = pt.position.x, w = stage.width;
                     if (win.zoom > 1.001)
                         win.setZoom(1);
-                    else if (x >= w / 3 && x <= w * 2 / 3)
+                    else if (side(pt.position.x) === 0)
                         win.setZoom(2.5, pt.position.x, pt.position.y);
                 }
             }
@@ -719,17 +748,37 @@ PanelWindow {
         Item {
             id: chrome
             anchors.fill: parent
-            property bool pinned: false
             property bool topOn: false
             property bool botOn: false
-            function toggle() { pinned = !pinned; }
+            // nothing is pinned: a tap shows both bars for a moment, then they follow the pointer; a tap while they show hides them
+            function toggle() {
+                const show = !(topOn || botOn);
+                topOn = show;
+                botOn = show;
+                if (show) {
+                    topHide.restart();
+                    botHide.restart();
+                } else {
+                    topHide.stop();
+                    botHide.stop();
+                }
+            }
             property alias topTimer: topHide
             property alias botTimer: botHide
-            Timer { id: topHide; interval: 1500; onTriggered: chrome.topOn = false }
-            Timer { id: botHide; interval: 1500; onTriggered: chrome.botOn = false }
+            // the timers re-check where the pointer is when they fire, so a missed pointer event can't leave a bar stuck
+            Timer {
+                id: topHide
+                interval: 1500
+                onTriggered: if (hov.hovered && hov.point.position.y < 96) restart(); else chrome.topOn = false
+            }
+            Timer {
+                id: botHide
+                interval: 1500
+                onTriggered: if (scrub.dragging || (hov.hovered && hov.point.position.y > chrome.height - 150)) restart(); else chrome.botOn = false
+            }
 
-            readonly property bool showTop: (pinned || topOn) && win.vol !== null
-            readonly property bool showBot: (pinned || botOn) && win.vol !== null && !win.libOpen
+            readonly property bool showTop: topOn && win.vol !== null
+            readonly property bool showBot: botOn && win.vol !== null && !win.libOpen
 
             Rectangle {
                 id: topBar
@@ -746,6 +795,9 @@ PanelWindow {
                 height: implicitHeight
                 radius: Motion.shapeExtraLarge
                 color: Colors.surface_container
+
+                // a click on the pill's own surface must not reach the page's tap handler (it would pin the bars)
+                MouseArea { anchors.fill: parent; z: -1 }
 
                 RowLayout {
                     id: bar
@@ -839,7 +891,9 @@ PanelWindow {
                 rtl: win.rtl
                 bookmarks: win.bookmarks
                 furthest: win.furthest
+                MouseArea { anchors.fill: parent; z: -1 }
                 onSeek: p => win.goPage(p)
+                onDraggingChanged: if (!dragging) chrome.botTimer.restart()
             }
 
             // unpacking an archive
@@ -855,6 +909,7 @@ PanelWindow {
                 visible: opacity > 0.01
                 Behavior on y { Spring {} }
                 Behavior on opacity { Fade {} }
+                MouseArea { anchors.fill: parent; z: -1 }
                 StyledText {
                     id: label
                     anchors.centerIn: parent

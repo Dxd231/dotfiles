@@ -11,6 +11,13 @@ Clickable {
     property string icon
     property string position: "middle" // first | middle | last | only
     property bool selected: false
+    // shortcut shown as a keycap after the label
+    property string key
+    // a selected segment swaps its icon for a check; false keeps the icon (toolbar actions)
+    property bool showCheck: true
+    property bool iconFilled: false
+    // tonal | primary (a filled call-to-action)
+    property string tone: "tonal"
 
     readonly property real _outer: height / 2
     property real _inner: selected ? height / 2 : pressed ? Motion.shapeExtraSmall : Motion.shapeSmall
@@ -26,8 +33,8 @@ Clickable {
     bottomLeftRadius: position === "first" || position === "only" ? _outer : _inner
     topRightRadius: position === "last" || position === "only" ? _outer : _inner
     bottomRightRadius: position === "last" || position === "only" ? _outer : _inner
-    color: selected ? Colors.secondary : Colors.secondary_container
-    contentColor: selected ? Colors.on_secondary : Colors.on_secondary_container
+    color: tone === "primary" ? Colors.primary : selected ? Colors.secondary : Colors.secondary_container
+    contentColor: tone === "primary" ? Colors.on_primary : selected ? Colors.on_secondary : Colors.on_secondary_container
 
     Row {
         id: row
@@ -36,18 +43,25 @@ Clickable {
         Icon {
             visible: segment.icon !== ""
             anchors.verticalCenter: parent.verticalCenter
-            name: segment.selected ? "check" : segment.icon
+            name: segment.selected && segment.showCheck ? "check" : segment.icon
+            filled: segment.iconFilled
             size: 18
             color: segment.contentColor
             fadeColor: false
         }
-        StyledText {
+        SwapText {
             visible: segment.text !== ""
             anchors.verticalCenter: parent.verticalCenter
             role: "labelLarge"
-            text: segment.text
+            value: segment.text
             color: segment.contentColor
             fadeColor: false
+        }
+        KeyCap {
+            visible: segment.key !== ""
+            anchors.verticalCenter: parent.verticalCenter
+            text: segment.key
+            tint: segment.contentColor
         }
     }
 }

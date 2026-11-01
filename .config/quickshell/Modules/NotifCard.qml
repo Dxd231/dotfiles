@@ -214,6 +214,7 @@ Item {
                 Layout.alignment: Qt.AlignTop
                 Layout.preferredWidth: 40
                 Layout.preferredHeight: 40
+                calmRest: false
                 shapeRest: card.avatarShape
                 shapeActive: card.avatarShape
                 spinning: card.isPopup || card.hovered

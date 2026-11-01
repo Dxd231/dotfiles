@@ -29,9 +29,12 @@ Item {
         return null;
     }
     property int hoverVol: -1
+    // the card picked with the keys (-1 = none) and when a key last moved it
+    property int selVol: -1
+    property real lastKey: 0
     onHoverVolChanged: if (hoverVol >= 0) { focusVol = hoverVol; focusTurn += 1; }
     onHeroChanged: if (hoverVol < 0 && hero) focusVol = hero.vol.id
-    onShownChanged: if (shown && hero) { hoverVol = -1; focusVol = hero.vol.id; }
+    onShownChanged: if (shown && hero) { hoverVol = -1; selVol = -1; focusVol = hero.vol.id; }
 
     function pct(v) { return v.finished ? 1 : v.started && v.pages > 0 ? Math.min(1, (v.max + 1) / v.pages) : 0; }
     function seriesPct(s) {
@@ -226,27 +229,65 @@ Item {
                     sy.target = rowsView.snapY((sy.moving ? sy.target : rowsView.contentY) - Math.sign(d) * rowsView.rowPitch);
                 }
             }
-            // drag to scroll, with a fling on letting go
+            // one drag handler for both directions: it locks to the first axis that moves, so a wobbly sideways swipe
+            // can't turn into a vertical one. Sideways drives the row under the press, vertical the column.
+            property int dragAxis: 0        // 0 undecided, 1 sideways, 2 vertical
+            readonly property bool dragging: dragAxis !== 0
+            property var dragRow: null
+            property real dragStartY: 0
+            // where a drag settles: past a fifth of a stop it goes on to the next one, a flick adds a few more
+            function dragStops(disp, v, stop) {
+                const frac = Math.abs(disp) / stop;
+                let n = frac >= 1 ? Math.round(frac) : frac > 0.2 ? 1 : 0;
+                let dir = Math.sign(disp);
+                if (Math.abs(v) > 600) {
+                    dir = Math.sign(v);
+                    n = Math.max(n, 1) + Math.min(3, Math.round(Math.abs(v) / 1500));
+                }
+                return dir * n;
+            }
             DragHandler {
-                id: vdrag
+                id: drag
                 target: null
-                xAxis.enabled: false
-                property real startY: 0
                 onActiveChanged: {
                     if (active) {
-                        startY = rowsView.contentY;
-                        sy.jump(startY);
-                    } else {
-                        const vy = centroid.velocity.y;
-                        const fast = Math.abs(vy) > 300;
-                        const goal = rowsView.snapY(rowsView.contentY - (fast ? vy * 0.35 : 0));
-                        sy.fling(goal, fast ? -vy : 0);
+                        rowsView.dragAxis = 0;
+                        const p = rowsView.mapToItem(rowsCol, centroid.pressPosition);
+                        rowsView.dragRow = rowsCol.childAt(p.x, p.y);
+                        rowsView.dragStartY = rowsView.contentY;
+                        sy.jump(rowsView.contentY);
+                        if (rowsView.dragRow && rowsView.dragRow.stripItem)
+                            rowsView.dragRow.stripItem.dragStart();
+                        return;
+                    }
+                    const axis = rowsView.dragAxis;
+                    rowsView.dragAxis = 0;
+                    if (axis === 1 && rowsView.dragRow) {
+                        rowsView.dragRow.stripItem.dragEnd(-centroid.velocity.x);
+                    } else if (axis === 2) {
+                        const n = rowsView.dragStops(rowsView.contentY - rowsView.dragStartY, -centroid.velocity.y, rowsView.rowPitch);
+                        const goal = rowsView.snapY(rowsView.snapY(rowsView.dragStartY) + n * rowsView.rowPitch);
+                        sy.fling(goal, -centroid.velocity.y);
+                    } else if (rowsView.dragRow && rowsView.dragRow.stripItem) {
+                        rowsView.dragRow.stripItem.dragEnd(0);
                     }
                 }
-                onTranslationChanged: if (active) sy.jump(Math.max(0, Math.min(rowsView.maxY(), startY - translation.y)))
+                onTranslationChanged: {
+                    if (!active)
+                        return;
+                    if (rowsView.dragAxis === 0) {
+                        const ax = Math.abs(translation.x), ay = Math.abs(translation.y);
+                        if (Math.max(ax, ay) < 8)
+                            return;
+                        rowsView.dragAxis = ax > ay * 0.8 && rowsView.dragRow ? 1 : 2;
+                    }
+                    if (rowsView.dragAxis === 1)
+                        rowsView.dragRow.stripItem.dragTo(-translation.x);
+                    else
+                        sy.jump(Math.max(0, Math.min(rowsView.maxY(), rowsView.dragStartY - translation.y)));
+                }
             }
-            HoverHandler { cursorShape: vdrag.active || rowsView.hdragging ? Qt.ClosedHandCursor : Qt.OpenHandCursor }
-            property bool hdragging: false
+            HoverHandler { cursorShape: rowsView.dragging ? Qt.ClosedHandCursor : Qt.OpenHandCursor }
 
             readonly property int headerH: 36
             readonly property int rowPad: 46   // the volume title under a cover, and the gaps
@@ -273,9 +314,11 @@ Item {
                 width: rowsView.width
                 spacing: 8
                 Repeater {
+                    id: rowsRep
                     model: lib.series
                     delegate: Item {
                         id: row
+                        readonly property var stripItem: strip
                         required property var modelData
                         required property int index
                         width: rowsCol.width
@@ -359,25 +402,23 @@ Item {
                                     sx.target = strip.snap((sx.moving ? sx.target : strip.contentX) - Math.sign(raw) * rowsView.pitch * 3);
                                 }
                             }
-                            // drag to scroll, with a fling on letting go
-                            DragHandler {
-                                id: hdrag
-                                target: null
-                                yAxis.enabled: false
-                                property real startX: 0
-                                onActiveChanged: {
-                                    rowsView.hdragging = active;
-                                    if (active) {
-                                        startX = strip.contentX;
-                                        sx.jump(startX);
-                                    } else {
-                                        const vx = centroid.velocity.x;
-                                        const fast = Math.abs(vx) > 300;
-                                        const goal = strip.snap(strip.contentX - (fast ? vx * 0.35 : 0));
-                                        sx.fling(goal, fast ? -vx : 0);
-                                    }
-                                }
-                                onTranslationChanged: if (active) sx.jump(Math.max(strip.minX(), Math.min(strip.maxX(), startX - translation.x)))
+                            // the column's drag handler drives this row through these
+                            property real dragFrom: 0
+                            function dragStart() { dragFrom = contentX; sx.jump(contentX); }
+                            function dragTo(dx) { sx.jump(Math.max(minX(), Math.min(maxX(), dragFrom + dx))); }
+                            function dragEnd(v) {
+                                const n = rowsView.dragStops(contentX - dragFrom, v, rowsView.pitch);
+                                sx.fling(snap(snap(dragFrom) + n * rowsView.pitch), v);
+                            }
+                            // bring card v into the visible stretch, by whole cards
+                            function reveal(v) {
+                                if (!sx.moving)
+                                    sx.jump(contentX);
+                                const first = Math.round(((sx.moving ? sx.target : contentX) - minX()) / rowsView.pitch);
+                                if (v < first)
+                                    sx.target = snap(minX() + v * rowsView.pitch);
+                                else if (v > first + rowsView.perRow - 1)
+                                    sx.target = snap(minX() + (v - rowsView.perRow + 1) * rowsView.pitch);
                             }
                             Component.onCompleted: {
                                 const x = Math.max(minX(), Math.min(maxX(), minX() + lib.startIndex(row.modelData) * rowsView.pitch));
@@ -385,20 +426,21 @@ Item {
                                 contentX = x;
                             }
                             // card size or count changed under us (first layout, a rescan): land on a whole card again
-                            onContentWidthChanged: if (!sx.moving) sx.jump(snap(contentX))
+                            onContentWidthChanged: if (!sx.moving && !rowsView.dragging) sx.jump(snap(contentX))
                             Connections {
                                 target: rowsView
-                                function onPitchChanged() { if (!sx.moving) sx.jump(strip.snap(strip.contentX)); }
+                                function onPitchChanged() { if (!sx.moving && !rowsView.dragging) sx.jump(strip.snap(strip.contentX)); }
                             }
 
                             delegate: Item {
                                 id: cell
 
+                                readonly property var cardItem: vc
                                 required property var modelData
                                 required property int index
                                 width: rowsView.cardW
                                 height: strip.height
-                                z: vc.hovered ? 2 : 0
+                                z: vc.hot ? 2 : 0
 
                                 Clickable {
                                     id: vc
@@ -408,32 +450,38 @@ Item {
                                     readonly property bool fin: modelData.finished
                                     readonly property bool prog: modelData.started && !modelData.finished
                                     readonly property bool isNext: modelData.id === row.nextVol
+                                    // under the pointer (the card or its reset button) or picked with the keys
+                                    readonly property bool hot: (hovered || resetBtn.hovered || lib.selVol === modelData.id) && !rowsView.dragging
                                     // the one volume Continue opens wears the strong container; NEXT a quieter one; every other card stays plain
                                     readonly property bool isCurrent: lib.hero !== null && lib.hero.vol.id === modelData.id
                                     // the card grows into the gap and the strip's end room; its cell keeps its size, so nothing else moves
-                                    property real grow: hovered ? 16 : 0
+                                    property real grow: hot ? 16 : 0
                                     Behavior on grow { Spring { speed: "fast" } }
                                     // the state layer's strength, followed by the notches behind the badges so they match the card
-                                    property real layerOpacity: pressed ? Motion.statePressed : hovered ? Motion.stateHover : 0
+                                    property real layerOpacity: pressed ? Motion.statePressed : hot ? Motion.stateHover : 0
                                     Behavior on layerOpacity { Fade {} }
                                     readonly property color surfaceNow: Qt.tint(color, Qt.alpha(contentColor, layerOpacity))
                                     x: -grow / 2
                                     width: rowsView.cardW + Math.max(0, grow)
                                     height: cell.height
-                                    restRadius: hovered ? Motion.shapeLarge : Motion.shapeExtraLarge
+                                    restRadius: hot ? Motion.shapeLarge : Motion.shapeExtraLarge
                                     pressedRadius: Motion.shapeMedium
                                     contentColor: isCurrent ? Colors.on_primary_container : isNext ? Colors.on_secondary_container : Colors.on_surface
                                     color: isCurrent ? Colors.primary_container : isNext ? Colors.secondary_container : Colors.surface_container
-                                    onHoveredChanged: {
-                                        if (hovered)
+                                    onHotChanged: {
+                                        if (hot)
                                             lib.hoverVol = modelData.id;
                                         else if (lib.hoverVol === modelData.id)
                                             lib.hoverVol = -1;
                                     }
-                                    onClicked: {
+                                    // the pointer takes over from the keys, unless it is only the strip sliding under it
+                                    onHoveredChanged: if (hovered && Date.now() - lib.lastKey > 700) lib.selVol = -1
+                                    function activate() {
                                         const p = cover.mapToItem(lib, 0, 0);
                                         lib.pick(modelData.id, Qt.rect(p.x, p.y, cover.width, cover.height), coverImg.source);
                                     }
+                                    function resetKey() { resetBtn.trigger(); }
+                                    onClicked: activate()
                                     Appear { shown: lib.shown; delay: 160 + Math.min(row.index, 6) * 60 + Math.min(vc.index, 10) * 25; lift: 10 }
 
                                     // soft sleeve above, crisp edge toward the footer; both ease softer under the pointer
@@ -443,9 +491,9 @@ Item {
                                         y: 8
                                         width: vc.width - 16
                                         height: rowsView.coverH
-                                        topLeftRadius: vc.hovered ? Motion.shapeMedium : Motion.shapeLargeIncreased
+                                        topLeftRadius: vc.hot ? Motion.shapeMedium : Motion.shapeLargeIncreased
                                         topRightRadius: topLeftRadius
-                                        bottomLeftRadius: vc.hovered ? Motion.shapeMedium : Motion.shapeSmall
+                                        bottomLeftRadius: vc.hot ? Motion.shapeMedium : Motion.shapeSmall
                                         bottomRightRadius: bottomLeftRadius
                                         Behavior on topLeftRadius { Spring { speed: "fast" } }
                                         Behavior on bottomLeftRadius { Spring { speed: "fast" } }
@@ -566,6 +614,62 @@ Item {
                                         visible: opacity > 0.01
                                         Behavior on opacity { Fade {} }
                                     }
+                                    // reset this volume's page progress: the first click arms it, the second confirms
+                                    Clickable {
+                                        id: resetBtn
+                                        property bool armed: false
+                                        readonly property bool want: vc.hot && (vc.prog || vc.fin)
+                                        anchors { left: cover.left; bottom: cover.bottom; margins: 8; bottomMargin: vc.prog ? 14 : 8 }
+                                        height: 32
+                                        width: armed ? resetLabel.implicitWidth + 44 : 32
+                                        Behavior on width { Spring { speed: "fast" } }
+                                        z: 3
+                                        restRadius: Motion.shapeFull
+                                        pressedRadius: Motion.shapeMedium
+                                        color: armed ? Colors.error_container : Colors.secondary_container
+                                        contentColor: armed ? Colors.on_error_container : Colors.on_secondary_container
+                                        opacity: want ? 1 : 0
+                                        scale: want ? 1 : 0.6
+                                        visible: opacity > 0.01
+                                        Behavior on opacity { Fade {} }
+                                        Behavior on scale { Spring { speed: "fast" } }
+                                        onWantChanged: if (!want) armed = false
+                                        function trigger() {
+                                            if (!armed) {
+                                                armed = true;
+                                                disarm.restart();
+                                                return;
+                                            }
+                                            armed = false;
+                                            const id = vc.modelData.id;
+                                            const r = Manga.reader;
+                                            if (r && r.vol && r.vol.vol === id) {
+                                                r.furthest = 0;
+                                                r.page = 0;
+                                            }
+                                            Manga.request({ op: "progress", vol: id, page: 0, reset: true }, () => Manga.refreshLibrary());
+                                        }
+                                        onClicked: trigger()
+                                        Timer { id: disarm; interval: 3000; onTriggered: resetBtn.armed = false }
+                                        Icon {
+                                            x: 6
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            name: "restart_alt"
+                                            size: 20
+                                            color: resetBtn.contentColor
+                                        }
+                                        StyledText {
+                                            id: resetLabel
+                                            x: 30
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            role: "labelLarge"
+                                            emphasized: true
+                                            color: resetBtn.contentColor
+                                            text: "Reset?"
+                                            opacity: resetBtn.armed ? 1 : 0
+                                            Behavior on opacity { Fade {} }
+                                        }
+                                    }
                                     // the volume to read next
                                     ShapeBadge {
                                         anchors { top: cover.top; left: cover.left; margins: 6 }
@@ -662,6 +766,89 @@ Item {
             color: Colors.on_surface_variant
             text: Manga.missing ? "The manga helper is not installed: run reader/install.sh" : Manga.libraryLoaded ? "No manga found in the library folders" : "Reading the library"
         }
+    }
+
+
+    // where a volume sits: its series and its place in the row
+    function locate(id) {
+        for (let s = 0; s < series.length; s++) {
+            const v = series[s].volumes.findIndex(x => x.id === id);
+            if (v >= 0)
+                return { s: s, v: v };
+        }
+        return null;
+    }
+    function select(s, v) {
+        s = Math.max(0, Math.min(series.length - 1, s));
+        const vols = series[s].volumes;
+        if (vols.length === 0)
+            return;
+        v = Math.max(0, Math.min(vols.length - 1, v));
+        selVol = vols[v].id;
+        lastKey = Date.now();
+        // scroll the row into view, then the card inside it
+        if (!sy.moving)
+            sy.jump(rowsView.contentY);
+        const top = sy.moving ? sy.target : rowsView.contentY;
+        if (s * rowsView.rowPitch < top - 1)
+            sy.target = rowsView.snapY(s * rowsView.rowPitch);
+        else if ((s + 1) * rowsView.rowPitch - 8 > top + rowsView.height + 1)
+            sy.target = rowsView.snapY((s - rowsView.fitRows + 1) * rowsView.rowPitch);
+        const item = rowsRep.itemAt(s);
+        if (item)
+            item.stripItem.reveal(v);
+    }
+    // vim-style keys; true when the key was used
+    function key(ev) {
+        if (ev.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier) || series.length === 0)
+            return false;
+        const k = ev.key;
+        const move = k === Qt.Key_H || k === Qt.Key_L || k === Qt.Key_J || k === Qt.Key_K || k === Qt.Key_Left || k === Qt.Key_Right
+            || k === Qt.Key_Up || k === Qt.Key_Down || k === Qt.Key_0 || k === Qt.Key_Home || k === Qt.Key_Dollar || k === Qt.Key_End || k === Qt.Key_G;
+        const at = locate(selVol >= 0 ? selVol : hoverVol >= 0 ? hoverVol : hero ? hero.vol.id : -1);
+        if (move) {
+            // the first key only picks the starting card
+            if (selVol < 0) {
+                const s = at ? at.s : 0;
+                select(s, at ? at.v : series[s].volumes.length > 0 ? startIndex(series[s]) : 0);
+                return true;
+            }
+            const col = at.v;
+            if (k === Qt.Key_H || k === Qt.Key_Left) select(at.s, at.v - 1);
+            else if (k === Qt.Key_L || k === Qt.Key_Right) select(at.s, at.v + 1);
+            else if (k === Qt.Key_J || k === Qt.Key_Down) select(at.s + 1, col);
+            else if (k === Qt.Key_K || k === Qt.Key_Up) select(at.s - 1, col);
+            else if (k === Qt.Key_0 || k === Qt.Key_Home) select(at.s, 0);
+            else if (k === Qt.Key_Dollar || k === Qt.Key_End) select(at.s, 1e9);
+            else if (k === Qt.Key_G && (ev.modifiers & Qt.ShiftModifier)) select(series.length - 1, col);
+            else select(0, col);
+            return true;
+        }
+        const card = () => {
+            const loc = locate(selVol);
+            const item = loc ? rowsRep.itemAt(loc.s) : null;
+            const cell = item ? item.stripItem.itemAtIndex(loc.v) : null;
+            return cell ? cell.cardItem : null;
+        };
+        if (k === Qt.Key_Return || k === Qt.Key_Enter || k === Qt.Key_Space || k === Qt.Key_O) {
+            const c = selVol >= 0 ? card() : null;
+            if (c)
+                c.activate();
+            else
+                continueHero();
+            return true;
+        }
+        if (k === Qt.Key_C) {
+            continueHero();
+            return true;
+        }
+        if (k === Qt.Key_R && selVol >= 0) {
+            const c = card();
+            if (c)
+                c.resetKey();
+            return true;
+        }
+        return false;
     }
 
     // Enter continues

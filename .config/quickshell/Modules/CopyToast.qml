@@ -18,11 +18,11 @@ Scope {
     property string actionText: ""
     property var action: null
 
-    function showToast(text, actionLabel, callback) {
+    function showToast(text, actionLabel, callback, holdMs) {
         message = text || "Copied to clipboard";
         actionText = actionLabel || "";
         action = callback || null;
-        hideTimer.interval = actionText !== "" ? 4500 : 2000;
+        hideTimer.interval = holdMs > 0 ? holdMs : actionText !== "" ? 4500 : 2000;
         if (shown)
             bar.pulse = 1;
         shown = true;

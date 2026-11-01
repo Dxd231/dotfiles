@@ -105,6 +105,8 @@ BarChip {
         anchors.verticalCenter: parent.verticalCenter
         ring: false
         nudging: chip.nudge
+        calmRest: true
+        hovered: chip.hovered
         shapeRest: "cookie4"
         shapeActive: Immersion.overdrive ? "softBurst" : Immersion.goalMet ? "flower" : "sunny"
         active: chip.checked || chip.live

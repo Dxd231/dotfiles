@@ -156,11 +156,15 @@ ShellRoot {
 
     ClosingApps {}
 
-    WallpaperSwitcher {}
+    WallpaperSwitcher { toast: copyToast; lockScreen: lockScreen }
 
     ShelfPanel {}
 
+    KeybindsPanel {}
+
     MangaReader {}
+
+    ClawdFloat { player: shell.activePlayer }
 
     OnScreenDisplay {
         volumePopup: volumePopup
@@ -219,14 +223,16 @@ ShellRoot {
         function recordScreen(): void { Capture.toast = copyToast; Capture.quick("video", "screen"); }
         function recordWindow(): void { Capture.toast = copyToast; Capture.quick("video", "window"); }
         function stop(): void { Capture.stopRecording(); }
+        function replay(): void { Capture.toast = copyToast; Capture.toggleReplay(); }
+        function saveReplay(): void { Capture.toast = copyToast; Capture.saveReplay(); }
         function pause(): void { Capture.pauseRecording(); }
         function cancel(): void { Capture.cancel(); Capture.dismissCard(); }
+        // the screen-share picker for xdg-desktop-portal-hyprland (Picker/run.sh); the choice is written to `out`
+        function share(out: string): void { Capture.toast = copyToast; Capture.share(out); }
         function state(): string {
             return JSON.stringify({ phase: Capture.phase, mode: Capture.mode, target: Capture.target, recording: Capture.recording, paused: Capture.recPaused,
                                     elapsed: Capture.elapsed, file: Capture.recFile, windows: Capture.windows.length, workspaces: Capture.workspaces.length,
                                     last: Capture.last, card: Capture.cardShown, delay: Capture.delay, pointer: Capture.pointer, audio: Capture.audio });
         }
     }
-
-    ActiveArch {}
 }

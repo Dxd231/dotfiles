@@ -15,6 +15,7 @@ ShapeBadge {
 
     implicitWidth: 40
     implicitHeight: 40
+    calmRest: false
     shapeRest: Tasks.shapeFor(task)
     shapeActive: "sunny"
     active: done
