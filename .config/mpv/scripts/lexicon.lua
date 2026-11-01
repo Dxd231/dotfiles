@@ -18,6 +18,8 @@ mp.add_key_binding(nil, "ignore", function() shell("ignore") end)
 mp.add_key_binding(nil, "name", function() shell("name") end)
 -- furigana: unknown words / all / off
 mp.add_key_binding(nil, "furigana", function() shell("furigana") end)
+-- notice-me underline limit for unknown words: 5k / 10k / 20k / off
+mp.add_key_binding(nil, "focus", function() shell("focus") end)
 -- interactive subtitles on/off
 mp.add_key_binding(nil, "toggle", function() shell("toggle") end)
 

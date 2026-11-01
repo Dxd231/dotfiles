@@ -28,10 +28,6 @@ output_path = '~/.local/share/color-schemes/Matugen.colors'
 input_path = '/home/niconico/.config/matugen/templates/midnight-discord.css'
 output_path = '~/.config/Vencord/themes/midnight-discord.css'
 
-[templates.system24]
-input_path = './templates/system24.css'
-output_path = '~/.config/vesktop/themes/system24.css'
-
 [templates.cava]
 input_path = '~/.config/matugen/templates/cava-colors.ini'
 output_path = '~/.config/cava/themes/matcolor.ini'
@@ -59,7 +55,6 @@ post_hook = 'pgrep -x spicetify > /dev/null || spicetify apply -n'
 input_path = '~/.config/matugen/templates/quickshell.json'
 output_path = '~/.local/state/quickshell/colors.json'
 post_hook = '~/.config/quickshell/sddm/sync.sh || true'
-
 
 [templates.zathura]
 input_path = './templates/zathura-colors'
@@ -92,14 +87,6 @@ output_path = "/home/niconico/.librewolf/fw04otmq.default-default/chrome/colors.
 [templates.prismlauncher]
 input_path = '~/.config/matugen/templates/prismlauncher.json'
 output_path = '~/.local/share/PrismLauncher/themes/Matugen/theme.json'
-
-[templates.fuzzel]
-input_path = './templates/fuzzel.ini'
-output_path = '~/.config/fuzzel/colors.ini'
-
-[templates.obsidian_snippet]
-input_path = "./templates/obsidian.css"
-output_path = "/home/niconico/Documents/Obsidian Vault/.obsidian/snippets/matugen-colors.css"
 
 [templates.kitty]
 input_path = './templates/kitty-colors.conf'

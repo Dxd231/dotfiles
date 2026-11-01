@@ -20,7 +20,6 @@ hl.env("__GLX_VENDOR_LIBRARY_NAME", "nvidia")
 hl.env("NVD_BACKEND", "direct")
 hl.env("MOZ_ENABLE_WAYLAND", "1")
 hl.env("MOZ_WEBRENDER", "1")
-hl.env("GTK_USE_PORTAL", "1")
 hl.env("GDK_DEBUG", "portals")
 hl.env("QT_IM_MODULES", "wayland;fcitx")
 
@@ -89,7 +88,7 @@ hl.config({
 			passes = 3,
 			vibrancy = 0.1696,
 			ignore_opacity = true,
-			-- variant       = "acrylic",
+			variant = "kawase",
 		},
 	},
 })
@@ -157,10 +156,10 @@ local function zoom(offset)
 	hl.config({ cursor = { zoom_factor = current } })
 end
 
-hl.bind("SUPER + Z", zoom)
+hl.bind("SUPER + Z", zoom, { description = "System: Toggle screen zoom" })
 hl.bind("SUPER + code:21", function()
 	zoom(0.5)
-end)
+end, { description = "System: Zoom in|=" })
 hl.bind("SUPER + minus", function()
 	zoom(-0.5)
-end)
+end, { description = "System: Zoom out" })

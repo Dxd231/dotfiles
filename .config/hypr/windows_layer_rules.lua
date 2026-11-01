@@ -199,6 +199,13 @@ hl.layer_rule({
 })
 
 hl.layer_rule({
+	match = { namespace = "quickshell:keybinds" },
+	blur = true,
+	ignore_alpha = 0.3,
+	no_anim = true,
+})
+
+hl.layer_rule({
 	match = { namespace = "quickshell:osd" },
 	blur = false,
 	ignore_alpha = 0.3,
@@ -300,3 +307,5 @@ for _, ns in ipairs({
 		no_anim = true,
 	})
 end
+
+hl.window_rule({ match = { class = "librewolf" }, idle_inhibit = "fullscreen" })
