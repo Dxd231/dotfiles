@@ -9,13 +9,13 @@ import Quickshell.Wayland
 import qs
 import qs.Components
 
-// A blackboard (SUPER + B): a dark board over the screen to scribble on and paste pictures into. Strokes and
-// pictures share one z-ordered list, so you can draw over a picture. Everything is kept in
-// $state/blackboard (board.json + img/) until cleared.
+// A blackboard (SUPER + B): a dark board over the screen to scribble on, type on and paste pictures and
+// text into. Strokes, pictures and text boxes share one z-ordered list, so you can draw over a picture.
+// Everything is kept in $state/blackboard (board.json + img/) until cleared.
 //
-// Keys: b pen, e eraser, v move (or hold Space), 1 2 3 size, Ctrl+Z / Ctrl+Shift+Z (Ctrl+Y) undo / redo,
-// Ctrl+V pastes a picture, Delete removes the selected picture, Esc deselects and then closes. The right
-// button erases with any tool.
+// Keys: b pen, e eraser, t text, v move (or hold Space), 1 2 3 size, Ctrl+Z / Ctrl+Shift+Z (Ctrl+Y) undo /
+// redo, Ctrl+V pastes a picture or text, Enter types into the selected text box, Delete removes the
+// selection, Esc deselects and then closes. The right button erases with any tool (strokes only).
 Scope {
     id: root
 
@@ -23,20 +23,44 @@ Scope {
     property string screenName: ""
 
     // ---- tools ----
-    property string tool: "pen"             // pen | eraser | move
+    property string tool: "pen"             // pen | eraser | text | move
     property bool spaceHeld: false
     readonly property string mode: spaceHeld ? "move" : tool
     property int colorIdx: 0
     property int sizeIdx: 1
+    property bool chip: true                // new text boxes sit on a tonal chip
     // colour roles, so strokes follow the matugen palette
     readonly property var colorRoles: ["on_surface", "primary", "tertiary", "error", "secondary"]
     readonly property var penSizes: [3, 6, 12]
     readonly property var eraserSizes: [16, 32, 64]
+    readonly property var textSizes: [22, 34, 54]
     readonly property color penColor: Colors[colorRoles[colorIdx]]
+    // a text box on its chip: the role's container, with the matching on-container colour for the text
+    function chipColor(role) {
+        return role === "on_surface" ? Colors.surface_container_highest : (Colors[role + "_container"] ?? Colors.surface_container_highest);
+    }
+    function chipText(role) {
+        return role === "on_surface" ? Colors.on_surface : (Colors["on_" + role + "_container"] ?? Colors.on_surface);
+    }
+    function padH(bg) { return bg ? 16 : 4; }
+    function padV(bg) { return bg ? 8 : 2; }
+    // how wide a box that fits its text may get: 60 % of the board, and never past its right edge
+    function textCap(x, bg) {
+        return Math.max(120, Math.min(boardW * 0.6, boardW - x - 2 * padH(bg) - 16));
+    }
 
     // ---- the board ----
     // { id, kind: "stroke", c: role, w, p: [x, y, …], b: [x, y, w, h] } | { id, kind: "image", file, x, y, w, h }
+    // | { id, kind: "text", t, x, y, w (box width, 0 = fits the text), c: role, s: size index, bg: on a chip }
     property var items: []
+    readonly property var selItem: selected !== "" ? items.find(i => i.id === selected) ?? null : null
+    readonly property bool selText: !!selItem && selItem.kind === "text"
+    property var textSize: ({})             // id → { w, h } of each text box as laid out (for hit tests)
+    property string editing: ""             // the text box being typed into ("" = none)
+    property var editAt: null               // its { id, x, y, w, c, s, bg, t, fresh } while editing
+    // the board's size, also while it is closed (a paste or an OCR result can land then): the screen less the inset
+    readonly property real boardW: board.width > 100 ? board.width : (win.screen ? win.screen.width : 1920) - 48
+    readonly property real boardH: board.height > 100 ? board.height : (win.screen ? win.screen.height : 1080) - 48
     property var undoStack: []
     property var redoStack: []
     property string selected: ""            // id of the selected picture
@@ -49,6 +73,9 @@ Scope {
     property string hint: ""
     property bool _loaded: false
     readonly property string dir: Paths.state + "/blackboard"
+
+    // leaving the Text tool finishes the box being typed
+    onModeChanged: if (mode !== "text") commitEdit()
 
     function uid() {
         return Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
@@ -215,14 +242,21 @@ Scope {
         dying = ({});
     }
 
-    // ---- pictures ----
+    // ---- pictures and text boxes ----
     function geomOf(it) {
-        return drag && drag.id === it.id ? drag : it;
+        if (drag && drag.id === it.id)
+            return drag;
+        if (it.kind === "text") {
+            const s = textSize[it.id] ?? { w: 120, h: 48 };
+            return { x: it.x, y: it.y, w: s.w, h: s.h };
+        }
+        return it;
     }
-    function imageAt(x, y) {
+    // the topmost picture or text box under (x, y)
+    function objectAt(x, y) {
         for (let i = items.length - 1; i >= 0; i--) {
             const it = items[i];
-            if (it.kind !== "image")
+            if (it.kind === "stroke" || it.id === editing)
                 continue;
             const g = geomOf(it);
             if (x >= g.x && y >= g.y && x <= g.x + g.w && y <= g.y + g.h)
@@ -230,10 +264,14 @@ Scope {
         }
         return null;
     }
-    // the handle is a 28 px circle on the bottom-right corner; it takes presses a little beyond its edge
+    // a picture's handle is a 28 px circle on the bottom-right corner, a text box's a pill on the middle of
+    // its right edge; both take presses a little beyond their edge
     function onHandle(it, x, y) {
         const g = geomOf(it);
-        return it.id === selected && Math.hypot(x - (g.x + g.w), y - (g.y + g.h)) <= 22;
+        if (it.id !== selected)
+            return false;
+        return it.kind === "text" ? Math.abs(x - (g.x + g.w)) <= 14 && Math.abs(y - (g.y + g.h / 2)) <= 24
+                                  : Math.hypot(x - (g.x + g.w), y - (g.y + g.h)) <= 22;
     }
     // the selected picture when (x, y) is on its resize handle; the handle works with every tool
     function handleAt(x, y) {
@@ -247,7 +285,7 @@ Scope {
         pasteProc.running = true;
     }
     function place(file, iw, ih) {
-        const W = board.width, H = board.height;
+        const W = root.boardW, H = root.boardH;
         const s = Math.min(1, W * 0.6 / iw, H * 0.6 / ih);
         const w = Math.round(iw * s), h = Math.round(ih * s);
         // pastes in a row step down and right instead of landing on one another
@@ -260,7 +298,7 @@ Scope {
         selected = id;
     }
     function clampGeom(g) {
-        const W = board.width, H = board.height;
+        const W = root.boardW, H = root.boardH;
         g.x = Math.max(Math.min(0, W - g.w), Math.min(Math.max(0, W - g.w), g.x));
         g.y = Math.max(Math.min(0, H - g.h), Math.min(Math.max(0, H - g.h), g.y));
         return g;
@@ -270,9 +308,108 @@ Scope {
         if (!g)
             return;
         const it = items.find(i => i.id === g.id);
-        if (it && (it.x !== g.x || it.y !== g.y || it.w !== g.w || it.h !== g.h))
+        if (it && it.kind === "text") {
+            // a move keeps the box's own width (0 = fits its text); a resize sets it
+            const p = g.act === "resize" ? { w: g.w } : { x: g.x, y: g.y };
+            if (Object.keys(p).some(k => it[k] !== p[k]))
+                commit(items.map(i => i.id === g.id ? Object.assign({}, i, p) : i));
+        } else if (it && (it.x !== g.x || it.y !== g.y || it.w !== g.w || it.h !== g.h)) {
             commit(items.map(i => i.id === g.id ? Object.assign({}, i, { x: g.x, y: g.y, w: g.w, h: g.h }) : i));
+        }
         drag = null;
+    }
+    function select(id) {
+        selected = id;
+        // a selected text box shows its style in the toolbar, so the next pick restyles it
+        const it = selItem;
+        if (it && it.kind === "text") {
+            colorIdx = Math.max(0, colorRoles.indexOf(it.c));
+            sizeIdx = it.s;
+            chip = it.bg;
+        }
+    }
+
+    // ---- text boxes ----
+    function measured(id, w, h) {
+        textSize[id] = { w: w, h: h };
+    }
+    // a new box at (px, py) puts its first line's middle on the point; an existing one is edited in place
+    function beginEdit(it, px, py) {
+        if (editing !== "")
+            commitEdit();
+        selected = "";
+        if (it) {
+            editAt = { id: it.id, x: it.x, y: it.y, w: it.w, c: it.c, s: it.s, bg: it.bg, t: it.t, fresh: false };
+        } else {
+            const bg = chip;
+            editAt = { id: uid(), x: Math.round(px - padH(bg)), y: Math.round(py - padV(bg) - textSizes[sizeIdx] * 0.7),
+                       w: 0, c: colorRoles[colorIdx], s: sizeIdx, bg: bg, t: "", fresh: true };
+        }
+        editing = editAt.id;
+        editor.startAt(it ? Qt.point(px - it.x, py - it.y) : null);
+    }
+    function commitEdit() {
+        const e = editAt;
+        if (!e)
+            return;
+        const t = editor.text.replace(/\s+$/, "");
+        editing = "";
+        editAt = null;
+        keys.forceActiveFocus();
+        const old = items.find(i => i.id === e.id);
+        const box = { id: e.id, kind: "text", t: t, x: e.x, y: e.y, w: e.w, c: e.c, s: e.s, bg: e.bg };
+        if (t === "") {
+            if (old)
+                commit(items.filter(i => i.id !== e.id));
+            return;
+        }
+        if (!old)
+            commit(items.concat([box]));
+        else if (["t", "w", "c", "s", "bg"].some(k => old[k] !== box[k]))
+            commit(items.map(i => i.id === e.id ? Object.assign({}, i, box) : i));
+        select(e.id);
+    }
+    // a colour, size or chip pick restyles the box being typed or the selected one; false when there is none
+    function restyle(patch) {
+        if (editing !== "") {
+            editAt = Object.assign({}, editAt, patch);
+            return true;
+        }
+        const it = selItem;
+        if (!it || it.kind !== "text" || (mode !== "text" && mode !== "move"))
+            return false;
+        if (Object.keys(patch).some(k => it[k] !== patch[k]))
+            commit(items.map(i => i.id === it.id ? Object.assign({}, i, patch) : i));
+        return true;
+    }
+    function addText(t, x, y, w, sel) {
+        const W = root.boardW, H = root.boardH;
+        const id = uid();
+        freshId = id;
+        commit(items.concat([{ id: id, kind: "text", t: t, x: Math.round(Math.max(0, Math.min(W - Math.max(w, 160), x))),
+                               y: Math.round(Math.max(0, Math.min(H - 60, y))), w: Math.round(w),
+                               c: colorRoles[colorIdx], s: sizeIdx, bg: chip }]));
+        freshId = "";
+        if (sel)
+            select(id);
+        return id;
+    }
+    // pasted text lands at the pointer (or the middle); long text gets a wrapping width
+    function placeText(raw) {
+        const t = String(raw).slice(0, 10000).replace(/\s+$/, "");
+        if (t.trim() === "") {
+            say("Nothing to paste");
+            return;
+        }
+        const W = root.boardW, H = root.boardH;
+        const w = t.length > 40 ? Math.min(640, W * 0.5) : 0;
+        const on = ink.containsMouse;
+        // pastes in a row in the middle step down and right instead of landing on one another
+        const x0 = Math.round(W / 2 - (w > 0 ? w : 240) / 2), y0 = Math.round(H / 2 - 40);
+        let n = 0;
+        while (!on && items.some(i => i.kind === "text" && i.x === x0 + 24 * n && i.y === y0 + 24 * n))
+            n++;
+        addText(t, on ? ink.mouseX : x0 + 24 * n, on ? ink.mouseY : y0 + 24 * n, w, true);
     }
 
     // ---- storage ----
@@ -333,19 +470,29 @@ Scope {
     Process {
         id: pasteProc
         property string file: ""
-        // an image type on the clipboard is saved as is; anything else exits 3
+        // an image type on the clipboard is saved as is and prints "I"; otherwise plain text prints "T" and the
+        // text; with neither it exits 3
         command: ["sh", "-c",
             "mkdir -p \"$1/img\" || exit 1; t=$(wl-paste --list-types 2>/dev/null) || exit 3; " +
-            "m=$(printf '%s\\n' \"$t\" | grep -m1 -x 'image/png' || printf '%s\\n' \"$t\" | grep -m1 '^image/') || exit 3; " +
-            "wl-paste --no-newline --type \"$m\" > \"$1/img/$2\" && [ -s \"$1/img/$2\" ] || { rm -f \"$1/img/$2\"; exit 1; }",
+            "if m=$(printf '%s\\n' \"$t\" | grep -m1 -x 'image/png' || printf '%s\\n' \"$t\" | grep -m1 '^image/'); then " +
+            "wl-paste --no-newline --type \"$m\" > \"$1/img/$2\" && [ -s \"$1/img/$2\" ] || { rm -f \"$1/img/$2\"; exit 1; }; echo I; exit 0; fi; " +
+            "m=$(printf '%s\\n' \"$t\" | grep -m1 -x 'text/plain;charset=utf-8' || printf '%s\\n' \"$t\" | grep -m1 -x 'UTF8_STRING' " +
+            "|| printf '%s\\n' \"$t\" | grep -m1 '^text/plain') || exit 3; " +
+            "echo T; wl-paste --no-newline --type \"$m\" | head -c 60000",
             "sh", root.dir, file]
-        onExited: code => {
-            if (code === 0) {
-                probe.file = file;
-                probe.source = "file://" + root.dir + "/img/" + file;
-            } else {
-                root.say(code === 3 ? "No image on the clipboard" : "Couldn't paste the image");
+        stdout: StdioCollector {
+            onStreamFinished: {
+                if (text.startsWith("I\n")) {
+                    probe.file = pasteProc.file;
+                    probe.source = "file://" + root.dir + "/img/" + pasteProc.file;
+                } else if (text.startsWith("T\n")) {
+                    root.placeText(text.slice(2));
+                }
             }
+        }
+        onExited: code => {
+            if (code !== 0)
+                root.say(code === 3 ? "Nothing to paste" : "Couldn't paste that");
         }
     }
     IpcHandler {
@@ -372,12 +519,21 @@ Scope {
         function undo(): void {
             root.undo();
         }
+        // a text box at the middle of the board, for testing
+        function text(t: string): void {
+            root.addText(t, root.boardW / 2 - 120, root.boardH / 2 - 40, 0, true);
+        }
+        function select(id: string): void {
+            root.select(id);
+        }
         function dump(): string {
             return JSON.stringify({ open: root.isOpen, items: root.items.length, strokes: root.items.filter(i => i.kind === "stroke").length,
                                     images: root.items.filter(i => i.kind === "image").length, rows: boardModel.count,
                                     undo: root.undoStack.length, redo: root.redoStack.length, tool: root.mode, file: store.path,
-                                    selected: root.selected, drag: root.drag,
-                                    pictures: root.items.filter(i => i.kind === "image").map(i => [i.id, i.x, i.y, i.w, i.h]) });
+                                    selected: root.selected, drag: root.drag, editing: root.editing,
+                                    pictures: root.items.filter(i => i.kind === "image").map(i => [i.id, i.x, i.y, i.w, i.h]),
+                                    texts: root.items.filter(i => i.kind === "text").map(i => [i.id, i.t, i.x, i.y, i.w, i.c, i.s, i.bg,
+                                                                                               root.textSize[i.id] ?? null]) });
         }
     }
 
@@ -397,6 +553,7 @@ Scope {
             function onIsOpenChanged() {
                 root.clearArmed = false;
                 root.spaceHeld = false;
+                root.commitEdit();
                 if (root.isOpen) {
                     Qt.callLater(() => keys.forceActiveFocus());
                 } else if (saveTimer.running) {
@@ -485,9 +642,18 @@ Scope {
                             root.tool = "eraser";
                         else if (event.key === Qt.Key_V)
                             root.tool = "move";
-                        else if (event.key >= Qt.Key_1 && event.key <= Qt.Key_3)
+                        else if (event.key === Qt.Key_T)
+                            root.tool = "text";
+                        else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                            // Enter types into the selected text box
+                            if (root.selText)
+                                root.beginEdit(root.selItem, root.selItem.x + 1e6, root.selItem.y + 1e6);
+                            else
+                                return;
+                        } else if (event.key >= Qt.Key_1 && event.key <= Qt.Key_3) {
                             root.sizeIdx = event.key - Qt.Key_1;
-                        else if (event.key === Qt.Key_Delete || event.key === Qt.Key_Backspace)
+                            root.restyle({ s: root.sizeIdx });
+                        } else if (event.key === Qt.Key_Delete || event.key === Qt.Key_Backspace)
                             root.removeSelected();
                         else if (event.key === Qt.Key_Space) {
                             if (!event.isAutoRepeat)
@@ -532,37 +698,54 @@ Scope {
                         property real lastX: 0
                         property real lastY: 0
                         property var grab: null
-                        readonly property var hoverImg: root.mode === "move" && containsMouse ? root.imageAt(mouseX, mouseY) : null
-                        readonly property bool overHandle: containsMouse && root.selected !== "" && root.handleAt(mouseX, mouseY) !== null
-                        cursorShape: act === "resize" || (act === "" && overHandle) ? Qt.SizeFDiagCursor
+                        readonly property var hoverObj: (root.mode === "move" || root.mode === "text") && containsMouse ? root.objectAt(mouseX, mouseY) : null
+                        readonly property var handleObj: containsMouse && root.selected !== "" ? root.handleAt(mouseX, mouseY) : null
+                        readonly property bool overHandle: handleObj !== null
+                        readonly property bool textResize: act === "resize" ? (root.drag && root.selText) : (act === "" && overHandle && handleObj.kind === "text")
+                        cursorShape: textResize ? Qt.SizeHorCursor
+                            : act === "resize" || (act === "" && overHandle) ? Qt.SizeFDiagCursor
                             : act === "move" ? Qt.ClosedHandCursor
+                            : root.mode === "text" ? Qt.IBeamCursor
                             : root.mode !== "move" ? Qt.BlankCursor
-                            : hoverImg ? Qt.OpenHandCursor : Qt.ArrowCursor
+                            : hoverObj ? Qt.OpenHandCursor : Qt.ArrowCursor
 
+                        function startDrag(it, a, m) {
+                            const g = root.geomOf(it);
+                            act = a;
+                            grab = { mx: m.x, my: m.y, x: g.x, y: g.y, w: g.w, h: g.h };
+                            root.drag = { id: it.id, act: a, x: g.x, y: g.y, w: g.w, h: g.h };
+                        }
                         onPressed: m => {
-                            keys.forceActiveFocus();
                             root.clearArmed = false;
                             lastX = m.x;
                             lastY = m.y;
+                            // a press outside the box being typed only finishes it
+                            if (root.editing !== "") {
+                                act = "";
+                                root.commitEdit();
+                                return;
+                            }
+                            keys.forceActiveFocus();
                             const handle = m.button === Qt.LeftButton ? root.handleAt(m.x, m.y) : null;
                             if (handle) {
-                                act = "resize";
-                                grab = { mx: m.x, my: m.y, x: handle.x, y: handle.y, w: handle.w, h: handle.h };
-                                root.drag = { id: handle.id, x: handle.x, y: handle.y, w: handle.w, h: handle.h };
+                                startDrag(handle, "resize", m);
                             } else if (m.button === Qt.RightButton || root.mode === "eraser") {
                                 act = "eraser";
                                 root.eraseAt(m.x, m.y);
+                            } else if (root.mode === "text") {
+                                // a text box is edited where it was clicked; anywhere else starts a new one
+                                act = "";
+                                const it = root.objectAt(m.x, m.y);
+                                root.beginEdit(it && it.kind === "text" ? it : null, m.x, m.y);
                             } else if (root.mode === "move") {
-                                const it = root.imageAt(m.x, m.y);
+                                const it = root.objectAt(m.x, m.y);
                                 if (!it) {
                                     root.selected = "";
                                     act = "";
                                     return;
                                 }
-                                act = root.onHandle(it, m.x, m.y) ? "resize" : "move";
-                                root.selected = it.id;
-                                grab = { mx: m.x, my: m.y, x: it.x, y: it.y, w: it.w, h: it.h };
-                                root.drag = { id: it.id, x: it.x, y: it.y, w: it.w, h: it.h };
+                                root.select(it.id);
+                                startDrag(it, "move", m);
                             } else {
                                 act = "pen";
                                 root.selected = "";
@@ -577,8 +760,12 @@ Scope {
                             } else if (act === "eraser") {
                                 root.eraseAlong(lastX, lastY, m.x, m.y);
                             } else if (act === "move") {
-                                root.drag = root.clampGeom({ id: root.drag.id, x: Math.round(grab.x + m.x - grab.mx), y: Math.round(grab.y + m.y - grab.my),
+                                root.drag = root.clampGeom({ id: root.drag.id, act: "move", x: Math.round(grab.x + m.x - grab.mx), y: Math.round(grab.y + m.y - grab.my),
                                                              w: grab.w, h: grab.h });
+                            } else if (act === "resize" && root.selText) {
+                                // a text box's handle sets its width; the text rewraps and the height follows
+                                const w = Math.max(80, Math.min(Math.max(grab.w, board.width - grab.x), grab.w + m.x - grab.mx));
+                                root.drag = { id: root.drag.id, act: "resize", x: grab.x, y: grab.y, w: Math.round(w), h: grab.h };
                             } else if (act === "resize") {
                                 // where the corner should be, relative to the top-left: under the pointer, keeping the
                                 // offset from where the handle was grabbed so nothing jumps on press
@@ -598,7 +785,7 @@ Scope {
                                     w = grab.w * k;
                                     h = grab.h * k;
                                 }
-                                root.drag = { id: root.drag.id, x: grab.x, y: grab.y, w: Math.round(w), h: Math.round(h) };
+                                root.drag = { id: root.drag.id, act: "resize", x: grab.x, y: grab.y, w: Math.round(w), h: Math.round(h) };
                             } else {
                                 return;
                             }
@@ -616,9 +803,20 @@ Scope {
                         }
                         onReleased: finish()
                         onCanceled: finish()
+                        // a double click on a text box types into it with the Move tool too
+                        onDoubleClicked: m => {
+                            if (root.mode !== "move" || m.button !== Qt.LeftButton)
+                                return;
+                            const it = root.objectAt(m.x, m.y);
+                            if (it && it.kind === "text") {
+                                root.drag = null;
+                                act = "";
+                                root.beginEdit(it, m.x, m.y);
+                            }
+                        }
                     }
 
-                    // strokes and pictures, bottom to top
+                    // strokes, pictures and text boxes, bottom to top
                     Repeater {
                         model: boardModel
                         delegate: Item {
@@ -627,14 +825,23 @@ Scope {
                             required property string json
                             readonly property var d: JSON.parse(json)
                             readonly property bool isImage: d.kind === "image"
-                            readonly property var g: isImage ? (root.drag && root.drag.id === iid ? root.drag : d)
+                            readonly property bool isText: d.kind === "text"
+                            readonly property var dragG: root.drag && root.drag.id === iid ? root.drag : null
+                            readonly property var g: isImage ? (dragG ?? d) : isText ? (dragG ?? d)
                                                             : { x: d.b[0], y: d.b[1], w: d.b[2], h: d.b[3] }
-                            readonly property bool sel: isImage && root.selected === iid
+                            // a text box's width while its handle is dragged, else its own (0 = fits the text)
+                            readonly property real boxW: isText ? (dragG && dragG.act === "resize" ? dragG.w : d.w) : 0
+                            // the laid-out size of a text box, set by its component
+                            property real tw: 0
+                            property real th: 0
+                            onTwChanged: if (isText) root.measured(iid, tw, th)
+                            onThChanged: if (isText) root.measured(iid, tw, th)
+                            readonly property bool sel: !isText && !isImage ? false : root.selected === iid
                             readonly property bool gone: root.dying[iid] === true
                             x: g.x
                             y: g.y
-                            width: g.w
-                            height: g.h
+                            width: isText ? tw : g.w
+                            height: isText ? th : g.h
 
                             // enter (undo / redo / paste) and exit (the eraser) motion
                             readonly property bool _enter: root.fadeIn || root.freshId === iid
@@ -643,13 +850,94 @@ Scope {
                             Component.onCompleted: k = 1
                             property real alive: gone ? 0 : 1
                             Behavior on alive { NumberAnimation { duration: Motion.short4; easing.type: Easing.OutCubic } }
-                            opacity: Math.max(0, Math.min(1, k)) * alive
+                            // the box being typed into hides behind its editor
+                            property real shownT: root.editing === iid ? 0 : 1
+                            Behavior on shownT { Fade {} }
+                            opacity: Math.max(0, Math.min(1, k)) * alive * shownT
                             scale: (0.9 + 0.1 * k) * (0.85 + 0.15 * alive) * (sel ? 1.015 : 1)
                             Behavior on scale { enabled: !cell.gone && cell.k >= 1; Spring {} }
 
                             Loader {
                                 anchors.fill: parent
-                                sourceComponent: cell.isImage ? imageC : strokeC
+                                sourceComponent: cell.isImage ? imageC : cell.isText ? textC : strokeC
+                            }
+
+                            Component {
+                                id: textC
+                                Item {
+                                    id: tbox
+                                    readonly property real ph: root.padH(cell.d.bg)
+                                    readonly property real pv: root.padV(cell.d.bg)
+                                    // auto width: the text's own, up to 60 % of the board
+                                    readonly property real autoW: Math.min(root.textCap(cell.g.x, cell.d.bg), Math.ceil(measure.implicitWidth) + 4)
+                                    readonly property real textW: cell.boxW > 0 ? Math.max(20, cell.boxW - 2 * ph) : autoW
+                                    Binding { target: cell; property: "tw"; value: tbox.textW + 2 * tbox.ph }
+                                    Binding { target: cell; property: "th"; value: Math.ceil(txt.contentHeight) + 2 * tbox.pv }
+
+                                    Elevation {
+                                        anchors.fill: parent
+                                        radius: Motion.shapeLarge
+                                        level: cell.sel ? 3 : 1
+                                        opacity: cell.d.bg ? 1 : 0
+                                        visible: opacity > 0.01
+                                        Behavior on opacity { Fade {} }
+                                    }
+                                    Rectangle {
+                                        anchors.fill: parent
+                                        radius: Motion.shapeLarge
+                                        color: cell.d.bg ? root.chipColor(cell.d.c) : (cell.sel ? Qt.alpha(Colors.on_surface, 0.06) : "transparent")
+                                        Behavior on color { ColorFade {} }
+                                    }
+                                    Text {
+                                        id: measure
+                                        visible: false
+                                        text: cell.d.t
+                                        font: txt.font
+                                        textFormat: Text.PlainText
+                                    }
+                                    Text {
+                                        id: txt
+                                        x: tbox.ph
+                                        y: tbox.pv
+                                        width: tbox.textW
+                                        text: cell.d.t
+                                        textFormat: Text.PlainText
+                                        wrapMode: Text.Wrap
+                                        color: cell.d.bg ? root.chipText(cell.d.c) : (Colors[cell.d.c] ?? Colors.on_surface)
+                                        font.family: Typography.familyJp
+                                        font.pixelSize: root.textSizes[cell.d.s] ?? root.textSizes[1]
+                                        font.weight: Font.Bold
+                                        Behavior on color { ColorFade {} }
+                                    }
+
+                                    // width handle, on the middle of the right edge
+                                    Rectangle {
+                                        x: parent.width - width / 2
+                                        y: (parent.height - height) / 2
+                                        width: 12
+                                        height: Math.min(32, Math.max(18, parent.height - 16))
+                                        radius: Motion.shapeFull
+                                        color: Colors.primary
+                                        opacity: cell.sel ? 1 : 0
+                                        scale: cell.sel ? 1 : 0.4
+                                        visible: opacity > 0.01
+                                        Behavior on opacity { Fade {} }
+                                        Behavior on scale { Spring {} }
+                                    }
+                                    IconButton {
+                                        x: -width / 2
+                                        y: -height / 2
+                                        icon: "close"
+                                        size: "xs"
+                                        style: "filled"
+                                        opacity: cell.sel ? 1 : 0
+                                        scale: cell.sel ? 1 : 0.4
+                                        visible: opacity > 0.01
+                                        Behavior on opacity { Fade {} }
+                                        Behavior on scale { Spring {} }
+                                        onClicked: root.removeSelected()
+                                    }
+                                }
                             }
 
                             Component {
@@ -769,6 +1057,88 @@ Scope {
                         }
                     }
 
+                    // ---- the box being typed into: the same look as a text box, with a caret ----
+                    Item {
+                        id: editBox
+                        readonly property var e: root.editAt
+                        readonly property bool on: root.editing !== "" && e !== null
+                        readonly property bool bg: e ? e.bg : root.chip
+                        readonly property string role: e ? e.c : "on_surface"
+                        readonly property real ph: root.padH(bg)
+                        readonly property real pv: root.padV(bg)
+                        // the same measure as a finished box, so finishing doesn't change its width
+                        readonly property real autoW: Math.min(root.textCap(x, bg), Math.max(24, Math.ceil(editMeasure.implicitWidth) + 4))
+                        x: e ? e.x : 0
+                        y: e ? e.y : 0
+                        // the text lays out at the final width at once (a springing width would wrap it for a moment).
+                        // The chip behind it covers the text at once as it grows (key repeat outruns a spring) and
+                        // springs only when it shrinks
+                        width: (e && e.w > 0 ? Math.max(20 + 2 * ph, e.w) : autoW + 2 * ph)
+                        height: Math.ceil(editor.contentHeight) + 2 * pv
+                        property real chipW: width
+                        Behavior on chipW { enabled: editBox.on && editBox.popT >= 1; Spring { speed: "fast" } }
+                        visible: on || popT > 0.01
+                        property real popT: on ? 1 : 0
+                        Behavior on popT { Fade {} }
+                        opacity: popT
+                        scale: 0.96 + 0.04 * popT
+
+                        Elevation {
+                            width: Math.max(editBox.width, editBox.chipW)
+                            height: parent.height
+                            radius: Motion.shapeLarge
+                            level: 2
+                            opacity: editBox.bg ? 1 : 0
+                            Behavior on opacity { Fade {} }
+                        }
+                        Rectangle {
+                            width: Math.max(editBox.width, editBox.chipW)
+                            height: parent.height
+                            radius: Motion.shapeLarge
+                            color: editBox.bg ? root.chipColor(editBox.role) : Qt.alpha(Colors.on_surface, 0.06)
+                            Behavior on color { ColorFade {} }
+                        }
+                        Text {
+                            id: editMeasure
+                            visible: false
+                            text: editor.text + editor.preeditText
+                            font: editor.font
+                            textFormat: Text.PlainText
+                        }
+                        TextEdit {
+                            id: editor
+                            x: editBox.ph
+                            y: editBox.pv
+                            width: editBox.width - 2 * editBox.ph
+                            wrapMode: TextEdit.Wrap
+                            textFormat: TextEdit.PlainText
+                            selectByMouse: true
+                            persistentSelection: false
+                            color: editBox.bg ? root.chipText(editBox.role) : (Colors[editBox.role] ?? Colors.on_surface)
+                            selectionColor: Colors.primary
+                            selectedTextColor: Colors.on_primary
+                            font.family: Typography.familyJp
+                            font.pixelSize: root.textSizes[editBox.e ? editBox.e.s : root.sizeIdx] ?? root.textSizes[1]
+                            font.weight: Font.Bold
+                            Behavior on color { ColorFade {} }
+                            enabled: editBox.on
+                            // a box opened by a click puts the caret there; a new one starts empty
+                            function startAt(p) {
+                                text = root.editAt ? root.editAt.t : "";
+                                Qt.callLater(() => {
+                                    editor.forceActiveFocus();
+                                    editor.cursorPosition = p ? editor.positionAt(p.x - editBox.ph, p.y - editBox.pv) : editor.length;
+                                });
+                            }
+                            Keys.onPressed: event => {
+                                if (event.key === Qt.Key_Escape) {
+                                    root.commitEdit();
+                                    event.accepted = true;
+                                }
+                            }
+                        }
+                    }
+
                     // the pointer: a dot of the pen, or the eraser's reach
                     Rectangle {
                         readonly property bool eraser: root.mode === "eraser" || ink.act === "eraser"
@@ -779,7 +1149,7 @@ Scope {
                         height: d
                         radius: width / 2
                         color: eraser ? Qt.alpha(Colors.on_surface, ink.act === "eraser" ? 0.28 : 0.16) : root.penColor
-                        opacity: ink.containsMouse && (root.mode !== "move" || ink.act === "eraser") && !(ink.act === "" ? ink.overHandle : ink.act === "resize") ? 1 : 0
+                        opacity: ink.containsMouse && ((root.mode !== "move" && root.mode !== "text") || ink.act === "eraser") && !(ink.act === "" ? ink.overHandle : ink.act === "resize") ? 1 : 0
                         visible: opacity > 0.01
                         Behavior on opacity { Fade {} }
                         Behavior on width { Spring {} }
@@ -802,7 +1172,7 @@ Scope {
                 Column {
                     anchors.centerIn: parent
                     spacing: 8
-                    opacity: root.items.length === 0 && root.livePts.length === 0 ? 0.6 : 0
+                    opacity: root.items.length === 0 && root.livePts.length === 0 && root.editing === "" ? 0.6 : 0
                     visible: opacity > 0.01
                     Behavior on opacity { Fade {} }
                     StyledText {
@@ -815,7 +1185,7 @@ Scope {
                     StyledText {
                         anchors.horizontalCenter: parent.horizontalCenter
                         role: "bodyMedium"
-                        text: "Draw anywhere · Ctrl+V pastes a picture"
+                        text: "Draw anywhere · T types · Ctrl+V pastes a picture or text"
                         color: Colors.on_surface_variant
                     }
                 }
@@ -878,13 +1248,14 @@ Scope {
                                 model: [
                                     { tool: "pen", icon: "draw", text: "Pen", key: "B" },
                                     { tool: "eraser", icon: "ink_eraser", text: "Eraser", key: "E" },
+                                    { tool: "text", icon: "text_fields", text: "Text", key: "T" },
                                     { tool: "move", icon: "drag_pan", text: "Move", key: "V" }
                                 ]
                                 delegate: ConnectedButton {
                                     required property var modelData
                                     required property int index
                                     implicitHeight: 40
-                                    position: index === 0 ? "first" : index === 2 ? "last" : "middle"
+                                    position: index === 0 ? "first" : index === 3 ? "last" : "middle"
                                     icon: modelData.icon
                                     text: modelData.text
                                     key: modelData.key
@@ -899,11 +1270,11 @@ Scope {
                             }
                         }
 
-                        // colours, for the pen only
+                        // colours, for the pen and text (and a selected text box)
                         Collapse {
                             anchors.verticalCenter: parent.verticalCenter
                             horizontal: true
-                            open: root.mode === "pen"
+                            open: root.mode === "pen" || root.mode === "text" || root.selText
                             gap: 12
                             Row {
                                 spacing: 4
@@ -933,8 +1304,10 @@ Scope {
                                             cursorShape: Qt.PointingHandCursor
                                             onClicked: {
                                                 root.colorIdx = swatch.index;
-                                                root.tool = "pen";
-                                                keys.forceActiveFocus();
+                                                if (!root.restyle({ c: swatch.modelData }) && root.mode !== "text")
+                                                    root.tool = "pen";
+                                                if (root.editing === "")
+                                                    keys.forceActiveFocus();
                                             }
                                         }
                                     }
@@ -942,11 +1315,11 @@ Scope {
                             }
                         }
 
-                        // sizes: the pen's width, or the eraser's reach
+                        // sizes: the pen's width, the eraser's reach, or the text's size
                         Collapse {
                             anchors.verticalCenter: parent.verticalCenter
                             horizontal: true
-                            open: root.mode !== "move"
+                            open: root.mode !== "move" || root.selText
                             gap: 12
                             Row {
                                 spacing: 2
@@ -964,17 +1337,58 @@ Scope {
                                         Behavior on color { ColorFade {} }
                                         onClicked: {
                                             root.sizeIdx = index;
-                                            keys.forceActiveFocus();
+                                            root.restyle({ s: index });
+                                            if (root.editing === "")
+                                                keys.forceActiveFocus();
                                         }
+                                        // dots for the pen and eraser, letters for text
+                                        readonly property bool letters: root.mode === "text" || root.editing !== "" || (root.mode === "move" && root.selText)
                                         Rectangle {
                                             anchors.centerIn: parent
                                             width: [6, 11, 18][sizeBtn.index]
                                             height: width
                                             radius: width / 2
                                             color: root.mode === "eraser" ? Colors.on_surface_variant : root.penColor
+                                            opacity: sizeBtn.letters ? 0 : 1
+                                            scale: sizeBtn.letters ? 0.5 : 1
                                             Behavior on color { ColorFade {} }
+                                            Behavior on opacity { Fade {} }
+                                            Behavior on scale { Spring {} }
+                                        }
+                                        Text {
+                                            anchors.centerIn: parent
+                                            text: "A"
+                                            font.family: Typography.family
+                                            font.weight: Font.Bold
+                                            font.pixelSize: [13, 18, 24][sizeBtn.index]
+                                            color: root.penColor
+                                            opacity: sizeBtn.letters ? 1 : 0
+                                            scale: sizeBtn.letters ? 1 : 0.5
+                                            Behavior on color { ColorFade {} }
+                                            Behavior on opacity { Fade {} }
+                                            Behavior on scale { Spring {} }
                                         }
                                     }
+                                }
+                            }
+                        }
+
+                        // text on a tonal chip or bare
+                        Collapse {
+                            anchors.verticalCenter: parent.verticalCenter
+                            horizontal: true
+                            open: root.mode === "text" || root.editing !== "" || (root.mode === "move" && root.selText)
+                            gap: 8
+                            IconButton {
+                                icon: "format_color_fill"
+                                checkable: true
+                                checked: root.chip
+                                style: "tonal"
+                                onClicked: {
+                                    root.chip = !root.chip;
+                                    root.restyle({ bg: root.chip });
+                                    if (root.editing === "")
+                                        keys.forceActiveFocus();
                                 }
                             }
                         }
