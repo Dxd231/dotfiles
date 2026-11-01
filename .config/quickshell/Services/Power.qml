@@ -49,7 +49,7 @@ Singleton {
             return "systemctl reboot";
         if (kind === "poweroff")
             return "systemctl poweroff";
-        return "hyprctl dispatch 'hl.dsp.exit()'";
+        return "/usr/bin/hyprctl dispatch 'hl.dsp.exit()'";
     }
 
     function _reason() {

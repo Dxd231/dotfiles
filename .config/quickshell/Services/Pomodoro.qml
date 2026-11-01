@@ -3,6 +3,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 import qs.Services
+import qs
 
 // Pomodoro focus timer: 25 min focus, 5 min short break, 15 min long break after every 4th
 // focus. When a phase ends the next one starts on its own (only a phase that ran out while the shell
@@ -167,7 +168,7 @@ Singleton {
 
     FileView {
         id: store
-        path: (Quickshell.env("XDG_STATE_HOME") ? Quickshell.env("XDG_STATE_HOME") : (Quickshell.env("HOME") + "/.local/state")) + "/quickshell/pomodoro.json"
+        path: Paths.state + "/pomodoro.json"
         printErrors: false
         blockLoading: true
 

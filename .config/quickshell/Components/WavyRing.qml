@@ -45,14 +45,16 @@ Item {
     Behavior on _overVisual { NumberAnimation { duration: 280; easing.type: Easing.Linear } }
 
     property real _phase: 0           // radians the wave has drifted
+    // on screen: an item's own `visible` stays true after its window unmaps, which kept these ticking in closed popups
+    readonly property bool _onScreen: visible && !!Window.window && Window.window.visible
     FrameAnimation {
-        running: (ring.waving || ring.overdrive || ring.idleDrift > 0) && ring.visible
+        running: (ring.waving || ring.overdrive || ring.idleDrift > 0) && ring._onScreen
         onTriggered: ring._phase = (ring._phase + frameTime * Math.max(0, ring._drift)) % (Math.PI * 2)
     }
     // the inner wave's slow breathing, only while charged
     property real _breath: 0
     SequentialAnimation on _breath {
-        running: ring.overdrive && ring.visible
+        running: ring.overdrive && ring._onScreen
         loops: Animation.Infinite
         NumberAnimation { to: 1; duration: 900; easing.type: Easing.InOutSine }
         NumberAnimation { to: 0; duration: 900; easing.type: Easing.InOutSine }

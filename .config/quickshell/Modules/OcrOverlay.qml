@@ -184,7 +184,7 @@ PanelWindow {
                 y: b ? b.y : 0
                 width: b ? b.w : 0
                 height: b ? b.h : 0
-                radius: 10
+                radius: Motion.shapeMedium
                 color: Qt.alpha(Colors.primary, lit ? 0.3 : 0.14)
                 Behavior on color { ColorFade {} }
                 // the blocks come up one after another, left to right in reading order
@@ -204,7 +204,7 @@ PanelWindow {
                     y: -height / 2
                     height: 22
                     width: dlgText.implicitWidth + 18
-                    radius: 11
+                    radius: Motion.shapeMedium
                     color: Colors.primary
                     StyledText {
                         id: dlgText
@@ -225,7 +225,7 @@ PanelWindow {
             y: win.dy
             width: win.dw
             height: win.dh
-            radius: 18
+            radius: Motion.shapeLargeIncreased
             color: "transparent"
             opacity: win.hasSel ? 1 : 0
             visible: opacity > 0
@@ -251,7 +251,7 @@ PanelWindow {
                 required property int index
                 width: 16
                 height: 16
-                radius: 8
+                radius: Motion.shapeSmall
                 color: Colors.primary
                 visible: scale > 0.01
                 x: win.dx + (index % 2) * win.dw - 8
@@ -269,7 +269,7 @@ PanelWindow {
             y: Math.max(8, win.dy - height - 8)
             height: 26
             width: sizeText.implicitWidth + 24
-            radius: 13
+            radius: Motion.shapeMedium
             color: Colors.surface_container_high
             StyledText {
                 id: sizeText
@@ -478,7 +478,7 @@ PanelWindow {
         Behavior on opacity { Fade {} }
         height: 56
         width: pillRow.implicitWidth + 24
-        radius: 28
+        radius: Motion.shapeExtraLarge
         color: Colors.surface_container_high
         readonly property real below: win.dy + win.dh + 14
         x: Math.max(12, Math.min(win.sw - width - 12, win.dx + win.dw / 2 - width / 2))
@@ -497,7 +497,7 @@ PanelWindow {
                 id: seg
                 Layout.preferredWidth: segRow.width + 6
                 Layout.preferredHeight: 36
-                radius: 18
+                radius: Motion.shapeLargeIncreased
                 color: Colors.surface_container_highest
                 readonly property var items: [{ k: "auto", t: "Auto", w: 72 }, { k: "manga", t: "Manga", w: 88 }, { k: "paddle", t: "General", w: 100 }]
                 readonly property int idx: win.choice === "manga" ? 1 : win.choice === "paddle" ? 2 : 0
@@ -507,7 +507,7 @@ PanelWindow {
                     height: 30
                     width: seg.items[seg.idx].w
                     x: 3 + (seg.idx > 0 ? seg.items[0].w : 0) + (seg.idx > 1 ? seg.items[1].w : 0)
-                    radius: 15
+                    radius: Motion.shapeLarge
                     color: Colors.secondary_container
                     Behavior on x { Spring { speed: "default" } }
                     Behavior on width { Spring { speed: "default" } }

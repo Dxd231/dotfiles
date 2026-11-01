@@ -37,10 +37,11 @@ Item {
     property string ambA: ""
     property string ambB: ""
     property bool ambFront: true         // true: layer A is the visible one
-    readonly property string backdropSource: isSelectedFetch ? previewThumbUrl : (selectedPath !== "" ? "file://" + selectedPath : "")
+    readonly property string backdropSource: isSelectedFetch ? previewThumbUrl : isSelectedOnline ? curEntry.thumb : localSrc(selectedPath)
 
     // a new selection: next shape, snap the morph to 0 and let it spring (and overshoot) to 1
     onCurrentIndexChanged: {
+        root.maybeLoadMore();
         selFrom = selShape;
         selShape = shapeCycle[(shapeCycle.indexOf(selShape) + 1) % shapeCycle.length];
         selSpring = false;
@@ -50,7 +51,7 @@ Item {
     }
     Behavior on selMorph {
         enabled: root.selSpring
-        SpringAnimation { spring: 3.4; damping: 0.17; epsilon: 0.001 }
+        SpringAnimation { spring: Motion.springLanding.spring; damping: Motion.springLanding.damping; epsilon: 0.001 }
     }
     onBackdropSourceChanged: {
         if (backdropSource === "")
@@ -79,132 +80,1013 @@ Item {
     property double _lastNav: 0
     property bool snapNav: false                      // true for a moment when we jump (not slide) to the current wallpaper
 
-    property bool previewFetching: false
-    property string previewThumbUrl: ""   // remote URL shown directly in the card, nothing downloaded yet
-    property string previewFileUrl: ""    // the full-res URL confirmDownload() will save -- same post as the thumb
-    property string previewId: ""
-    property string previewTags: ""       // file-name-safe tags of the previewed post, may be empty
-    property bool fetchInProgress: false  // true only during the actual confirmDownload save
+    // ---- paths ----
+    readonly property string _scripts: Qt.resolvedUrl("../scripts/wallfetch.py").toString().replace(/^file:\/\//, "")
+    readonly property string _stateFile: Paths.state + "/wallpapers.json"
+    readonly property string _dir: root.wallpaperDir.replace("$HOME", Quickshell.env("HOME"))
+    readonly property string _cache: Paths.cache
+    readonly property string _cacheDir: root._cache + "/wallpapers"
 
-    // Fetches metadata for a high-quality, widescreen desktop wallpaper and points
-    // the card at its remote thumbnail. Called whenever the panel opens, and again
-    // on demand (right-click the card) to reroll without committing to a download.
-    function fetchPreview() {
-        if (root.previewFetching) return;
-        root.previewFetching = true;
+    // the monitor the panel is on: posts must be at least this big and in its aspect ratio
+    readonly property int monW: panelWindow.screen && panelWindow.screen.width > 0 ? panelWindow.screen.width : 1920
+    readonly property int monH: panelWindow.screen && panelWindow.screen.height > 0 ? panelWindow.screen.height : 1080
 
-        const scriptPath = Qt.resolvedUrl("../scripts/fetch_wallpaper.py").toString().replace(/^file:\/\//, "");
-        previewProc.command = ["python3", scriptPath];
-        previewProc.running = false;
-        previewProc.running = true;
+    function sourceName(s) {
+        return s === "yandere" ? "yande.re" : s === "wallhaven" ? "Wallhaven" : s === "pixiv" ? "Pixiv" : "Konachan";
     }
 
+    // small fire-and-forget calls into the state file (the script locks it, so they can't trample each other)
+    function stateRun(args) {
+        Quickshell.execDetached(["python3", "-I", root._scripts, "state", "--file", root._stateFile].concat(args));
+    }
+
+    // ---- library: favourites, sort, delete with undo, style ----
+    property var favorites: []            // file names
+    property string localSort: "name"     // name | newest | starred
+    property string armedPath: ""         // a card waiting for the second Delete press
+    property string pendingFocusPath: ""  // the file the carousel should land on after the next listing
+    property bool _sortSwap: false
+    property bool gridOpen: false
+    readonly property real gridT: grid.t
+    property bool styleOpen: false
+    readonly property var schemes: [
+        { "id": "scheme-content", "label": "Content" }, { "id": "scheme-expressive", "label": "Expressive" },
+        { "id": "scheme-fidelity", "label": "Fidelity" }, { "id": "scheme-fruit-salad", "label": "Fruit salad" },
+        { "id": "scheme-monochrome", "label": "Monochrome" }, { "id": "scheme-neutral", "label": "Neutral" },
+        { "id": "scheme-rainbow", "label": "Rainbow" }, { "id": "scheme-tonal-spot", "label": "Tonal spot" },
+        { "id": "scheme-vibrant", "label": "Vibrant" }, { "id": "scheme-smart", "label": "Smart" }
+    ]
+
+    readonly property string _find: "find " + root.wallpaperDir + " -maxdepth 1 -type f \\( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' -o -iname '*.webp' \\)"
+    readonly property string listCmd: root.localSort === "newest" ? root._find + " -printf '%T@ %p\\n' | sort -rn | cut -d' ' -f2-" : root._find + " | sort"
+
+    function baseName(p) {
+        return p.split("/").pop();
+    }
+    function isFavorite(path) {
+        return path !== "" && root.favorites.indexOf(root.baseName(path)) >= 0;
+    }
+    function toggleFavorite(path) {
+        if (path === "")
+            return;
+        const n = root.baseName(path);
+        root.favorites = root.isFavorite(path) ? root.favorites.filter(x => x !== n) : root.favorites.concat([n]);
+        root.stateRun(["--set", "favorites", "--json", JSON.stringify(root.favorites)]);
+    }
+
+    // the carousel dips out, the folder is listed again in the new order, and it comes back in
+    function setLocalSort(mode) {
+        if (mode === root.localSort)
+            return;
+        root.localSort = mode;
+        root.savePrefs();
+        root.pendingFocusPath = root.selectedPath;
+        root._listing = "";
+        root._sortSwap = true;
+        dipOut.restart();
+    }
+    SequentialAnimation {
+        id: dipOut
+        NumberAnimation { target: root; property: "modeT"; to: 0; duration: Motion.short4; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.emphasizedAccelerate }
+        ScriptAction { script: root.refreshWallpapers() }
+    }
+    NumberAnimation {
+        id: dipIn
+        target: root
+        property: "modeT"
+        to: 1
+        duration: Motion.expressiveDefaultSpatialDuration
+        easing.type: Easing.BezierSpline
+        easing.bezierCurve: Motion.expressiveDefaultSpatial
+    }
+
+    // Delete: the first press arms the card, the second (within 3 s) moves the file to a holding folder
+    readonly property string _trashDir: root._cache + "/wallpaper-trash"
+    property string _trashedFrom: ""
+    property string _trashedTo: ""
+    function deleteSelected() {
+        if (root.online) {
+            root.dismissOnline(root.currentIndex);
+            return;
+        }
+        const p = root.selectedPath;
+        if (p === "")
+            return;
+        if (root.samePath(p, root.currentWallpaper)) {
+            if (root.toast)
+                root.toast.showToast("That's the current wallpaper");
+            return;
+        }
+        if (root.armedPath !== p) {
+            root.armedPath = p;
+            armTimer.restart();
+            return;
+        }
+        armTimer.stop();
+        root.armedPath = "";
+        trashProc.src = p;
+        trashProc.command = ["sh", "-c", 'mkdir -p "$2" && dest="$2/$(date +%s)-$(basename "$1")" && mv -- "$1" "$dest" && touch -- "$dest" && echo "$dest"', "sh", p, root._trashDir];
+        trashProc.running = false;
+        trashProc.running = true;
+    }
+    Timer {
+        id: armTimer
+        interval: Motion.extraLong4 * 3
+        onTriggered: root.armedPath = ""
+    }
     Process {
-        id: previewProc
+        id: trashProc
+        property string src: ""
         stdout: StdioCollector {
             onStreamFinished: {
-                root.previewFetching = false;
-                const parts = text.trim().split("\t");
-                if (parts.length < 3 || parts.slice(0, 3).some(p => p === "" || p === "null")) {
-                    // left the old preview (if any) in place rather than blanking
-                    // it out on a transient failure
+                const dest = text.trim();
+                if (dest === "") {
+                    if (root.toast)
+                        root.toast.showToast("Couldn't delete it");
                     return;
                 }
-                root.previewThumbUrl = parts[0];
-                root.previewFileUrl = parts[1];
-                root.previewId = parts[2];
-                root.previewTags = parts[3] ?? "";
+                const from = trashProc.src;
+                const i = root.indexOfPath(from);
+                if (i >= 0)
+                    wallpaperModel.remove(i);
+                root._listing = root._listing.split("\n").filter(l => l !== from).join("\n");
+                if (root.toast)
+                    root.toast.showToast("Deleted " + root.baseName(from), "Undo", () => root.undoDelete(from, dest), 8000);
+            }
+        }
+    }
+    function undoDelete(from, dest) {
+        undoProc.command = ["sh", "-c", 'mv -n -- "$1" "$2"', "sh", dest, from];
+        undoProc.src = from;
+        undoProc.running = false;
+        undoProc.running = true;
+    }
+    Process {
+        id: undoProc
+        property string src: ""
+        onExited: {
+            root.pendingFocusPath = undoProc.src;
+            root._listing = "";
+            root.refreshWallpapers();
+        }
+    }
+    // holding-folder files stay for two weeks
+    Process {
+        id: trashCleanProc
+        command: ["sh", "-c", 'find "$1" -type f -mtime +14 -delete 2>/dev/null', "sh", root._trashDir]
+    }
+
+    // colour scheme and contrast re-run matugen on the current wallpaper a moment after the last change
+    function setScheme(id) {
+        if (id === root.schemeType)
+            return;
+        root.schemeType = id;
+        root.savePrefs();
+        styleApplyTimer.restart();
+    }
+    function setContrast(v) {
+        v = Math.round(v * 10) / 10;
+        if (v === root.contrast)
+            return;
+        root.contrast = v;
+        root.savePrefs();
+        styleApplyTimer.restart();
+    }
+    Timer {
+        id: styleApplyTimer
+        interval: Motion.medium2
+        onTriggered: root.applyColorMode()
+    }
+
+    // ---- rotation: a new wallpaper every so often ----
+    property var lockScreen: null
+    property var rotation: ({ "every": 0, "source": "local", "last": 0 })   // every in ms; source local | starred | online
+    property bool rotBusy: false
+    readonly property var rotationSteps: [
+        { "label": "Off", "ms": 0 }, { "label": "30 min", "ms": 1800000 }, { "label": "1 h", "ms": 3600000 },
+        { "label": "3 h", "ms": 10800000 }, { "label": "Daily", "ms": 86400000 }
+    ]
+    readonly property var rotationSources: [
+        { "label": "Shuffle", "id": "local" }, { "label": "Starred", "id": "starred" }, { "label": "Online", "id": "online" }
+    ]
+
+    function setRotation(patch) {
+        const r = Object.assign({}, root.rotation, patch);
+        // turning it on starts the clock now instead of rotating at once
+        if (patch.every !== undefined && root.rotation.every === 0 && patch.every > 0)
+            r.last = Date.now();
+        root.rotation = r;
+        root.savePrefs();
+    }
+    function _rotated() {
+        root.rotation = Object.assign({}, root.rotation, { "last": Date.now() });
+        root.savePrefs();
+    }
+    // checks the clock rather than counting down, so it survives restarts and a login after a long time away
+    Timer {
+        interval: Motion.extraLong4 * 60
+        repeat: true
+        running: root.rotation.every > 0 && root._stateLoaded
+        triggeredOnStart: true
+        onTriggered: root.rotationTick()
+    }
+    function rotationTick() {
+        if (root.rotation.every <= 0 || root.rotBusy || root.fetchInProgress)
+            return;
+        if (root.isOpen || (root.lockScreen && root.lockScreen.locked))
+            return;
+        if (Date.now() - root.rotation.last < root.rotation.every)
+            return;
+        root.rotateNow();
+    }
+
+    // the next wallpaper from the configured source (`source` overrides it, `mark` false leaves the clock alone)
+    function rotateNow(source, mark) {
+        if (root.rotBusy || root.fetchInProgress)
+            return;
+        const src = source || root.rotation.source;
+        root.rotBusy = true;
+        rotProc.mark = mark !== false;
+        rotProc.mode = src;
+        if (src === "online") {
+            rotProc.posts = [];
+            rotProc.command = root.searchArgs(0);
+        } else {
+            rotProc.command = ["sh", "-c", root.listCmd];
+        }
+        rotProc.running = false;
+        rotProc.running = true;
+    }
+    Process {
+        id: rotProc
+        property string mode: "local"
+        property bool mark: true
+        property var posts: []
+        stdout: StdioCollector {
+            onStreamFinished: {
+                root.rotBusy = false;
+                if (rotProc.mode === "online") {
+                    const posts = [];
+                    for (const line of text.split("\n")) {
+                        try {
+                            const o = JSON.parse(line);
+                            if (o.id)
+                                posts.push(o);
+                        } catch (e) {}
+                    }
+                    if (posts.length === 0) {
+                        if (root.toast)
+                            root.toast.showToast("Nothing found to rotate to");
+                        return;
+                    }
+                    const o = posts[Math.floor(Math.random() * posts.length)];
+                    root._startDownload("rot", o.full, { "source": o.source, "id": o.id, "page": o.page, "tags": o.tags || [], "w": o.w, "h": o.h });
+                    return;
+                }
+                let files = text.trim().split("\n").filter(f => f !== "");
+                if (rotProc.mode === "starred")
+                    files = files.filter(f => root.isFavorite(f));
+                files = files.filter(f => !root.samePath(f, root.currentWallpaper));
+                if (files.length === 0) {
+                    if (root.toast)
+                        root.toast.showToast(rotProc.mode === "starred" ? "No starred wallpapers to rotate to" : "No other wallpapers to rotate to");
+                    return;
+                }
+                if (rotProc.mark)
+                    root._rotated();
+                root.applyWallpaper(files[Math.floor(Math.random() * files.length)], 0);
             }
         }
     }
 
-    property var pendingDownloadCmd: []
+    // ---- saved state: prefs, history, dismissed posts ----
+    property var history: []              // wallpapers applied, oldest first, the last one is the current
+    property bool _stateLoaded: false
 
-    function executeDownload(cmd) {
+    function savePrefs() {
+        root.stateRun(["--set", "prefs", "--json", JSON.stringify({
+            "source": root.onlineSource, "sort": root.onlineSort, "query": root.onlineQuery,
+            "blocked": root.blocked, "queries": root.savedQueries, "recent": root.recentQueries, "colorMatch": root.colorMatch,
+            "localSort": root.localSort, "scheme": root.schemeType, "contrast": root.contrast,
+            "rotation": root.rotation
+        })]);
+    }
+
+    function _loadState(t) {
+        let d;
+        try { d = JSON.parse(t); } catch (e) { d = {}; }
+        const p = d.prefs || {};
+        if (p.source === "konachan" || p.source === "yandere" || p.source === "wallhaven" || p.source === "pixiv")
+            root.onlineSource = p.source;
+        if (p.sort === "score" || p.sort === "random" || p.sort === "new")
+            root.onlineSort = p.sort;
+        if (typeof p.query === "string")
+            root.onlineQuery = p.query;
+        if (Array.isArray(p.blocked))
+            root.blocked = p.blocked;
+        if (Array.isArray(p.queries))
+            root.savedQueries = p.queries;
+        if (Array.isArray(p.recent))
+            root.recentQueries = p.recent;
+        root.colorMatch = p.colorMatch === true;
+        if (p.localSort === "name" || p.localSort === "newest" || p.localSort === "starred")
+            root.localSort = p.localSort;
+        if (root.schemes.some(x => x.id === p.scheme))
+            root.schemeType = p.scheme;
+        if (typeof p.contrast === "number" && p.contrast >= -1 && p.contrast <= 1)
+            root.contrast = p.contrast;
+        if (p.rotation && typeof p.rotation.every === "number")
+            root.rotation = { "every": p.rotation.every, "last": p.rotation.last || 0,
+                "source": ["local", "starred", "online"].indexOf(p.rotation.source) >= 0 ? p.rotation.source : "local" };
+        if (Array.isArray(d.favorites))
+            root.favorites = d.favorites;
+        if (Array.isArray(d.history))
+            root.history = d.history;
+        root._stateLoaded = true;
+        root._seedHistory();
+    }
+
+    // the first wallpaper we know of starts the history, so there is something to go back to
+    function _seedHistory() {
+        if (root._stateLoaded && root.history.length === 0 && root.currentWallpaper !== "")
+            root._pushHistory(root.currentWallpaper);
+    }
+
+    function _pushHistory(path) {
+        const h = root.history.slice();
+        if (h.length === 0 || h[h.length - 1] !== path)
+            h.push(path);
+        root.history = h.slice(-20);
+        root.stateRun(["--push", "history", "--json", JSON.stringify(path), "--cap", "20"]);
+    }
+
+    Process {
+        id: stateProc
+        command: ["python3", "-I", root._scripts, "state", "--file", root._stateFile]
+        stdout: StdioCollector { onStreamFinished: root._loadState(text) }
+    }
+    Component.onCompleted: {
+        stateProc.running = true;
+        trashCleanProc.running = true;
+    }
+
+    // back to the wallpaper before this one (the newest earlier entry whose file still exists)
+    function previousWallpaper() {
+        if (root.history.length < 2)
+            return;
+        prevProc.command = ["sh", "-c", 'for p in "$@"; do [ -f "$p" ] && { echo "$p"; break; }; done', "sh"].concat(root.history.slice(0, -1).reverse());
+        prevProc.running = false;
+        prevProc.running = true;
+    }
+    Process {
+        id: prevProc
+        stdout: StdioCollector {
+            onStreamFinished: {
+                const p = text.trim();
+                if (p === "")
+                    return;
+                const i = root.history.lastIndexOf(p);
+                root.history = root.history.slice(0, i + 1);
+                root.stateRun(["--set", "history", "--json", JSON.stringify(root.history)]);
+                root.applyWallpaper(p, 0, true);
+            }
+        }
+    }
+
+    // ---- the random slot (local mode): a queue of posts that passed the quality filters ----
+    property bool previewFetching: false  // a search is running
+    property string previewThumbUrl: ""   // remote URL shown directly in the card, nothing downloaded yet
+    property string previewFileUrl: ""    // the full-res URL confirmDownload() will save -- same post as the thumb
+    property string previewId: ""
+    property string previewPage: ""       // post page, opened by the credit chip
+    property var previewMeta: ({})        // what gets saved next to the file
+    property var previewQueue: []         // posts waiting behind the one on show
+    property var _shown: ({})             // ids already queued this session, so a reroll never repeats one
+    property bool queueDry: false         // the last search found nothing
+
+    function _showPost(post) {
+        root.previewThumbUrl = post.thumb;
+        root.previewFileUrl = post.full;
+        root.previewId = post.id;
+        root.previewPage = post.page;
+        root.previewMeta = { "source": post.source, "id": post.id, "page": post.page, "tags": post.tags, "score": post.score, "w": post.w, "h": post.h };
+    }
+
+    function _clearPreview() {
+        root.previewThumbUrl = "";
+        root.previewFileUrl = "";
+        root.previewId = "";
+        root.previewPage = "";
+        root.previewMeta = ({});
+    }
+
+    // Shows the next queued post, or searches for more. Called whenever the panel opens and on
+    // demand (right-click the card, or Down) to reroll without committing to a download.
+    function fetchPreview() {
+        if (root.fetchInProgress)
+            return;
+        if (root.previewQueue.length > 0) {
+            const q = root.previewQueue.slice();
+            root._showPost(q.shift());
+            root.previewQueue = q;
+            root.downloadError = "";
+        }
+        if (root.previewQueue.length <= 3)
+            root.searchMore();
+    }
+
+    function searchMore() {
+        if (root.previewFetching)
+            return;
+        root.previewFetching = true;
+        root.queueDry = false;
+        searchProc.found = [];
+        searchProc.command = ["python3", "-I", root._scripts, "search", "--source", "konachan",
+            "--min", root.monW + "x" + root.monH, "--ratio", root.monW + ":" + root.monH,
+            "--sort", "score", "--state", root._stateFile, "--have", root._dir];
+        searchProc.running = false;
+        searchProc.running = true;
+    }
+
+    Process {
+        id: searchProc
+        property var found: []
+        stdout: SplitParser {
+            onRead: line => {
+                let o;
+                try { o = JSON.parse(line); } catch (e) { return; }
+                if (o.id && !root._shown[o.id]) {
+                    root._shown[o.id] = true;
+                    searchProc.found.push(o);
+                }
+            }
+        }
+        onExited: {
+            root.previewFetching = false;
+            const f = searchProc.found;
+            root.queueDry = f.length === 0;
+            if (f.length === 0)
+                return;   // keep whatever is showing rather than blanking it on a transient failure
+            // shuffle: score order means page 1 of a run is all near the top
+            for (let i = f.length - 1; i > 0; i--) {
+                const j = Math.floor(Math.random() * (i + 1));
+                const t = f[i]; f[i] = f[j]; f[j] = t;
+            }
+            const q = root.previewQueue.concat(f);
+            if (root.previewThumbUrl === "")
+                root._showPost(q.shift());
+            root.previewQueue = q;
+        }
+    }
+
+    // ---- online mode: a browsable list of posts from a source ----
+    property bool online: false
+    property real modeT: 1                // dips to 0 and back while the carousel swaps between local and online
+    property bool _modeTarget: false
+    property string onlineSource: "konachan"   // konachan | yandere | wallhaven | pixiv
+    property string onlineSort: "score"        // score | random | new
+    property string onlineQuery: ""
+    property var blocked: []
+    property var savedQueries: ["scenic", "sky", "night", "clouds"]
+    property bool colorMatch: false            // Wallhaven only: look for pictures close to the shell's colour
+    property bool onlineLoading: false
+    property string onlineError: ""
+    property int onlinePage: 0
+    property int onlineLast: 1
+    property string onlineSeed: ""
+    property var _onlineSeen: ({})
+    property int _onlineGen: 0
+    property bool _onlineRestart: false
+
+    function openGrid() {
+        if (root.activeModel.count > 0)
+            root.gridOpen = !root.gridOpen;
+    }
+    onGridOpenChanged: {
+        if (!root.gridOpen)
+            Qt.callLater(() => coverflow.forceActiveFocus());
+    }
+
+    function setOnline(v) {
+        if (v === root.online && !modeAnim.running)
+            return;
+        root._modeTarget = v;
+        modeAnim.restart();
+    }
+    SequentialAnimation {
+        id: modeAnim
+        NumberAnimation {
+            target: root
+            property: "modeT"
+            to: 0
+            duration: Motion.short4
+            easing.type: Easing.BezierSpline
+            easing.bezierCurve: Motion.emphasizedAccelerate
+        }
+        ScriptAction { script: root._applyMode() }
+        NumberAnimation {
+            target: root
+            property: "modeT"
+            to: 1
+            duration: Motion.expressiveDefaultSpatialDuration
+            easing.type: Easing.BezierSpline
+            easing.bezierCurve: Motion.expressiveDefaultSpatial
+        }
+    }
+    // swapped while the carousel is faded out
+    function _applyMode() {
+        root.online = root._modeTarget;
+        root.snapNav = true;
+        snapTimer.restart();
+        if (root.online) {
+            coverflow.currentIndex = 0;
+            if (onlineModel.count === 0 && !root.onlineLoading)
+                root.onlineSearch(true);
+        } else {
+            Qt.callLater(() => root.focusCurrent(true));
+        }
+    }
+
+    // the search for the current online settings; page 0 asks for a random one (used by rotation)
+    function searchArgs(page) {
+        const cmd = ["python3", "-I", root._scripts, "search", "--source", root.onlineSource,
+            "--min", root.monW + "x" + root.monH, "--ratio", root.monW + ":" + root.monH,
+            "--sort", root.onlineSort, "--page", String(page), "--state", root._stateFile, "--have", root._dir,
+            "--query", root.onlineQuery, "--block", root.blocked.join(" "), "--cache", root._cache];
+        if (root.onlineSource === "wallhaven" && root.colorMatch)
+            cmd.push("--colors", "near:" + String(Colors.primary).slice(-6));
+        if (root.onlineSort === "random" && root.onlineSeed !== "" && page > 0)
+            cmd.push("--seed", root.onlineSeed);
+        return cmd;
+    }
+
+    function onlineSearch(reset) {
+        if (reset) {
+            root._onlineGen++;
+            onlineModel.clear();
+            root._onlineSeen = ({});
+            root.onlinePage = 0;
+            root.onlineLast = 1;
+            root.onlineSeed = "";
+            root.onlineError = "";
+            if (onlineProc.running) {
+                // let the running one finish (its output is ignored), then start over
+                root._onlineRestart = true;
+                root.onlineLoading = true;
+                return;
+            }
+        } else if (root.onlineLoading || root.onlinePage >= root.onlineLast) {
+            return;
+        }
+        root.onlineLoading = true;
+        const cmd = root.searchArgs(reset ? 1 : root.onlinePage + 1);
+        const page = reset ? 1 : root.onlinePage + 1;
+        onlineProc.gen = root._onlineGen;
+        onlineProc.page = page;
+        onlineProc.err = "";
+        onlineProc.command = cmd;
+        onlineProc.running = true;
+    }
+
+    Process {
+        id: onlineProc
+        property int gen: 0
+        property int page: 1
+        property string err: ""
+        stdout: SplitParser {
+            onRead: line => {
+                if (onlineProc.gen !== root._onlineGen)
+                    return;
+                let o;
+                try { o = JSON.parse(line); } catch (e) { return; }
+                if (o.error) {
+                    onlineProc.err = o.error;
+                } else if (o.meta) {
+                    root.onlinePage = o.meta.page;
+                    root.onlineLast = o.meta.last_page;
+                    if (o.meta.seed)
+                        root.onlineSeed = o.meta.seed;
+                } else if (o.id) {
+                    const k = o.source + "-" + o.id;
+                    if (root._onlineSeen[k])
+                        return;
+                    root._onlineSeen[k] = true;
+                    onlineModel.append(root.entry({ "isOnline": true, "thumb": o.thumb, "hires": o.hires, "full": o.full,
+                        "postId": String(o.id), "source": o.source, "page": o.page, "tagsJson": JSON.stringify(o.tags || []),
+                        "w": o.w, "h": o.h }));
+                }
+            }
+        }
+        onExited: {
+            const stale = onlineProc.gen !== root._onlineGen;
+            root.onlineLoading = false;
+            if (root._onlineRestart) {
+                root._onlineRestart = false;
+                root.onlineSearch(true);
+                return;
+            }
+            if (stale)
+                return;
+            if (onlineProc.err !== "") {
+                if (onlineModel.count === 0)
+                    root.onlineError = onlineProc.err === "no matches" ? "Nothing matched" : onlineProc.err;
+                else if (root.onlineSource === "pixiv" && root.onlinePage < root.onlineLast)
+                    root.onlineSearch(false);   // few pictures on a ranking page are landscape: try the next one
+                else
+                    root.onlineLast = root.onlinePage;   // ran off the end of the results
+            }
+            // a page that was entirely filtered out still leaves more behind it
+            if (onlineProc.err === "" && onlineModel.count - 4 < coverflow.currentIndex)
+                root.onlineSearch(false);
+        }
+    }
+
+    // keep loading as the end of the list gets close
+    function maybeLoadMore() {
+        if (root.online && onlineModel.count > 0 && root.currentIndex >= onlineModel.count - 4)
+            root.onlineSearch(false);
+    }
+
+    // ---- tag suggestions under the search field ----
+    property var recentQueries: []
+    property var suggestions: []          // {text, count, kind, local}
+    property var dropSug: []              // the last non-empty list, so the dropdown keeps its rows while it fades
+    property int suggestIndex: -1
+    property var _tagCache: ({})
+    property var _localSug: []
+    property var _remoteSug: []
+    property int _tagGen: 0
+    property string _tagPrefix: ""
+    property real sugX: 0
+    property real sugY: 0
+
+    function _lastWord(t) {
+        if (t.endsWith(" "))
+            return "";
+        return t.split(" ").pop();
+    }
+    function clearSuggest() {
+        suggestTimer.stop();
+        root._tagGen++;
+        root._localSug = [];
+        root._remoteSug = [];
+        root.suggestIndex = -1;
+        root._rebuildSuggest();
+    }
+    function suggestFor(text) {
+        const w = root._lastWord(text).replace(/^-/, "").toLowerCase();
+        root._tagPrefix = w;
+        root._tagGen++;
+        if (w.length < 2) {
+            root._localSug = [];
+            root._remoteSug = [];
+            root.suggestIndex = -1;
+            root._rebuildSuggest();
+            return;
+        }
+        const t = text.trim().toLowerCase();
+        const seen = {};
+        root._localSug = root.recentQueries.concat(root.savedQueries).filter(q => {
+            const l = q.toLowerCase();
+            if (seen[l] || l === t || l.indexOf(w) < 0)
+                return false;
+            return (seen[l] = true);
+        }).slice(0, 3).map(q => ({ "text": q, "count": 0, "kind": root.savedQueries.indexOf(q) >= 0 ? "saved" : "recent", "local": true }));
+        const cached = root._tagCache[root.onlineSource + ":" + w];
+        if (cached) {
+            root._remoteSug = cached;
+            suggestTimer.stop();
+        } else {
+            root._remoteSug = [];
+            if (root.onlineSource === "konachan" || root.onlineSource === "yandere")
+                suggestTimer.restart();
+        }
+        root.suggestIndex = -1;
+        root._rebuildSuggest();
+    }
+    function _rebuildSuggest() {
+        const names = {};
+        const list = root._localSug.concat(root._remoteSug.filter(x => !names[x.text] && (names[x.text] = true)));
+        root.suggestions = list;
+        if (list.length > 0) {
+            root.dropSug = list;
+            // below the pill, not the field, so the list doesn't cover the pill
+            root.sugX = searchField.mapToItem(stage, 0, 0).x;
+            root.sugY = toolPill.mapToItem(stage, 0, toolPill.height + 6).y;
+        }
+    }
+    function pickSuggestion(i) {
+        const s = root.suggestions[i];
+        if (!s)
+            return;
+        if (s.local) {
+            root.clearSuggest();
+            root.setQuery(s.text);
+            return;
+        }
+        const words = searchField.text.split(" ");
+        const neg = words[words.length - 1].startsWith("-");
+        words[words.length - 1] = (neg ? "-" : "") + s.text;
+        searchField.text = words.join(" ") + " ";
+        searchField.input.cursorPosition = searchField.text.length;
+        root.clearSuggest();
+    }
+    function compactCount(n) {
+        return n >= 10000 ? Math.round(n / 1000) + "k" : n >= 1000 ? (n / 1000).toFixed(1) + "k" : String(n);
+    }
+    Timer {
+        id: suggestTimer
+        interval: Motion.medium2
+        onTriggered: {
+            tagProc.gen = root._tagGen;
+            tagProc.prefix = root._tagPrefix;
+            tagProc.source = root.onlineSource;
+            tagProc.acc = [];
+            tagProc.command = ["python3", root._scripts, "tags", "--source", root.onlineSource, "--prefix", root._tagPrefix, "--limit", "8"];
+            tagProc.running = false;
+            tagProc.running = true;
+        }
+    }
+    Process {
+        id: tagProc
+        property int gen: 0
+        property string prefix: ""
+        property string source: ""
+        property var acc: []
+        stdout: SplitParser {
+            onRead: line => {
+                try {
+                    const o = JSON.parse(line);
+                    if (o.tag)
+                        tagProc.acc = tagProc.acc.concat([{ "text": o.tag, "count": o.count, "kind": o.kind, "local": false }]);
+                } catch (e) {}
+            }
+        }
+        onExited: {
+            if (tagProc.acc.length > 0)
+                root._tagCache[tagProc.source + ":" + tagProc.prefix] = tagProc.acc;
+            if (tagProc.gen !== root._tagGen)
+                return;
+            root._remoteSug = tagProc.acc;
+            root._rebuildSuggest();
+        }
+    }
+
+    function setQuery(q) {
+        root.onlineQuery = q.trim();
+        if (root.onlineQuery !== "")
+            root.recentQueries = [root.onlineQuery].concat(root.recentQueries.filter(x => x !== root.onlineQuery)).slice(0, 10);
+        searchField.text = root.onlineQuery;
+        root.savePrefs();
+        root.onlineSearch(true);
+        coverflow.forceActiveFocus();
+    }
+    function setSource(s) {
+        if (s === root.onlineSource)
+            return;
+        root.onlineSource = s;
+        root.clearSuggest();
+        root.savePrefs();
+        root.onlineSearch(true);
+    }
+    function setSort(s) {
+        if (s === root.onlineSort)
+            return;
+        root.onlineSort = s;
+        root.savePrefs();
+        root.onlineSearch(true);
+    }
+    function toggleColorMatch() {
+        root.colorMatch = !root.colorMatch;
+        root.savePrefs();
+        root.onlineSearch(true);
+    }
+    function saveQuery(q) {
+        q = q.trim();
+        if (q === "" || root.savedQueries.indexOf(q) >= 0)
+            return;
+        root.savedQueries = root.savedQueries.concat([q]);
+        root.savePrefs();
+    }
+    function removeQuery(q) {
+        root.savedQueries = root.savedQueries.filter(x => x !== q);
+        root.savePrefs();
+    }
+    function blockTag(t) {
+        if (root.blocked.indexOf(t) >= 0)
+            return;
+        root.blocked = root.blocked.concat([t]);
+        root.savePrefs();
+        root.onlineSearch(true);
+    }
+    function unblockTag(t) {
+        root.blocked = root.blocked.filter(x => x !== t);
+        root.savePrefs();
+        root.onlineSearch(true);
+    }
+
+    // hide a post for good: it stays out of every later search
+    function dismissOnline(i) {
+        if (!root.online || i < 0 || i >= onlineModel.count)
+            return;
+        const e = onlineModel.get(i);
+        root.stateRun(["--push", "dismissed", "--json", JSON.stringify(e.source + "-" + e.postId), "--cap", "5000"]);
+        onlineModel.remove(i);
+        root.maybeLoadMore();
+    }
+
+    // ---- downloading: into the cache, applied at once, kept in the library on request ----
+    property real downloadProgress: 0
+    property string downloadError: ""
+    property bool fetchInProgress: false  // true only during the actual download
+    property string dlKey: ""             // the card that shows the progress / error
+
+    function _startDownload(key, url, meta) {
+        if (root.fetchInProgress)
+            return;
+        root.fetchInProgress = true;
+        root.downloadProgress = 0;
+        root.downloadError = "";
+        root.dlKey = key;
+        fetchProc.label = root.sourceName(meta.source) + " #" + meta.id;
+        fetchProc.fromSlot = key === "slot";
+        fetchProc.fromRotation = key === "rot";
+        const cmd = ["python3", "-I", root._scripts, "download", "--url", url, "--out", root._cacheDir,
+            "--name", meta.source + "-" + meta.id + (meta.source === "pixiv" ? "_p0" : ""),
+            "--meta", JSON.stringify(meta), "--state", root._stateFile, "--prune", "10", "--protect", root.currentWallpaper];
+        if (meta.source === "pixiv")
+            cmd.push("--referer", "https://www.pixiv.net/");
         fetchProc.command = cmd;
         fetchProc.running = false;
         fetchProc.running = true;
     }
 
-    Timer {
-        id: downloadDelayTimer
-        interval: Motion.short4 + 50
-        repeat: false
-        onTriggered: {
-            if (root.pendingDownloadCmd.length > 0) {
-                const cmd = root.pendingDownloadCmd;
-                root.pendingDownloadCmd = [];
-                root.executeDownload(cmd);
-            }
-        }
-    }
-
-    // Downloads the exact post currently shown as the preview -- deliberately
-    // does not re-query the API, so what you confirm is what you saw.
+    // Downloads the exact post currently shown in the random slot -- deliberately does not
+    // re-query the API, so what you confirm is what you saw.
     function confirmDownload() {
-        if (root.fetchInProgress) return;
+        if (root.fetchInProgress)
+            return;
         if (root.previewFileUrl === "") {
             root.fetchPreview();
             return;
         }
-        root.fetchInProgress = true;
+        root._startDownload("slot", root.previewFileUrl, root.previewMeta);
+    }
 
-        // url / dir / name go in as positional args rather than into the shell string; the post id keeps names unique
-        const base = "konachan-" + root.previewId + (root.previewTags !== "" ? " " + root.previewTags : "");
-        const cmd = ["sh", "-c",
-            'ext="${1##*.}"; mkdir -p "$2" && out="$2/$3.$ext" && curl -sLf -A "Mozilla/5.0" -o "$out" "$1" && echo "$out"',
-            "sh", root.previewFileUrl, root.wallpaperDir.replace("$HOME", Quickshell.env("HOME")), base];
-
-        root.previewThumbUrl = "";
-        root.previewFileUrl = "";
-        root.previewId = "";
-        root.previewTags = "";
-
-        if (root.isOpen || stage.openT > 0.001) {
-            root.pendingDownloadCmd = cmd;
-            root.isOpen = false;
-            downloadDelayTimer.restart();
-        } else {
-            root.executeDownload(cmd);
-        }
+    function downloadOnline(i) {
+        if (i < 0 || i >= onlineModel.count)
+            return;
+        const e = onlineModel.get(i);
+        root._startDownload(e.source + "-" + e.postId, e.full,
+            { "source": e.source, "id": e.postId, "page": e.page, "tags": JSON.parse(e.tagsJson || "[]"), "w": e.w, "h": e.h });
     }
 
     Process {
         id: fetchProc
-        stdout: StdioCollector {
-            onStreamFinished: {
-                root.fetchInProgress = false;
-                const savedPath = text.trim();
-                if (savedPath === "") {
-                    // curl failed -- network down, the post vanished between
-                    // preview and confirm, etc. Surface this however you want;
-                    // at minimum don't silently pretend it worked.
-                    return;
-                }
-                // Immediately apply wallpaper and color scheme
-                root.applyWallpaper(savedPath, 0);
+        property string label: ""
+        property bool fromSlot: false
+        property bool fromRotation: false
+        property string savedPath: ""
+        stdout: SplitParser {
+            onRead: line => {
+                let o;
+                try { o = JSON.parse(line); } catch (e) { return; }
+                if (o.progress !== undefined)
+                    root.downloadProgress = o.progress;
+                else if (o.done)
+                    fetchProc.savedPath = o.done;
+                else if (o.error)
+                    root.downloadError = o.error;
+            }
+        }
+        onStarted: fetchProc.savedPath = ""
+        onExited: {
+            root.fetchInProgress = false;
+            if (fetchProc.savedPath === "") {
+                if (root.downloadError === "")
+                    root.downloadError = "Download failed";
+                if (!root.isOpen)
+                    notifyProc.run("Wallpaper download failed", root.downloadError);
+                return;
+            }
+            if (fetchProc.fromSlot)
+                root._clearPreview();   // the next open rolls a fresh post instead of showing this one again
+            if (fetchProc.fromRotation)
+                root._rotated();
+            root.downloadError = "";
+            root.dlKey = "";
+            root.applyWallpaper(fetchProc.savedPath, 0);
+            if (root.toast)
+                root.toast.showToast("Trying " + fetchProc.label, "Keep", () => root.keepCurrent(), 10000);
+        }
+    }
 
-                // clear so the next time the panel opens, fetchPreview() rolls
-                // a fresh one instead of showing the just-downloaded post again
-                root.previewThumbUrl = "";
-                root.previewFileUrl = "";
-                root.previewId = "";
-                root.previewTags = "";
-                root.isOpen = false;   // next open's refreshWallpapers() picks up the new file
+    // a downloaded wallpaper lives in the cache until it is kept
+    readonly property bool currentIsTrial: root.currentWallpaper !== "" && root.currentWallpaper.indexOf(root._cacheDir + "/") === 0
+    property var toast: null
+
+    function keepCurrent() {
+        if (!root.currentIsTrial || keepProc.running)
+            return;
+        keepProc.src = root.currentWallpaper;
+        keepProc.command = ["python3", "-I", root._scripts, "keep", "--src", keepProc.src, "--dir", root._dir];
+        keepProc.running = true;
+    }
+    Process {
+        id: keepProc
+        property string src: ""
+        stdout: SplitParser {
+            onRead: line => {
+                let o;
+                try { o = JSON.parse(line); } catch (e) { return; }
+                if (o.done) {
+                    const from = keepProc.src;
+                    root.currentWallpaper = o.done;
+                    root.saveCurrent(o.done);
+                    root.history = root.history.map(p => p === from ? o.done : p);
+                    root.stateRun(["--set", "history", "--json", JSON.stringify(root.history)]);
+                    root.refreshWallpapers();
+                    if (root.toast)
+                        root.toast.showToast("Saved to Wallpapers");
+                } else if (o.error && root.toast) {
+                    root.toast.showToast("Couldn't keep it: " + o.error);
+                }
+            }
+        }
+    }
+
+    Process {
+        id: notifyProc
+        function run(title, body) {
+            notifyProc.command = ["notify-send", "-a", "Wallpaper", title, body];
+            notifyProc.running = false;
+            notifyProc.running = true;
+        }
+    }
+
+    // ---- palette dots: what the selected picture would make of the shell ----
+    readonly property var palRoles: ["primary", "secondary", "tertiary", "primary_container", "surface_container_high"]
+    property var palettes: ({})
+    function palKey(src) {
+        return src + "|" + root.colorMode + "|" + root.schemeType + "|" + root.colorPreference + "|" + root.contrast;
+    }
+    readonly property string curPalSrc: root.isSelectedFetch ? root.previewThumbUrl : root.isSelectedOnline ? root.curEntry.thumb : root.selectedPath
+    readonly property string curPalKey: root.curPalSrc !== "" ? root.palKey(root.curPalSrc) : ""
+    onCurPalKeyChanged: if (root.isOpen) palTimer.restart()
+    Timer {
+        id: palTimer
+        interval: Motion.medium2
+        onTriggered: root.requestPalette()
+    }
+    function requestPalette() {
+        const src = root.curPalSrc;
+        if (src === "" || root.palettes[root.palKey(src)] !== undefined)
+            return;
+        paletteProc.key = root.palKey(src);
+        paletteProc.command = ["python3", "-I", root._scripts, "palette", src.indexOf("http") === 0 ? "--url" : "--image", src,
+            "--mode", root.colorMode, "--scheme", root.schemeType, "--prefer", root.colorPreference,
+            "--contrast", String(root.contrast), "--cache", root._cache];
+        paletteProc.running = false;
+        paletteProc.running = true;
+    }
+    Process {
+        id: paletteProc
+        property string key: ""
+        stdout: SplitParser {
+            onRead: line => {
+                let o;
+                try { o = JSON.parse(line); } catch (e) { return; }
+                if (o.palette) {
+                    const p = Object.assign({}, root.palettes);
+                    p[paletteProc.key] = o.palette;
+                    root.palettes = p;
+                }
             }
         }
     }
 
     Timer {
         id: snapTimer
-        interval: 150
+        interval: Motion.short3
         onTriggered: root.snapNav = false
     }
 
 
-    readonly property string selectedPath: (wallpaperModel.count > 0 && root.currentIndex >= 0 && root.currentIndex < wallpaperModel.count) ? wallpaperModel.get(root.currentIndex).path : ""
+    // the list the carousel shows, and the card in the middle of it
+    readonly property var activeModel: root.online ? onlineModel : wallpaperModel
+    readonly property var curEntry: (root.activeModel.count > 0 && root.currentIndex >= 0 && root.currentIndex < root.activeModel.count) ? root.activeModel.get(root.currentIndex) : null
+    readonly property string selectedPath: (!root.online && root.curEntry) ? root.curEntry.path : ""
     readonly property string selectedName: root.selectedPath.split("/").pop().replace(/\.[^.]+$/, "")
-    readonly property bool isSelectedFetch: (wallpaperModel.count > 0 && root.currentIndex >= 0 && root.currentIndex < wallpaperModel.count) ? (wallpaperModel.get(root.currentIndex).isFetch === true) : false
+    readonly property bool isSelectedFetch: (!root.online && root.curEntry) ? root.curEntry.isFetch === true : false
+    readonly property bool isSelectedOnline: (root.online && root.curEntry) ? root.curEntry.isOnline === true : false
+    readonly property var curTags: root.isSelectedOnline && root.curEntry.source !== "pixiv" ? JSON.parse(root.curEntry.tagsJson || "[]").filter(t => root.blocked.indexOf(t) < 0).slice(0, 8) : []
+    readonly property real stageT: stage.openT
+
+    // every list entry has the same fields, so one card component can draw them all
+    function entry(o) {
+        return Object.assign({ "path": "", "isFetch": false, "isOnline": false, "thumb": "", "hires": "", "full": "",
+            "postId": "", "source": "", "page": "", "tagsJson": "[]", "w": 0, "h": 0 }, o);
+    }
 
     function toggleColorMode() {
         root.setColorMode(root.colorMode === "dark" ? "light" : "dark");
@@ -262,7 +1144,7 @@ Item {
 
     // jump the carousel to an index without the slide animation (used when opening)
     function focusIndex(i, instant) {
-        if (i < 0 || i >= wallpaperModel.count)
+        if (i < 0 || i >= root.activeModel.count)
             return;
         if (instant) {
             root.snapNav = true;
@@ -294,10 +1176,20 @@ Item {
     }
 
     onIsOpenChanged: {
+        if (!root.isOpen)
+            root.clearSuggest();
         if (root.isOpen) {
-            root.focusCurrent(true);     // cached list: already on the active wallpaper before anything is visible
+            if (!root.online)
+                root.focusCurrent(true);     // cached list: already on the active wallpaper before anything is visible
+            else if (onlineModel.count === 0 && !root.onlineLoading)
+                root.onlineSearch(true);
+            palTimer.restart();
             root.refreshWallpapers();
-            root.fetchPreview();
+            // keep the post that was on show; only look for one (or top up the queue) when needed
+            if (root.previewThumbUrl === "")
+                root.fetchPreview();
+            else if (root.previewQueue.length <= 3)
+                root.searchMore();
             Qt.callLater(() => coverflow.forceActiveFocus());
         }
     }
@@ -305,18 +1197,25 @@ Item {
     ListModel {
         id: wallpaperModel
     }
+    ListModel {
+        id: onlineModel
+    }
 
     // One process does both jobs so there's no race: ask awww what's active, then list the folder.
     Process {
         id: listProc
-        command: ["sh", "-c", "awww query 2>/dev/null; echo @@@; find " + root.wallpaperDir + " -maxdepth 1 -type f \\( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' -o -iname '*.webp' \\) | sort"]
+        command: ["sh", "-c", "awww query 2>/dev/null; echo @@@; " + root.listCmd]
 
         stdout: StdioCollector {
             onStreamFinished: {
                 const parts = text.split(/^@@@$/m);
 
-                const listing = (parts[1] || "").trim();
-                const lines = listing.length > 0 ? listing.split("\n") : [];
+                const raw = (parts[1] || "").trim();
+                let lines = raw.length > 0 ? raw.split("\n") : [];
+                // starred first, otherwise in the order the listing came in
+                if (root.localSort === "starred")
+                    lines = lines.filter(l => root.isFavorite(l)).concat(lines.filter(l => !root.isFavorite(l)));
+                const listing = lines.join("\n");
 
                 // what awww says is active, but only if it's one of the files in the folder, so a
                 // path it reports in some other form can't wipe out the remembered wallpaper
@@ -330,10 +1229,13 @@ Item {
                     }
                 }
 
-                // land on the active wallpaper if we know it, otherwise stay where we were
+                // land on the file we were asked to keep (after a sort or an undo), else on the active wallpaper
+                // if we know it, otherwise stay where we were
+                const want = root.pendingFocusPath !== "" ? root.pendingFocusPath : root.currentWallpaper;
+                root.pendingFocusPath = "";
                 let target = -1;
                 for (let i = 0; i < lines.length; i++) {
-                    if (root.samePath(lines[i], root.currentWallpaper)) {
+                    if (root.samePath(lines[i], want)) {
                         target = i + 1;
                         break;
                     }
@@ -345,16 +1247,20 @@ Item {
                 if (listing !== root._listing) {
                     root._listing = listing;
                     wallpaperModel.clear();
-                    wallpaperModel.append({ "path": "", "isFetch": true })
+                    wallpaperModel.append(root.entry({ "isFetch": true }));
                     for (let j = 0; j < lines.length; j++)
-                        wallpaperModel.append({ "path": lines[j], "isFetch": false 
-                    })
+                        wallpaperModel.append(root.entry({ "path": lines[j] }));
                 }
 
                 root.wallpapersLoadedOnce = true;
                 Qt.callLater(function () {
                     root.focusIndex(target, true);
                 });
+                // a sort change faded the carousel out: bring the new order in
+                if (root._sortSwap) {
+                    root._sortSwap = false;
+                    dipIn.restart();
+                }
             }
         }
     }
@@ -373,6 +1279,7 @@ Item {
                 const p = text.trim();
                 if (p !== "" && root.currentWallpaper === "") {
                     root.currentWallpaper = p;
+                    root._seedHistory();
                     root.focusCurrent(true);
                 }
             }
@@ -442,13 +1349,44 @@ Item {
     function refreshWallpapers() {
         listProc.running = false;
         listProc.running = true;
+        thumbProc.running = false;
+        thumbProc.running = true;
+    }
+
+    // small cached copies of the local wallpapers: the originals can be 15 MB, and decoding one per card is slow
+    property var localThumbs: ({})
+    // the centre card has stayed put long enough for full-size pictures to start loading (its neighbours then follow)
+    property bool centerSettled: false
+    function localSrc(path) {
+        if (path === "")
+            return "";
+        const t = root.localThumbs[path];
+        return "file://" + (t !== undefined ? t : path);
+    }
+    Process {
+        id: thumbProc
+        command: ["python3", "-I", root._scripts, "thumbs", "--dir", root._dir, "--cache", root._cache + "/wallpaper-thumbs"]
+        stdout: SplitParser {
+            onRead: line => {
+                try {
+                    const o = JSON.parse(line);
+                    const m = Object.assign({}, root.localThumbs);
+                    m[o.path] = o.thumb;
+                    root.localThumbs = m;
+                } catch (e) {}
+            }
+        }
     }
 
     property string pendingApplyPath: ""
+    property bool pendingApplyBack: false
 
-    function executeApply(path) {
+    // `back`: going back through the history, so it isn't recorded again
+    function executeApply(path, back) {
         root.currentWallpaper = path;
         root.saveCurrent(path);
+        if (!back)
+            root._pushHistory(path);
         var safePath = path.replace(/'/g, "'\\''");
 
         var matugenCmd = "(matugen image '" + safePath + "' -m " + root.colorMode + " --type " + root.schemeType + " --contrast " + root.contrast + " --prefer " + root.colorPreference + "; ~/.config/matugen/post-hook-scripts/cursor_matugen.sh) >/dev/null 2>&1 &";
@@ -465,32 +1403,39 @@ Item {
         interval: Motion.short4 + 50
         repeat: false
         onTriggered: {
-            if (root.pendingApplyPath !== "") {
-                const p = root.pendingApplyPath;
-                root.pendingApplyPath = "";
-                root.executeApply(p);
-            }
+            root.runPendingApply();
         }
     }
 
-    function applyWallpaper(path, index) {
+    function runPendingApply() {
+        if (root.pendingApplyPath === "")
+            return;
+        const p = root.pendingApplyPath;
+        root.pendingApplyPath = "";
+        root.executeApply(p, root.pendingApplyBack);
+    }
+
+    function applyWallpaper(path, index, back) {
         if (!path) return;
         root.currentWallpaper = path;
         if (root.isOpen || stage.openT > 0.001) {
             root.pendingApplyPath = path;
+            root.pendingApplyBack = back === true;
             root.isOpen = false;
             applyDelayTimer.restart();
         } else {
-            root.executeApply(path);
+            root.executeApply(path, back === true);
         }
     }
 
-    // Enter / Apply chip: download the random slot, or apply the selected file
+    // Enter / Apply chip: download the random slot or the online post, or apply the selected file
     function applySelected() {
-        if (wallpaperModel.count === 0)
+        if (root.activeModel.count === 0)
             return;
-        if (wallpaperModel.get(coverflow.currentIndex).isFetch)
+        if (root.isSelectedFetch)
             root.confirmDownload();
+        else if (root.isSelectedOnline)
+            root.downloadOnline(root.currentIndex);
         else
             root.applyWallpaper(root.selectedPath, root.currentIndex);
     }
@@ -518,6 +1463,21 @@ Item {
         }
         function setPreference(pref: string): void {
             root.setColorPreference(pref);
+        }
+        function next(): void {
+            root.rotateNow();
+        }
+        function rotateNow(): void {
+            root.rotateNow();
+        }
+        function random(): void {
+            root.rotateNow("local", false);
+        }
+        function previous(): void {
+            root.previousWallpaper();
+        }
+        function keep(): void {
+            root.keepCurrent();
         }
     }
 
@@ -551,15 +1511,7 @@ Item {
                     return;
                 if (root.pendingApplyPath !== "") {
                     applyDelayTimer.stop();
-                    const p = root.pendingApplyPath;
-                    root.pendingApplyPath = "";
-                    root.executeApply(p);
-                }
-                if (root.pendingDownloadCmd.length > 0) {
-                    downloadDelayTimer.stop();
-                    const cmd = root.pendingDownloadCmd;
-                    root.pendingDownloadCmd = [];
-                    root.executeDownload(cmd);
+                    root.runPendingApply();
                 }
             }
 
@@ -647,6 +1599,224 @@ Item {
                 }
             }
 
+            // ---- toolbar: local / online, and in online mode the source, sort, search and saved queries ----
+            ColumnLayout {
+                id: toolbar
+                anchors.top: parent.top
+                anchors.topMargin: 112 - (1 - stage.openT) * 16
+                anchors.horizontalCenter: parent.horizontalCenter
+                width: Math.max(200, toolPill.width)
+                spacing: 0
+                opacity: stage.openT
+
+                // the whole row sits in a pill, like the action bar below the carousel; it follows the row
+                // frame by frame (the groups already spring as they open and close)
+                Rectangle {
+                    id: toolPill
+                    Layout.alignment: Qt.AlignHCenter
+                    implicitWidth: toolRow.implicitWidth + 16
+                    implicitHeight: 56
+                    radius: Motion.shapeFull
+                    color: Colors.surface_container_high
+
+                    RowLayout {
+                        id: toolRow
+                        x: 8
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: 0
+
+                        Item {
+                            implicitWidth: modeButtons.implicitWidth
+                            implicitHeight: 40
+                            Row {
+                                id: modeButtons
+                                anchors.verticalCenter: parent.verticalCenter
+                                spacing: 2
+                                ConnectedButton {
+                                    position: "first"
+                                    implicitHeight: 40
+                                    icon: "image"
+                                    text: "Local"
+                                    selected: !root.online && root._modeTarget === false
+                                    onClicked: root.setOnline(false)
+                                }
+                                ConnectedButton {
+                                    position: "last"
+                                    implicitHeight: 40
+                                    icon: "public"
+                                    text: "Online"
+                                    selected: root.online || root._modeTarget
+                                    onClicked: root.setOnline(true)
+                                }
+                            }
+                        }
+
+                        Collapse {
+                            horizontal: true
+                            gap: 16
+                            open: !root.online
+                            Item {
+                                implicitWidth: sortLocalButtons.implicitWidth
+                                implicitHeight: 40
+                                Row {
+                                    id: sortLocalButtons
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    spacing: 2
+                                    ConnectedButton { position: "first"; implicitHeight: 40; text: "Name"; selected: root.localSort === "name"; onClicked: root.setLocalSort("name") }
+                                    ConnectedButton { position: "middle"; implicitHeight: 40; icon: "schedule"; text: "Newest"; selected: root.localSort === "newest"; onClicked: root.setLocalSort("newest") }
+                                    ConnectedButton { position: "last"; implicitHeight: 40; icon: "star"; text: "Starred first"; selected: root.localSort === "starred"; onClicked: root.setLocalSort("starred") }
+                                }
+                            }
+                        }
+
+                        Collapse {
+                            horizontal: true
+                            gap: 16
+                            open: root.online
+                            Item {
+                                implicitWidth: sourceButtons.implicitWidth
+                                implicitHeight: 40
+                                Row {
+                                    id: sourceButtons
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    spacing: 2
+                                    ConnectedButton { position: "first"; implicitHeight: 40; text: "Konachan"; selected: root.onlineSource === "konachan"; onClicked: root.setSource("konachan") }
+                                    ConnectedButton { position: "middle"; implicitHeight: 40; text: "yande.re"; selected: root.onlineSource === "yandere"; onClicked: root.setSource("yandere") }
+                                    ConnectedButton { position: "middle"; implicitHeight: 40; text: "Wallhaven"; selected: root.onlineSource === "wallhaven"; onClicked: root.setSource("wallhaven") }
+                                    ConnectedButton { position: "last"; implicitHeight: 40; text: "Pixiv"; selected: root.onlineSource === "pixiv"; onClicked: root.setSource("pixiv") }
+                                }
+                            }
+                        }
+
+                        Collapse {
+                            horizontal: true
+                            gap: 16
+                            open: root.online
+                            Item {
+                                implicitWidth: sortButtons.implicitWidth
+                                implicitHeight: 40
+                                Row {
+                                    id: sortButtons
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    spacing: 2
+                                    ConnectedButton { position: "first"; implicitHeight: 40; icon: "trending_up"; text: root.onlineSource === "pixiv" ? "Daily" : "Top"; selected: root.onlineSort === "score"; onClicked: root.setSort("score") }
+                                    ConnectedButton { position: "middle"; implicitHeight: 40; icon: "shuffle"; text: root.onlineSource === "pixiv" ? "Weekly" : "Random"; selected: root.onlineSort === "random"; onClicked: root.setSort("random") }
+                                    ConnectedButton { position: "last"; implicitHeight: 40; icon: "schedule"; text: root.onlineSource === "pixiv" ? "Rookie" : "New"; selected: root.onlineSort === "new"; onClicked: root.setSort("new") }
+                                }
+                            }
+                        }
+
+                        Collapse {
+                            horizontal: true
+                            gap: 16
+                            open: root.online && root.onlineSource !== "pixiv"
+                            TextField {
+                                id: searchField
+                                compact: true
+                                key: "/"
+                                implicitWidth: focused ? 360 : 300
+                                Behavior on implicitWidth { Spring {} }
+                                label: "Search tags"
+                                leadingIcon: "search"
+                                onCleared: root.setQuery("")
+                                Component.onCompleted: text = root.onlineQuery
+                                onEdited: t => root.suggestFor(t)
+                                onAccepted: t => {
+                                    if (root.suggestIndex >= 0)
+                                        root.pickSuggestion(root.suggestIndex);
+                                    else
+                                        root.setQuery(t);
+                                }
+                                onFocusedChanged: if (!focused) root.clearSuggest()
+                                Keys.onPressed: event => {
+                                    const n = root.suggestions.length;
+                                    if (n === 0)
+                                        return;
+                                    if (event.key === Qt.Key_Down)
+                                        root.suggestIndex = (root.suggestIndex + 1) % n;
+                                    else if (event.key === Qt.Key_Up)
+                                        root.suggestIndex = root.suggestIndex <= 0 ? n - 1 : root.suggestIndex - 1;
+                                    else if (event.key === Qt.Key_Tab)
+                                        root.pickSuggestion(Math.max(0, root.suggestIndex));
+                                    else
+                                        return;
+                                    event.accepted = true;
+                                }
+                                // Esc closes the suggestions first, then leaves the field (and keeps the panel open)
+                                Keys.onEscapePressed: event => {
+                                    if (root.suggestions.length > 0)
+                                        root.clearSuggest();
+                                    else
+                                        coverflow.forceActiveFocus();
+                                    event.accepted = true;
+                                }
+                            }
+                        }
+
+                        Collapse {
+                            horizontal: true
+                            gap: 16
+                            open: root.online && root.onlineSource === "wallhaven"
+                            ConnectedButton {
+                                position: "only"
+                                implicitHeight: 40
+                                icon: "palette"
+                                text: "Match my theme"
+                                selected: root.colorMatch
+                                onClicked: root.toggleColorMatch()
+                            }
+                        }
+                    }
+                }
+
+                // saved searches, the current one to save, and blocked tags
+                Collapse {
+                    open: root.online && root.onlineSource !== "pixiv"
+                    gap: 4
+                    Flow {
+                        id: queryFlow
+                        spacing: 8
+                        move: Transition { NumberAnimation { properties: "x,y"; duration: Motion.expressiveFastSpatialDuration; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.expressiveFastSpatial } }
+                        Repeater {
+                            model: root.savedQueries
+                            delegate: Chip {
+                                id: qChip
+                                required property string modelData
+                                kind: "filter"
+                                text: qChip.modelData
+                                selected: root.onlineQuery === qChip.modelData
+                                trailingIcon: "close"
+                                onClicked: root.setQuery(qChip.modelData)
+                                onTrailingClicked: root.removeQuery(qChip.modelData)
+                                Appear {}
+                            }
+                        }
+                        Collapse {
+                            horizontal: true
+                            open: root.onlineQuery !== "" && root.savedQueries.indexOf(root.onlineQuery) < 0
+                            Chip {
+                                icon: "push_pin"
+                                text: "Save \u201c" + root.onlineQuery + "\u201d"
+                                onClicked: root.saveQuery(root.onlineQuery)
+                            }
+                        }
+                        Repeater {
+                            model: root.blocked
+                            delegate: Chip {
+                                id: bChip
+                                required property string modelData
+                                kind: "input"
+                                icon: "block"
+                                text: bChip.modelData
+                                trailingIcon: "close"
+                                onTrailingClicked: root.unblockTag(bChip.modelData)
+                                Appear {}
+                            }
+                        }
+                    }
+                }
+            }
+
             // ---- carousel (M3 hero carousel: 28px item corners) ----
             Item {
                 id: carousel
@@ -655,14 +1825,15 @@ Item {
                 anchors.verticalCenter: parent.verticalCenter
                 anchors.verticalCenterOffset: -40 + (1 - stage.openT) * 36
                 height: root.cardHeight + 60
-                opacity: stage.openT
+                opacity: stage.openT * root.modeT * (1 - root.gridT)
+                enabled: root.gridT < 0.5
 
                 ListView {
                     id: coverflow
                     anchors.fill: parent
                     orientation: ListView.Horizontal
                     reuseItems: false
-                    model: wallpaperModel
+                    model: root.activeModel
                     spacing: 40
                     focus: root.isOpen
                     cacheBuffer: (root.cardWidth + 40) * 4
@@ -672,6 +1843,17 @@ Item {
                     highlightRangeMode: ListView.StrictlyEnforceRange
                     preferredHighlightBegin: (width - root.cardWidth) / 2
                     preferredHighlightEnd: (width + root.cardWidth) / 2
+
+                    // a post hidden from the list closes up on a spring
+                    remove: Transition {
+                        ParallelAnimation {
+                            NumberAnimation { property: "opacity"; to: 0; duration: Motion.short4 }
+                            NumberAnimation { property: "scale"; to: 0.6; duration: Motion.short4 }
+                        }
+                    }
+                    displaced: Transition {
+                        NumberAnimation { properties: "x"; duration: Motion.expressiveFastSpatialDuration; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.expressiveFastSpatial }
+                    }
 
                     onCurrentIndexChanged: if (currentIndex >= 0) root.currentIndex = currentIndex
                     // the layer-shell window can get its real width a moment after it opens
@@ -684,6 +1866,17 @@ Item {
                         case Qt.Key_Left: root.step(-1, event.isAutoRepeat); break;
                         case Qt.Key_Right: root.step(1, event.isAutoRepeat); break;
                         case Qt.Key_Down: if (root.isSelectedFetch) root.fetchPreview(); break;
+                        case Qt.Key_Tab: if (!event.isAutoRepeat) root.setOnline(!root._modeTarget); break;
+                        case Qt.Key_Slash:
+                            if (!root.online)
+                                return;
+                            searchField.forceActiveFocus();
+                            break;
+                        case Qt.Key_Delete: if (!event.isAutoRepeat) root.deleteSelected(); break;
+                        case Qt.Key_F: if (!event.isAutoRepeat && !root.online) root.toggleFavorite(root.selectedPath); break;
+                        case Qt.Key_G: if (!event.isAutoRepeat) root.openGrid(); break;
+                        case Qt.Key_S: if (!event.isAutoRepeat) root.styleOpen = !root.styleOpen; break;
+                        case Qt.Key_Backspace: if (!event.isAutoRepeat) root.previousWallpaper(); break;
                         case Qt.Key_PageUp: root.step(-5, event.isAutoRepeat); break;
                         case Qt.Key_PageDown: root.step(5, event.isAutoRepeat); break;
                         case Qt.Key_Home: root.step(-coverflow.count, false); break;
@@ -700,7 +1893,12 @@ Item {
                         case Qt.Key_X:
                             if (!event.isAutoRepeat) root.toggleColorPreference();
                             break;
-                        case Qt.Key_Escape: root.isOpen = false; break;
+                        case Qt.Key_Escape:
+                            if (root.styleOpen)
+                                root.styleOpen = false;
+                            else
+                                root.isOpen = false;
+                            break;
                         default: return;
                         }
                         event.accepted = true;
@@ -708,11 +1906,12 @@ Item {
 
                     Timer {
                         id: wheelResetTimer
-                        interval: 150
+                        interval: Motion.short3
                         onTriggered: wheelH.accum = 0
                     }
                     WheelHandler {
                         id: wheelH
+                        enabled: !root.gridOpen
                         acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
                         property int accum: 0
                         onWheel: event => {
@@ -728,268 +1927,34 @@ Item {
                         }
                     }
 
-                    delegate: Item {
-                        id: card
-                        required property bool isFetch
-                        required property string path
-                        required property int index
-
-                        width: root.cardWidth
-                        height: root.cardHeight
-                        y: (coverflow.height - height) / 2
-
-                        // continuous distance from centre so size/fade/spacing follow the slide
-                        readonly property real dist: (x + width / 2 - coverflow.contentX - coverflow.width / 2) / (width + coverflow.spacing)
-                        readonly property real a: Math.abs(dist)
-                        readonly property real fall: Math.min(1, a)
-                        readonly property real dirSign: dist > 0 ? 1 : -1
-                        readonly property bool isCenterCard: a < 0.5
-                        // the centre card is a leaf (two big opposite corners, two small ones) that relaxes to
-                        // an ordinary rounded card as it slides away
-                        readonly property real bigR: 28 + 44 * (1 - fall)
-                        readonly property real smallR: 28 - 10 * (1 - fall)
-                        // landing pop: springs (and overshoots) when this card becomes the centre
-                        property real pop: 1
-                        property bool popSpring: true
-                        onIsCenterCardChanged: {
-                            if (!isCenterCard || !root.isOpen)
-                                return;
-                            popSpring = false;
-                            pop = 0;
-                            popSpring = true;
-                            pop = 1;
-                        }
-                        Behavior on pop {
-                            enabled: card.popSpring
-                            SpringAnimation { spring: 3.6; damping: 0.2; epsilon: 0.001 }
-                        }
-                        // entrance: cards arrive staggered by their distance from the centre
-                        readonly property real enter: Math.max(0, Math.min(1.2, stage.openT * 1.35 - a * 0.2))
-                        readonly property bool isCurrent: root.samePath(path, root.currentWallpaper)
-                        // pull side cards in so the visible gap stays constant as they shrink
-                        readonly property real pull: root.cardWidth * (a <= 1 ? (1 - (root.centerScale + root.sideScale) / 2) * a : (1 - (root.centerScale + root.sideScale) / 2) + (1 - root.sideScale) * (a - 1))
-
-                        z: 100 - Math.round(a * 10)
-                        scale: (root.centerScale - (root.centerScale - root.sideScale) * fall) * (1 - (1 - pop) * 0.1) * (0.55 + 0.45 * enter)
-                        // side cards fan away from the centre; the landing wobbles and the entrance turns in
-                        rotation: dirSign * 7 * fall + (1 - pop) * 4 * dirSign + (1 - enter) * dirSign * 16
-                        opacity: 1 - 0.45 * fall - 0.35 * Math.min(1, Math.max(0, a - 1))
-                        transform: Translate { x: card.dist > 0 ? -card.pull : card.pull }
-
-                        Elevation {
-                            anchors.fill: frameWrap
-                            anchors.margins: 3
-                            radius: (card.bigR + card.smallR) / 2
-                            level: card.a < 0.5 ? 3 : 1
-                        }
-
-                        // The frame is drawn into a smoothed offscreen layer with a transparent 3px border: Qt doesn't
-                        // anti-alias the straight edges of a rotated item, so they came out jagged; the border lets the
-                        // texture filtering soften them. It is rendered at 2x with mipmaps so that shrinking it back down
-                        // is filtered properly instead of aliasing. The badges are inside it too, or their rotated edges
-                        // would be the jagged ones.
-                        Item {
-                            id: frameWrap
-                            anchors.fill: parent
-                            anchors.margins: -3
-                            layer.enabled: true
-                            layer.smooth: true
-                            layer.mipmap: true
-                            layer.textureSize: Qt.size(Math.ceil(width * 2), Math.ceil(height * 2))
-
-                        ClippingRectangle {
-                            id: frame
-                            anchors.fill: parent
-                            anchors.margins: 3
-                            radius: Motion.shapeExtraLarge
-                            topLeftRadius: card.bigR
-                            bottomRightRadius: card.bigR
-                            topRightRadius: card.smallR
-                            bottomLeftRadius: card.smallR
-                            color: Colors.surface_container_high
-
-                            Image {
-                                // oversized and shifted against the slide, so the picture drifts inside its frame
-                                width: parent.width + 120
-                                height: parent.height
-                                x: -60 - card.dist * 44
-                                visible: !card.isFetch
-                                source: card.isFetch ? "" : "file://" + card.path
-                                sourceSize: Qt.size(Math.round((root.cardWidth + 120) * 1.25), Math.round(root.cardHeight * 1.25))
-                                fillMode: Image.PreserveAspectCrop
-                                asynchronous: true
-                                opacity: status === Image.Ready ? 1 : 0
-                                Behavior on opacity { Fade { speed: "slow" } }
-                            }
-                            // random slot: remote thumbnail once a preview has loaded
-                            Image {
-                                width: parent.width + 120
-                                height: parent.height
-                                x: -60 - card.dist * 44
-                                visible: card.isFetch && root.previewThumbUrl !== ""
-                                source: card.isFetch ? root.previewThumbUrl : ""
-                                sourceSize: Qt.size(Math.round((root.cardWidth + 120) * 1.25), Math.round(root.cardHeight * 1.25))
-                                fillMode: Image.PreserveAspectCrop
-                                asynchronous: true
-                                opacity: status === Image.Ready ? 1 : 0
-                                Behavior on opacity { Fade { speed: "slow" } }
-                            }
-
-                            Column {
-                                anchors.centerIn: parent
-                                opacity: (card.isFetch && root.previewThumbUrl === "") ? 1 : 0
-                                visible: opacity > 0
-                                Behavior on opacity { Fade {} }
-                                spacing: 16
-                                LoadingIndicator {
-                                    anchors.horizontalCenter: parent.horizontalCenter
-                                    contained: true
-                                    running: visible && root.previewFetching
-                                }
-                                StyledText {
-                                    anchors.horizontalCenter: parent.horizontalCenter
-                                    role: "titleMedium"
-                                    text: root.previewFetching ? "Finding a wallpaper…" : "Random wallpaper"
-                                }
-                                StyledText {
-                                    anchors.horizontalCenter: parent.horizontalCenter
-                                    role: "bodyMedium"
-                                    color: Colors.on_surface_variant
-                                    text: root.previewFetching ? "From Konachan" : "Click to download · right-click for another"
-                                }
-                            }
-
-                            StateLayer {
-                                pressed: cardMa.pressed
-                                tint: Colors.on_surface
-                                radius: card.smallR
-                            }
-
-                            // downloading overlay
-                            Rectangle {
-                                anchors.fill: parent
-                                opacity: (card.isFetch && root.fetchInProgress) ? 1 : 0
-                                visible: opacity > 0
-                                Behavior on opacity { Fade {} }
-                                color: Qt.alpha(Colors.surface_container_high, 0.85)
-                                Column {
-                                    anchors.centerIn: parent
-                                    spacing: 16
-                                    LoadingIndicator {
-                                        anchors.horizontalCenter: parent.horizontalCenter
-                                        contained: true
-                                        running: parent.parent.visible
-                                    }
-                                    StyledText {
-                                        anchors.horizontalCenter: parent.horizontalCenter
-                                        role: "titleSmall"
-                                        text: "Applying wallpaper…"
-                                    }
-                                }
-                            }
-                        }
-
-                        // active wallpaper: a spinning shape with a check, popping in with a turn
-                        Item {
-                            anchors.left: parent.left
-                            anchors.top: parent.top
-                            anchors.margins: 17
-                            width: 22 + curPill.width
-                            height: 44
-                            opacity: card.isCurrent ? 1 : 0
-                            scale: card.isCurrent ? 1 : 0.35
-                            rotation: card.isCurrent ? 0 : -30
-                            transformOrigin: Item.TopLeft
-                            Behavior on opacity { Fade {} }
-                            Behavior on scale { SpringAnimation { spring: 3.4; damping: 0.2; epsilon: 0.001 } }
-                            Behavior on rotation { SpringAnimation { spring: 3.4; damping: 0.2; epsilon: 0.01 } }
-
-                            Rectangle {
-                                id: curPill
-                                x: 22
-                                y: 8
-                                height: 28
-                                width: curLabel.implicitWidth + 40
-                                radius: height / 2
-                                color: Colors.primary
-                                StyledText {
-                                    id: curLabel
-                                    x: 28
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    role: "labelLarge"
-                                    emphasized: true
-                                    color: Colors.on_primary
-                                    text: "Current"
-                                }
-                            }
-                            MorphShape {
-                                width: 44
-                                height: 44
-                                shape: "cookie9"
-                                fromShape: "cookie9"
-                                spin: root.spin * 3
-                                color: Colors.primary
-                            }
-                            Icon { x: 11; y: 11; name: "check"; size: 22; color: Colors.on_primary }
-                        }
-
-                        // remote post id
-                        Rectangle {
-                            anchors.right: parent.right
-                            anchors.top: parent.top
-                            anchors.margins: 19
-                            opacity: (card.isFetch && root.previewThumbUrl !== "") ? 1 : 0
-                            visible: opacity > 0
-                            Behavior on opacity { Fade {} }
-                            height: 32
-                            width: onlineRow.implicitWidth + 24
-                            radius: Motion.shapeSmall
-                            color: Colors.surface_container_highest
-                            Row {
-                                id: onlineRow
-                                anchors.centerIn: parent
-                                spacing: 8
-                                Icon { anchors.verticalCenter: parent.verticalCenter; name: "public"; size: 18; color: Colors.primary }
-                                StyledText {
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    role: "labelLarge"
-                                    color: Colors.on_surface_variant
-                                    text: root.previewId !== "" ? "#" + root.previewId : "Random"
-                                }
-                            }
-                        }
-
-                        }
-
-                        MouseArea {
-                            id: cardMa
-                            anchors.fill: parent
-                            cursorShape: Qt.PointingHandCursor
-                            acceptedButtons: Qt.LeftButton | Qt.RightButton
-                            onClicked: mouse => {
-                                if (!root.isOpen)
-                                    return;
-                                if (card.isFetch && mouse.button === Qt.RightButton)
-                                    root.fetchPreview();
-                                else if (card.index !== root.currentIndex)
-                                    coverflow.currentIndex = card.index;
-                                else if (card.isFetch)
-                                    root.confirmDownload();
-                                else
-                                    root.applyWallpaper(card.path, card.index);
-                            }
-                        }
+                    delegate: WallpaperCard {
+                        sw: root
+                        view: coverflow
                     }
                 }
 
-                StyledText {
+                // nothing to show: no files, or an online search that is running / found nothing
+                Column {
                     anchors.centerIn: parent
-                    opacity: wallpaperModel.count === 0 ? 1 : 0
+                    spacing: 16
+                    opacity: root.activeModel.count === 0 ? 1 : 0
                     visible: opacity > 0
                     Behavior on opacity { Fade {} }
-                    role: "titleMedium"
-                    color: "white"
-                    text: "No wallpapers found in " + root.wallpaperDir.replace("$HOME", "~")
+                    LoadingIndicator {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        contained: true
+                        running: visible && root.online && root.onlineLoading
+                        opacity: root.online && root.onlineLoading ? 1 : 0
+                        Behavior on opacity { Fade {} }
+                    }
+                    SwapText {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        role: "titleMedium"
+                        color: "white"
+                        value: !root.online ? "No wallpapers found in " + root.wallpaperDir.replace("$HOME", "~")
+                            : root.onlineLoading ? "Searching " + root.sourceName(root.onlineSource) + "…"
+                            : root.onlineError !== "" ? root.onlineError + " \u00b7 try another search" : ""
+                    }
                 }
             }
 
@@ -998,12 +1963,13 @@ Item {
                 anchors.horizontalCenter: parent.horizontalCenter
                 anchors.top: carousel.bottom
                 anchors.topMargin: 8 + (1 - stage.openT) * 20
-                spacing: 16
-                opacity: stage.openT
+                spacing: 0
+                opacity: stage.openT * (1 - root.gridT)
+                enabled: root.gridT < 0.5
 
                 Row {
                     anchors.horizontalCenter: parent.horizontalCenter
-                    opacity: wallpaperModel.count > 0 ? 1 : 0
+                    opacity: root.activeModel.count > 0 ? 1 : 0
                     visible: opacity > 0
                     Behavior on opacity { Fade {} }
                     spacing: 16
@@ -1012,6 +1978,11 @@ Item {
                     Row {
                         anchors.verticalCenter: parent.verticalCenter
                         spacing: 2
+                        Item {
+                            width: 36
+                            height: 40
+                            KeyCap { x: parent.width - width - 8; anchors.verticalCenter: parent.verticalCenter; text: "X" }
+                        }
                         ConnectedButton {
                             position: "first"
                             implicitHeight: 40
@@ -1035,7 +2006,7 @@ Item {
                         anchors.verticalCenter: parent.verticalCenter
                         height: 64
                         width: nameRow.implicitWidth + 28
-                        radius: height / 2
+                        radius: Motion.shapeFull
                         color: Colors.surface_container_high
                         Behavior on width {
                             enabled: !root.snapNav
@@ -1073,7 +2044,7 @@ Item {
                                     role: "titleMedium"
                                     emphasized: true
                                     elide: Text.ElideRight
-                                    text: root.currentIndex === 0 ? "Random online" : root.selectedName
+                                    text: root.isSelectedOnline ? root.sourceName(root.curEntry.source) + " #" + root.curEntry.postId : root.isSelectedFetch ? "Random online" : root.selectedName
                                     // springs in with the morph
                                     transformOrigin: Item.Left
                                     scale: 0.9 + 0.1 * Math.min(1.15, root.selMorph)
@@ -1082,7 +2053,7 @@ Item {
                                 StyledText {
                                     role: "labelMedium"
                                     color: Colors.on_surface_variant
-                                    text: "of " + wallpaperModel.count
+                                    text: "of " + root.activeModel.count + (root.online && root.onlinePage < root.onlineLast ? "+" : "")
                                 }
                             }
                         }
@@ -1108,18 +2079,334 @@ Item {
                             selected: root.colorMode === "light"
                             onClicked: root.setColorMode("light")
                         }
+                        Item {
+                            width: 36
+                            height: 40
+                            KeyCap { x: 8; anchors.verticalCenter: parent.verticalCenter; text: "D" }
+                        }
                     }
                 }
 
-                // keyboard hints as assist chips
-                Row {
+                // tags of the selected post: click to search for one, the block icon to leave it out
+                Collapse {
                     anchors.horizontalCenter: parent.horizontalCenter
-                    spacing: 8
-                    Chip { icon: "keyboard_return"; text: "Apply · Enter"; onClicked: root.applySelected() }
-                    Chip { icon: "dark_mode"; text: "Mode · D"; onClicked: root.toggleColorMode() }
-                    Chip { icon: "palette"; text: "Prefer · X"; onClicked: root.toggleColorPreference() }
-                    Chip { visible: root.isSelectedFetch; icon: "shuffle"; text: "Another · ↓"; onClicked: root.fetchPreview() }
-                    Chip { icon: "close"; text: "Close · Esc"; onClicked: root.isOpen = false }
+                    width: 900
+                    gap: 16
+                    open: root.isSelectedOnline && root.curTags.length > 0
+                    Item {
+                        implicitHeight: tagFlow.implicitHeight
+                        Flow {
+                            id: tagFlow
+                            width: Math.min(900, parent.width)
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            spacing: 8
+                            Repeater {
+                                model: root.curTags
+                                delegate: Chip {
+                                    id: tagChip
+                                    required property string modelData
+                                    required property int index
+                                    kind: "suggestion"
+                                    text: tagChip.modelData
+                                    trailingIcon: "block"
+                                    onClicked: root.setQuery(tagChip.modelData)
+                                    onTrailingClicked: root.blockTag(tagChip.modelData)
+                                    Appear { delay: tagChip.index * 30 }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // keyboard actions as a floating toolbar: the main action, the ones for this wallpaper (they slide
+                // in and out), then the view controls; each carries its key as a keycap
+                Item {
+                    id: actionBar
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    implicitWidth: bar.width
+                    implicitHeight: 56 + 16
+
+                    readonly property bool hasWall: !root.online && root.selectedPath !== ""
+                    // [Another, Hide, Star, Delete, Keep, Back]: which of this group's actions are showing
+                    readonly property var group: [root.isSelectedFetch, root.isSelectedOnline, hasWall, hasWall, root.currentIsTrial, root.history.length > 1]
+                    readonly property bool groupOpen: group.indexOf(true) >= 0
+                    function pos(i) {
+                        const first = group.indexOf(true), last = group.lastIndexOf(true);
+                        if (!group[i] || first < 0)
+                            return "middle";
+                        return first === last ? "only" : i === first ? "first" : i === last ? "last" : "middle";
+                    }
+
+                    Rectangle {
+                        id: bar
+                        y: 16
+                        height: 56
+                        width: barRow.implicitWidth + 16
+                        radius: Motion.shapeFull
+                        color: Colors.surface_container_high
+                        // follows the row frame by frame: its buttons already spring, and a spring of its own lags and undershoots them
+                        Appear { shown: root.isOpen; lift: 12 }
+
+                        Row {
+                            id: barRow
+                            x: 8
+                            anchors.verticalCenter: parent.verticalCenter
+
+                            ConnectedButton {
+                                position: "only"
+                                implicitHeight: 40
+                                tone: "primary"
+                                icon: "check"
+                                text: root.isSelectedFetch || root.isSelectedOnline ? "Try" : "Apply"
+                                key: "↵"
+                                onClicked: root.applySelected()
+                            }
+
+                            Collapse {
+                                horizontal: true
+                                gap: 16
+                                open: actionBar.groupOpen
+                                Item {
+                                    implicitWidth: Math.max(0, wallRow.implicitWidth - 2)
+                                    implicitHeight: 40
+                                    Row {
+                                        id: wallRow
+                                        x: -2
+                                        Collapse { horizontal: true; gap: 2; open: root.isSelectedFetch; ConnectedButton { position: actionBar.pos(0); implicitHeight: 40; icon: "shuffle"; text: "Another"; key: "↓"; onClicked: root.fetchPreview() } }
+                                        Collapse { horizontal: true; gap: 2; open: root.isSelectedOnline; ConnectedButton { position: actionBar.pos(1); implicitHeight: 40; icon: "visibility_off"; text: "Hide"; key: "Del"; onClicked: root.dismissOnline(root.currentIndex) } }
+                                        Collapse { horizontal: true; gap: 2; open: actionBar.hasWall; ConnectedButton { position: actionBar.pos(2); implicitHeight: 40; icon: "star"; iconFilled: root.isFavorite(root.selectedPath); text: root.isFavorite(root.selectedPath) ? "Unstar" : "Star"; key: "F"; onClicked: root.toggleFavorite(root.selectedPath) } }
+                                        Collapse { horizontal: true; gap: 2; open: actionBar.hasWall; ConnectedButton { position: actionBar.pos(3); implicitHeight: 40; icon: "delete"; text: "Delete"; key: "Del"; onClicked: root.deleteSelected() } }
+                                        Collapse { horizontal: true; gap: 2; open: root.currentIsTrial; ConnectedButton { position: actionBar.pos(4); implicitHeight: 40; icon: "bookmark"; text: "Keep"; onClicked: root.keepCurrent() } }
+                                        Collapse { horizontal: true; gap: 2; open: root.history.length > 1; ConnectedButton { position: actionBar.pos(5); implicitHeight: 40; icon: "undo"; text: "Back"; key: "⌫"; onClicked: root.previousWallpaper() } }
+                                    }
+                                }
+                            }
+
+                            Item { width: 16; height: 1 }
+
+                            Row {
+                                spacing: 2
+                                ConnectedButton { position: "first"; implicitHeight: 40; icon: "grid_view"; text: "Grid"; key: "G"; onClicked: root.openGrid() }
+                                ConnectedButton { position: "middle"; implicitHeight: 40; icon: "tune"; text: "Style"; key: "S"; selected: root.styleOpen; showCheck: false; onClicked: root.styleOpen = !root.styleOpen }
+                                ConnectedButton { position: "last"; implicitHeight: 40; icon: root.online ? "image" : "public"; text: root.online ? "Local" : "Online"; key: "Tab"; onClicked: root.setOnline(!root._modeTarget) }
+                            }
+
+                            Item { width: 16; height: 1 }
+
+                            ConnectedButton { position: "only"; implicitHeight: 40; icon: "close"; text: "Close"; key: "Esc"; onClicked: root.isOpen = false }
+                        }
+                    }
+                }
+            }
+
+            // ---- every wallpaper at once ----
+            WallpaperGrid {
+                id: grid
+                anchors.fill: parent
+                sw: root
+                model: root.activeModel
+                open: root.gridOpen
+                topInset: toolbar.y + toolbar.height + 24
+            }
+
+            // ---- tag suggestions (above everything, under the search field) ----
+            Rectangle {
+                id: sugPanel
+                readonly property bool shown: root.suggestions.length > 0 && root.online
+                x: root.sugX
+                y: root.sugY + (shown ? 0 : -6)
+                width: Math.max(300, searchField.width)
+                height: sugCol.implicitHeight + 16
+                radius: Motion.shapeLarge
+                color: Colors.surface_container_high
+                transformOrigin: Item.Top
+                opacity: shown ? 1 : 0
+                scale: shown ? 1 : 0.95
+                visible: opacity > 0.01
+                Behavior on opacity { Fade {} }
+                Behavior on scale { Spring {} }
+                Behavior on y { Spring {} }
+                Behavior on height { Spring {} }
+
+                Column {
+                    id: sugCol
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.margins: 8
+                    spacing: 0
+                    Repeater {
+                        model: root.dropSug
+                        delegate: Item {
+                            id: sugRow
+                            required property var modelData
+                            required property int index
+                            readonly property bool picked: root.suggestIndex === index
+                            width: sugCol.width
+                            height: 44
+                            Appear { delay: Math.min(sugRow.index * Motion.short1 / 2, Motion.short4) }
+
+                            Rectangle {
+                                anchors.fill: parent
+                                radius: Motion.shapeMedium
+                                color: Colors.secondary_container
+                                opacity: sugRow.picked ? 1 : 0
+                                Behavior on opacity { Fade {} }
+                            }
+                            StateLayer {
+                                hovered: sugMa.containsMouse
+                                pressed: sugMa.pressed
+                                tint: Colors.on_surface
+                                radius: Motion.shapeMedium
+                            }
+                            Icon {
+                                id: sugIcon
+                                visible: sugRow.modelData.local
+                                anchors.left: parent.left
+                                anchors.leftMargin: 12
+                                anchors.verticalCenter: parent.verticalCenter
+                                name: sugRow.modelData.kind === "saved" ? "push_pin" : "history"
+                                size: 20
+                                color: Colors.on_surface_variant
+                            }
+                            StyledText {
+                                anchors.left: parent.left
+                                anchors.leftMargin: sugIcon.visible ? 44 : 16
+                                anchors.right: sugMeta.left
+                                anchors.rightMargin: 8
+                                anchors.verticalCenter: parent.verticalCenter
+                                role: "bodyLarge"
+                                emphasized: true
+                                elide: Text.ElideRight
+                                color: sugRow.picked ? Colors.on_secondary_container : Colors.on_surface
+                                text: sugRow.modelData.text.replace(/_/g, " ")
+                            }
+                            Row {
+                                id: sugMeta
+                                anchors.right: parent.right
+                                anchors.rightMargin: 16
+                                anchors.verticalCenter: parent.verticalCenter
+                                spacing: 8
+                                StyledText {
+                                    visible: !sugRow.modelData.local && sugRow.modelData.kind !== "general"
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    role: "labelMedium"
+                                    emphasized: true
+                                    color: Colors.tertiary
+                                    text: sugRow.modelData.kind.charAt(0).toUpperCase() + sugRow.modelData.kind.slice(1)
+                                }
+                                StyledText {
+                                    visible: !sugRow.modelData.local
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    role: "labelMedium"
+                                    color: Colors.on_surface_variant
+                                    text: root.compactCount(sugRow.modelData.count)
+                                }
+                            }
+                            MouseArea {
+                                id: sugMa
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: root.pickSuggestion(sugRow.index)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ---- colour scheme and contrast ----
+            Rectangle {
+                id: stylePanel
+                anchors.horizontalCenter: parent.horizontalCenter
+                anchors.bottom: parent.bottom
+                anchors.bottomMargin: 40
+                width: styleCol.implicitWidth + 48
+                height: styleCol.implicitHeight + 40
+                radius: Motion.shapeLarge
+                color: Colors.surface_container_high
+                property real t: root.styleOpen && root.isOpen ? 1 : 0
+                Behavior on t { Spring { speed: "default" } }
+                opacity: Math.min(1, t)
+                visible: opacity > 0.01
+                scale: 0.9 + 0.1 * Math.max(0, t)
+                transform: Translate { y: (1 - stylePanel.t) * 24 }
+
+                Column {
+                    id: styleCol
+                    anchors.centerIn: parent
+                    spacing: 16
+                    StyledText { role: "titleSmall"; emphasized: true; color: Colors.on_surface; text: "Color scheme" }
+                    Flow {
+                        width: 880
+                        spacing: 8
+                        Repeater {
+                            model: root.schemes
+                            delegate: Chip {
+                                id: schemeChip
+                                required property var modelData
+                                kind: "filter"
+                                text: schemeChip.modelData.label
+                                selected: root.schemeType === schemeChip.modelData.id
+                                onClicked: root.setScheme(schemeChip.modelData.id)
+                            }
+                        }
+                    }
+                    Row {
+                        spacing: 16
+                        StyledText { anchors.verticalCenter: parent.verticalCenter; role: "titleSmall"; emphasized: true; color: Colors.on_surface; text: "Contrast" }
+                        Slider {
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 420
+                            from: -1
+                            to: 1
+                            stepSize: 0.1
+                            size: "m"
+                            valueIndicator: true
+                            valueText: root.contrast.toFixed(1)
+                            value: root.contrast
+                            onMoved: v => root.setContrast(v)
+                        }
+                    }
+                    StyledText { role: "titleSmall"; emphasized: true; color: Colors.on_surface; text: "Rotate wallpaper" }
+                    Row {
+                        spacing: 16
+                        Row {
+                            anchors.verticalCenter: parent.verticalCenter
+                            spacing: 2
+                            Repeater {
+                                model: root.rotationSteps
+                                delegate: ConnectedButton {
+                                    id: stepBtn
+                                    required property var modelData
+                                    required property int index
+                                    implicitHeight: 40
+                                    position: stepBtn.index === 0 ? "first" : stepBtn.index === root.rotationSteps.length - 1 ? "last" : "middle"
+                                    text: stepBtn.modelData.label
+                                    selected: root.rotation.every === stepBtn.modelData.ms
+                                    onClicked: root.setRotation({ "every": stepBtn.modelData.ms })
+                                }
+                            }
+                        }
+                        Row {
+                            anchors.verticalCenter: parent.verticalCenter
+                            spacing: 2
+                            Repeater {
+                                model: root.rotationSources
+                                delegate: ConnectedButton {
+                                    id: srcBtn
+                                    required property var modelData
+                                    required property int index
+                                    implicitHeight: 40
+                                    position: srcBtn.index === 0 ? "first" : srcBtn.index === root.rotationSources.length - 1 ? "last" : "middle"
+                                    text: srcBtn.modelData.label
+                                    selected: root.rotation.source === srcBtn.modelData.id
+                                    onClicked: root.setRotation({ "source": srcBtn.modelData.id })
+                                }
+                            }
+                        }
+                        Chip { anchors.verticalCenter: parent.verticalCenter; icon: "sync"; text: "Rotate now"; onClicked: root.rotateNow() }
+                    }
                 }
             }
         }

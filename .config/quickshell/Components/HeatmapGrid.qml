@@ -238,8 +238,10 @@ Item {
 
     // the goal-met star turns slowly, steadily
     property real starSpin: 0
+    // on screen: an item's own `visible` stays true after its window unmaps, which kept these ticking in closed popups
+    readonly property bool _onScreen: visible && !!Window.window && Window.window.visible
     FrameAnimation {
-        running: grid.visible && grid.cells.some(c => c.star)
+        running: grid._onScreen && grid.cells.some(c => c.star)
         onTriggered: grid.starSpin = (grid.starSpin + frameTime * 24) % 360
     }
 

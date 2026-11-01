@@ -18,7 +18,7 @@ Singleton {
     // today's count just crossed the goal (once a day)
     signal goalReached()
 
-    readonly property string stateDir: (Quickshell.env("XDG_STATE_HOME") ? Quickshell.env("XDG_STATE_HOME") : (Quickshell.env("HOME") + "/.local/state")) + "/quickshell"
+    readonly property string stateDir: Paths.state
     readonly property string url: "http://127.0.0.1:8765"
     readonly property string deck: "Japanese"
     readonly property string noteType: "Kiku"

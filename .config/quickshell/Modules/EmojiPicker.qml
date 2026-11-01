@@ -56,7 +56,7 @@ Scope {
     // Usage counts live in the state dir: a file inside the config dir would hot-reload the shell.
     FileView {
         id: freqFile
-        path: (Quickshell.env("XDG_STATE_HOME") || Quickshell.env("HOME") + "/.local/state") + "/quickshell/emoji-frequency.json"
+        path: Paths.state + "/emoji-frequency.json"
         printErrors: false
         onLoaded: {
             try {

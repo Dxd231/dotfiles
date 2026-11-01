@@ -237,7 +237,7 @@ PanelWindow {
                     Behavior on w { Spring { speed: "fast" } }
                     Layout.preferredWidth: Math.max(0, w)
                     Layout.preferredHeight: 56
-                    radius: 14
+                    radius: Motion.shapeMedium
                     color: Colors.surface_container_highest
                     readonly property var rect: Ocr.current ? Ocr.current.rect : null
                     Image {
@@ -332,7 +332,7 @@ PanelWindow {
                                 y: modelData.y
                                 width: modelData.w + 4
                                 height: modelData.h
-                                radius: 8
+                                radius: Motion.shapeSmall
                                 color: win.popOpen ? Colors.secondary_container : Colors.surface_container_highest
                             }
                         }

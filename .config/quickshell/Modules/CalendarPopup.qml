@@ -140,12 +140,14 @@ BarPopup {
     // Picking today means "follow today", which stores nothing; any other day is saved and shown again
     // (on its month) next time. The Today button clears it.
     function _save() {
+        if (!store.path)
+            return;   // the first selection lands before the path binding has resolved
         adapter.selected = isSameDay(selectedDate, today) ? "" : Qt.formatDate(selectedDate, "yyyy-MM-dd");
         store.writeAdapter();
     }
     FileView {
         id: store
-        path: (Quickshell.env("XDG_STATE_HOME") ? Quickshell.env("XDG_STATE_HOME") : (Quickshell.env("HOME") + "/.local/state")) + "/quickshell/calendar.json"
+        path: Paths.state + "/calendar.json"
         printErrors: false
         blockLoading: true
 

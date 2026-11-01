@@ -25,8 +25,10 @@ Item {
     property real _amp: _visual > 0.02 || indeterminate ? amplitude : 0
     Behavior on _amp { Spring { speed: "slow" } }
     property real _phase: 0
+    // on screen: an item's own `visible` stays true after its window unmaps, which kept these ticking in closed popups
+    readonly property bool _onScreen: visible && !!Window.window && Window.window.visible
     FrameAnimation {
-        running: (bar.waving || bar.indeterminate) && bar.visible
+        running: (bar.waving || bar.indeterminate) && bar._onScreen
         onTriggered: bar._phase = (bar._phase + frameTime * 3) % (Math.PI * 2)
     }
 
@@ -42,7 +44,7 @@ Item {
         to: 1
         duration: 1500
         loops: Animation.Infinite
-        running: bar.indeterminate && bar.visible
+        running: bar.indeterminate && bar._onScreen
     }
     readonly property real _start: indeterminate ? Math.max(0, (_ind * (1 + _seg) - _seg) * width) : 0
     readonly property real _end: indeterminate ? Math.min(width, _ind * (1 + _seg) * width) : _visual * width
@@ -86,7 +88,8 @@ Item {
     Rectangle {
         visible: bar.showStop && !bar.indeterminate && bar._trackStart < bar.width - bar._cap * 2
         anchors.verticalCenter: parent.verticalCenter
-        x: bar.width - bar._cap - 2
+        anchors.right: parent.right
+        anchors.rightMargin: bar._cap - 2
         width: 4
         height: 4
         radius: 2

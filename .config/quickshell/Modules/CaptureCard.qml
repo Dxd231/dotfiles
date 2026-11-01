@@ -24,10 +24,18 @@ Scope {
         readonly property bool wanted: Capture.cardShown && !!r
         readonly property bool failed: !!r && !!r.error
         readonly property bool video: !!r && r.kind === "video"
+        // this card's video is being compressed or cut
+        readonly property bool working: !!Capture.job && !!r && Capture.job.path === r.path
+        property bool compressOpen: false
+        property bool trimOpen: false
+        onRChanged: {
+            compressOpen = false;
+            trimOpen = false;
+        }
         screen: root.screenOf
 
         anchors { bottom: true; left: true; right: true }
-        implicitHeight: 300
+        implicitHeight: 440
         exclusiveZone: -1
         color: "transparent"
         WlrLayershell.namespace: "quickshell:capturecard"
@@ -55,7 +63,7 @@ Scope {
             id: hideTimer
             interval: 8000
             onTriggered: {
-                if (hover.hovered)
+                if (hover.hovered || win.working || win.trimOpen || win.compressOpen)
                     restart();
                 else
                     Capture.dismissCard();
@@ -83,7 +91,7 @@ Scope {
         }
         Rectangle {
             id: card
-            width: 580
+            width: 640
             property real h: body.implicitHeight + 32
             Behavior on h { Spring { speed: "default" } }
             height: Math.max(0, h)
@@ -118,7 +126,7 @@ Scope {
                         Behavior on w { Spring { speed: "fast" } }
                         Layout.preferredWidth: Math.max(0, w)
                         Layout.preferredHeight: 84
-                        radius: 20
+                        radius: Motion.shapeLargeIncreased
                         color: win.failed ? Colors.error_container : Colors.surface_container_highest
                         scale: 0.8 + 0.2 * popv
                         SequentialAnimation {
@@ -190,9 +198,11 @@ Scope {
                                     parts.push(win.clock(r.seconds));
                                 if (r.w > 0)
                                     parts.push(r.w + " × " + r.h);
-                                parts.push(win.sizeText(r.bytes));
+                                parts.push(r.was > 0 && r.was !== r.bytes ? win.sizeText(r.was) + " → " + win.sizeText(r.bytes) : win.sizeText(r.bytes));
                                 if (r.label)
                                     parts.push(r.label);
+                                if (r.jobError)
+                                    parts.push(r.jobError);
                                 return parts.join("  ·  ");
                             }
                         }
@@ -210,8 +220,42 @@ Scope {
                     IconButton { icon: "close"; size: "xs"; onClicked: Capture.dismissCard() }
                 }
 
+                // compressing or cutting: a wavy bar and what it is doing
                 Collapse {
-                    open: !win.failed
+                    open: win.working
+                    Layout.fillWidth: true
+                    ColumnLayout {
+                        spacing: 6
+                        RowLayout {
+                            Layout.fillWidth: true
+                            StyledText {
+                                Layout.fillWidth: true
+                                role: "labelLarge"
+                                emphasized: true
+                                color: Colors.on_surface
+                                text: {
+                                    const j = Capture.job;
+                                    if (!j)
+                                        return "";
+                                    return j.mode === "copy" ? "Cutting…" : j.mode === "fit" ? "Fitting under " + j.mb + " MB…" : "Compressing…";
+                                }
+                            }
+                            RollingDigits {
+                                pixelSize: 14
+                                color: Colors.on_surface_variant
+                                text: Math.round((Capture.job ? Capture.job.pct : 0) * 100) + " %"
+                            }
+                        }
+                        WavyProgress {
+                            Layout.fillWidth: true
+                            value: Capture.job ? Capture.job.pct : 0
+                            waving: true
+                        }
+                    }
+                }
+
+                Collapse {
+                    open: !win.failed && !win.working
                     Layout.fillWidth: true
                     RowLayout {
                         spacing: 8
@@ -236,16 +280,96 @@ Scope {
                                 }
                             }
                         }
-                        Button {
-                            size: "xs"
-                            style: "tonal"
-                            icon: "open_in_new"
-                            text: "Open"
-                            onClicked: Capture.openLast()
+                        Collapse {
+                            horizontal: true
+                            open: win.video
+                            Button {
+                                size: "xs"
+                                style: win.compressOpen ? "filled" : "tonal"
+                                icon: "compress"
+                                text: "Compress"
+                                onClicked: {
+                                    win.trimOpen = false;
+                                    win.compressOpen = !win.compressOpen;
+                                }
+                            }
+                        }
+                        Collapse {
+                            horizontal: true
+                            open: win.video
+                            Button {
+                                size: "xs"
+                                style: win.trimOpen ? "filled" : "tonal"
+                                icon: "content_cut"
+                                text: "Trim"
+                                onClicked: {
+                                    win.compressOpen = false;
+                                    win.trimOpen = !win.trimOpen;
+                                }
+                            }
+                        }
+                        // after a compression or a cut: the original is in the trash for a day
+                        Collapse {
+                            horizontal: true
+                            open: !!win.r && win.r.was > 0
+                            Button {
+                                size: "xs"
+                                style: "tonal"
+                                icon: "undo"
+                                text: "Undo"
+                                onClicked: Capture.restoreOriginal()
+                            }
                         }
                         Item { Layout.fillWidth: true }
+                        IconButton { icon: "open_in_new"; style: "tonal"; size: "xs"; onClicked: Capture.openLast() }
                         IconButton { icon: "folder_open"; style: "tonal"; size: "xs"; onClicked: Capture.folderLast() }
                         IconButton { icon: "delete"; style: "tonal"; size: "xs"; onClicked: Capture.deleteLast() }
+                    }
+                }
+
+                // how to shrink it: a smaller picture quality, or a size to fit under
+                Collapse {
+                    open: win.compressOpen && win.video && !win.working
+                    Layout.fillWidth: true
+                    RowLayout {
+                        spacing: 8
+                        StyledText {
+                            role: "labelLarge"
+                            emphasized: true
+                            color: Colors.on_surface_variant
+                            text: "Shrink to"
+                        }
+                        CaptureOptionRow {
+                            buttonHeight: 36
+                            options: [
+                                { k: "smaller", t: "Smaller" },
+                                { k: 10, t: "10 MB" },
+                                { k: 25, t: "25 MB" },
+                                { k: 50, t: "50 MB" }
+                            ]
+                            onPicked: k => {
+                                win.compressOpen = false;
+                                if (k === "smaller")
+                                    Capture.compressLast("smaller", Capture.fitMB);
+                                else
+                                    Capture.compressLast("fit", k);
+                            }
+                        }
+                    }
+                }
+                Collapse {
+                    open: win.trimOpen && win.video && !win.working
+                    Layout.fillWidth: true
+                    CaptureTrim {
+                        path: win.r && win.r.path ? win.r.path : ""
+                        duration: win.r && win.r.seconds ? win.r.seconds : 0
+                        active: win.trimOpen && win.video
+                        exact: Capture.compress !== "off"
+                        onCancel: win.trimOpen = false
+                        onApply: (from, to) => {
+                            win.trimOpen = false;
+                            Capture.trimLast(from > 0.2 ? from : 0, to < duration - 0.2 ? to : 0, exact);
+                        }
                     }
                 }
             }
@@ -302,7 +426,7 @@ Scope {
                 y: 180
                 height: 28
                 width: hintText.implicitWidth + 24
-                radius: 14
+                radius: Motion.shapeMedium
                 color: Colors.surface_container_high
                 opacity: countdown.on ? 1 : 0
                 Behavior on opacity { Fade {} }

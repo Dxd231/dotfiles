@@ -22,7 +22,7 @@ Rectangle {
     implicitHeight: 32
     height: 32
     implicitWidth: content.implicitWidth + 4 + 4
-    radius: 16
+    radius: Motion.shapeLarge
     color: Colors.surface_container_high
 
     SystemClock {

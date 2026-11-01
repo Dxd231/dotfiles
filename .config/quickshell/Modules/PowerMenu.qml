@@ -157,7 +157,7 @@ Scope {
     // role: "primary" | "tertiary" | "attention" | "error"; shape indices are MorphShape's
     readonly property var actions: [
         { icon: "lock", label: "Lock", desc: "Lock the screen", role: "primary", shape: "cookie9", run: () => root.lock() },
-        { icon: "monitor", label: "Screen off", desc: "Lock, then turn the display off", role: "primary", shape: "oval", run: () => root.lockThen(["hyprctl", "dispatch", "hl.dsp.dpms({ action = \"off\" })"]) },
+        { icon: "monitor", label: "Screen off", desc: "Lock, then turn the display off", role: "primary", shape: "oval", run: () => root.lockThen(["/usr/bin/hyprctl", "dispatch", "hl.dsp.dpms({ action = \"off\" })"]) },
         { icon: "bedtime", label: "Suspend", desc: "Lock, then sleep until you wake it", role: "primary", shape: "cookie4", run: () => root.lockThen(["systemctl", "suspend"]) },
         { icon: "logout", label: "Log out", desc: "End this session", role: "tertiary", shape: "clover4", run: () => Power.run("logout") },
         { icon: "restart_alt", label: "Restart", desc: root.restartDesc, role: Power.rebootPending ? "attention" : "tertiary", shape: "sunny", run: () => Power.run("reboot") },

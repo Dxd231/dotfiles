@@ -13,7 +13,7 @@ import qs.Services
 Singleton {
     id: jk
 
-    readonly property string stateDir: (Quickshell.env("XDG_STATE_HOME") ? Quickshell.env("XDG_STATE_HOME") : (Quickshell.env("HOME") + "/.local/state")) + "/quickshell"
+    readonly property string stateDir: Paths.state
     readonly property string script: Quickshell.shellDir + "/scripts/jimaku.py"
 
     property var files: ({})

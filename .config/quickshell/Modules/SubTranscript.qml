@@ -597,7 +597,7 @@ Item {
                                         anchors.bottomMargin: 1
                                         height: 3
                                         radius: 1.5
-                                        color: w.st === "learning" ? Colors.secondary : Colors.tertiary
+                                        color: Lexicon.ulColor(w.st, w.modelData.freq || 0)
                                     }
                                     WavyUnderline {
                                         opacity: w.leech ? 1 : 0
@@ -738,7 +738,7 @@ Item {
 
                         Rectangle {
                             anchors.fill: parent
-                            radius: 20
+                            radius: Motion.shapeLargeIncreased
                             color: Colors.on_surface
                             opacity: wr.hot ? Motion.stateHover : 0
                             Behavior on opacity { Fade {} }
@@ -767,7 +767,7 @@ Item {
                             anchors.verticalCenter: parent.verticalCenter
                             width: 30
                             height: 30
-                            radius: 15
+                            radius: Motion.shapeLarge
                             color: wr.modelData.status === "known" ? Colors.primary_container
                                  : wr.modelData.status === "unknown" ? Colors.tertiary_container : Colors.surface_container_highest
                             Icon {

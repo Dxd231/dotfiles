@@ -436,7 +436,7 @@ Item {
                                 readonly property bool current: isKanji && pop.kanjiChar === modelData
                                 width: gl.implicitWidth + 4
                                 height: gl.implicitHeight + 2
-                                radius: 10
+                                radius: Motion.shapeMedium
                                 color: current ? Colors.secondary_container : (isKanji && glyphHover.hovered ? Colors.surface_container_highest : "transparent")
                                 Behavior on color { ColorFade {} }
                                 StyledText {

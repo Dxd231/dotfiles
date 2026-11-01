@@ -12,7 +12,7 @@ import qs
 Singleton {
     id: marksStore
 
-    readonly property string stateDir: (Quickshell.env("XDG_STATE_HOME") ? Quickshell.env("XDG_STATE_HOME") : (Quickshell.env("HOME") + "/.local/state")) + "/quickshell"
+    readonly property string stateDir: Paths.state
     readonly property string todayKey: {
         const d = new Date();
         return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");

@@ -329,7 +329,7 @@ Singleton {
     Timer {
         interval: 3000
         repeat: true
-        running: sock.running === false
+        running: !sock.running
         triggeredOnStart: true
         onTriggered: sock.running = true
     }

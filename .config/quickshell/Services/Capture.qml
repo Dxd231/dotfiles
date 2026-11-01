@@ -22,7 +22,7 @@ Singleton {
     id: cap
 
     readonly property string home: Quickshell.env("HOME")
-    readonly property string stateDir: (Quickshell.env("XDG_STATE_HOME") ? Quickshell.env("XDG_STATE_HOME") : (home + "/.local/state")) + "/quickshell"
+    readonly property string stateDir: Paths.state
     readonly property string runDir: Quickshell.env("XDG_RUNTIME_DIR") ? Quickshell.env("XDG_RUNTIME_DIR") : "/tmp"
     readonly property string picturesDir: home + "/Pictures/screenshots"
     readonly property string videosDir: home + "/Videos"
@@ -43,7 +43,53 @@ Singleton {
     property bool pointer: false
     property int delay: 0               // seconds: 0 | 3 | 5 | 10
     property string audio: "system"     // off | system | both  (system sound, or system sound plus the microphone)
+    // recording quality (the settings card of the picker)
+    property string res: "native"       // native | 1080 | 720 | 480 | custom: the biggest size a video may have
+    property int customW: 1280
+    property int customH: 720
+    property int fps: 60
+    property string codec: "h264"       // h264 | hevc (this graphics card cannot encode AV1)
+    property string quality: "very_high" // medium | high | very_high
+    property int autoStop: 0            // minutes, 0 for never
+    property int replaySecs: 60         // how far back the replay buffer reaches
+    property string compress: "off"     // what happens to a finished recording: off | smaller | fit
+    property int fitMB: 25              // the size "fit" aims under
     property var lastRegion: null
+    readonly property var resolutions: ["native", "1080", "720", "480", "custom"]
+    readonly property var fpsList: [30, 60, 100]
+    readonly property var codecs: ["h264", "hevc"]
+    readonly property var qualities: ["medium", "high", "very_high"]
+    readonly property var autoStops: [0, 15, 30, 60]
+    readonly property var replayLengths: [30, 60, 120]
+    readonly property var compresses: ["off", "smaller", "fit"]
+    readonly property var fitSizes: [10, 25, 50, 100]
+    function setCompress(v) { compress = v; _saveStore(); }
+    function setFitMB(v) { fitMB = v; _saveStore(); }
+    function setRes(v) { res = v; _saveStore(); }
+    function setCustom(w, h) {
+        customW = Math.max(160, Math.min(7680, Math.round(w) || customW));
+        customH = Math.max(90, Math.min(4320, Math.round(h) || customH));
+        _saveStore();
+    }
+    function setFps(v) { fps = v; _saveStore(); }
+    function setCodec(v) { codec = v; _saveStore(); }
+    function setQuality(v) { quality = v; _saveStore(); }
+    function setAutoStop(v) { autoStop = v; _saveStore(); }
+    function setAudio(v) { audio = v; _saveStore(); }
+    // the size a video of `w` x `h` pixels gets: inside the chosen box, same shape, even numbers, never bigger than
+    // the source. null means the source's own size
+    function outSize(w, h) {
+        let bw = 0, bh = 0;
+        if (res === "1080") { bw = 1920; bh = 1080; }
+        else if (res === "720") { bw = 1280; bh = 720; }
+        else if (res === "480") { bw = 854; bh = 480; }
+        else if (res === "custom") { bw = customW; bh = customH; }
+        else return null;
+        const k = Math.min(1, bw / w, bh / h);
+        if (k >= 1) return null;
+        const ev = n => Math.max(2, Math.floor(n * k / 2) * 2);
+        return { w: ev(w), h: ev(h) };
+    }
     readonly property var delays: [0, 3, 5, 10]
     readonly property var audios: ["off", "system", "both"]
     function cycleDelay() { delay = delays[(delays.indexOf(delay) + 1) % delays.length]; _saveStore(); }
@@ -80,7 +126,14 @@ Singleton {
     property var _spec: null
     property string shotMode: "photo"   // what the running capture is: quick actions leave `mode` (the picker's) alone
     property var _quick: null
-    property string _action: "overlay"  // overlay | quick
+    property string _action: "overlay"  // overlay | quick | share
+    // a photo wanted by someone else (Clawd's /screen): the picture goes to it instead of Pictures and the card
+    property var _hook: null
+    property var _hookCancel: null
+    // a screen-share request from the portal picker (Picker/run.sh): where the choice is written
+    property string _shareOut: ""
+    readonly property bool shareMode: _action === "share"
+    readonly property bool photoOnly: _hook !== null
 
     // ---- what happened last (for the card) ----
     property var last: null             // { kind, path, thumb, w, h, bytes, seconds, label, ts, error }
@@ -91,6 +144,10 @@ Singleton {
     property bool starting: false       // launched, not yet adopted
     property bool recStopping: false
     property bool recPaused: false
+    // the file has bytes in it: until then the recorder is only starting (a hung screen-share portal never gets here)
+    property bool recReady: false
+    property real _recAdopted: 0
+    property bool _recStuck: false
     property int recPid: 0
     property string recFile: ""
     property string recLabel: ""
@@ -155,6 +212,66 @@ Singleton {
             target = t;
         _action = "overlay";
         _begin();
+    }
+    // the portal's screen-share picker: the same overlay, choosing what to share instead of what to shoot.
+    // The choice is written to `out` as JSON for Picker/run.sh: { kind: screen | window | region | cancel | busy, ... }
+    function share(out) {
+        if (busy || snap.running || _ocrBusy()) {
+            _shareWrite(out, { kind: "busy" });
+            return;
+        }
+        _shareOut = out;
+        _hook = null;
+        _action = "share";
+        if (target === "workspace")
+            target = "screen";
+        _begin();
+    }
+    function _shareWrite(out, obj) {
+        Quickshell.execDetached(["sh", "-c", 'printf %s "$1" > "$2.tmp" && mv -f "$2.tmp" "$2"', "sh", JSON.stringify(obj), out]);
+    }
+    function _shareDone(spec) {
+        let r;
+        if (spec.target === "window") {
+            r = { kind: "window", addr: spec.addr };
+        } else if (spec.target === "region") {
+            const x = Math.max(0, Math.min(mon.w - 1, Math.round(spec.x))), y = Math.max(0, Math.min(mon.h - 1, Math.round(spec.y)));
+            r = { kind: "region", name: mon.name, x: x, y: y, w: Math.max(1, Math.min(mon.w - x, Math.round(spec.w))), h: Math.max(1, Math.min(mon.h - y, Math.round(spec.h))) };
+        } else {
+            r = { kind: "screen", name: mon.name };
+        }
+        _shareWrite(_shareOut, r);
+        _shareOut = "";
+        _action = "overlay";
+        phase = "idle";
+        _dropFrozen();
+    }
+    // a photo for `done(path)` (a temporary file the caller owns), or `cancelled()`; false when busy
+    function pickPhoto(done, cancelled) {
+        if (busy || snap.running || _ocrBusy())
+            return false;
+        _hook = done;
+        _hookCancel = cancelled || null;
+        _action = "overlay";
+        _begin();
+        return true;
+    }
+    // whoever asked for a pick that ended without a result hears about it
+    onPhaseChanged: {
+        if (phase !== "idle")
+            return;
+        if (_hook) {
+            const c = _hookCancel;
+            _hook = null;
+            _hookCancel = null;
+            if (c)
+                c();
+        }
+        if (_action === "share") {
+            _shareWrite(_shareOut, { kind: "cancel" });
+            _shareOut = "";
+            _action = "overlay";
+        }
     }
     function cancel() {
         if (phase === "selecting" || phase === "capturing" || phase === "counting") {
@@ -320,7 +437,11 @@ Singleton {
     function shoot(spec) {
         if (phase !== "selecting")
             return;
-        if (mode === "video" && (recording || starting)) {
+        if (_action === "share") {
+            _shareDone(spec);
+            return;
+        }
+        if (mode === "video" && !photoOnly && (recording || starting)) {
             _say("Already recording");
             return;
         }
@@ -328,7 +449,7 @@ Singleton {
             lastRegion = { x: spec.x, y: spec.y, w: spec.w, h: spec.h };
         _saveStore();
         _spec = spec;
-        shotMode = mode;
+        shotMode = photoOnly ? "photo" : mode;
         if (delay > 0) {
             count = delay;
             phase = "counting";
@@ -576,6 +697,16 @@ Singleton {
 
     // ---- saving a photo ----
     function _savePhoto(tmp, meta) {
+        if (_hook) {
+            const h = _hook;
+            _hook = null;
+            _hookCancel = null;
+            _clearJobs();
+            phase = "idle";
+            _dropFrozen();
+            h(tmp);
+            return;
+        }
         phase = "saving";
         const dest = picturesDir + "/Screenshot_" + stamp() + ".png";
         saver.meta = meta;
@@ -598,8 +729,7 @@ Singleton {
                 }
                 cap._shown({ kind: "photo", path: m[1], thumb: m[1], w: Number(m[2]), h: Number(m[3]), bytes: Number(m[4]), seconds: 0,
                              label: saver.meta.label || "", ts: Date.now() });
-                cap.lastCopy = Date.now();
-                Quickshell.execDetached(["sh", "-c", "wl-copy -t image/png < " + cap.q(m[1])]);
+                cap._copyResult(cap.last);
                 Sound.play("shutter");
             }
         }
@@ -659,7 +789,7 @@ Singleton {
             _say("Already recording");
             return;
         }
-        const info = { label: labelOf(s), target: s.target, start: Date.now(), region: s.target === "region" ? { x: s.x, y: s.y, w: s.w, h: s.h } : null };
+        const info = { label: labelOf(s), target: s.target, start: Date.now(), region: s.target === "region" ? { x: s.x, y: s.y, w: s.w, h: s.h } : null, autoStop: autoStop };
         let capture = ["-w", mon.name];
         let pre = "";
         let audioPart = "";
@@ -707,13 +837,22 @@ Singleton {
             }
             audioPart = audio === "both" ? '-a "$src|default_input" ' : '-a "$src" ';
         }
+        // the picture the recorder reads, in pixels, so a smaller size can be asked for
+        const kp = mon.scale;
+        let src = { w: mon.w * kp, h: mon.h * kp };
+        if (s.target === "region")
+            src = { w: Math.floor(s.w * kp / 2) * 2, h: Math.floor(s.h * kp / 2) * 2 };
+        else if (win)
+            src = { w: win.w * kp, h: win.h * kp };
+        const out = outSize(src.w, src.h);
+        const sizePart = out ? "-s " + out.w + "x" + out.h + " " : "";
         const base = videosDir + "/Video_" + stamp();
         const py = 'import json,sys; d=json.loads(sys.argv[1]); d["file"]=sys.argv[2]; print(json.dumps({"pid": int(sys.argv[3]), "data": d}))';
         // the file name is the first free one; the state file carries it and the pid (the shell becomes the recorder)
         const script = "mkdir -p " + q(videosDir) + "; " + pre +
             "base=" + q(base) + '; out="$base.mp4"; n=1; while [ -e "$out" ]; do n=$((n+1)); out="${base}_$n.mp4"; done; ' +
             "python3 -c " + q(py) + " " + q(JSON.stringify(info)) + ' "$out" "$$" > ' + q(recState + ".tmp") + " && mv -f " + q(recState + ".tmp") + " " + q(recState) + "; " +
-            "exec gpu-screen-recorder " + capture.map(q).join(" ") + " -f 60 -k h264 -q very_high -c mp4 -cursor " + (pointer ? "yes" : "no") + " " + audioPart +
+            "exec gpu-screen-recorder " + capture.map(q).join(" ") + " " + sizePart + "-f " + fps + " -k " + codec + " -q " + quality + " -c mp4 -cursor " + (pointer ? "yes" : "no") + " " + audioPart +
             '-o "$out" 2>' + q(recLog);
         launchLater.interval = switching ? 800 : 450;
         launchLater.fn = () => {
@@ -742,7 +881,43 @@ Singleton {
     function stopRecording() {
         if (recPid > 0 && !recStopping) {
             recStopping = true;
-            Quickshell.execDetached(["kill", "-INT", String(recPid)]);
+            // a recorder that ignores the stop (hung on the portal) is ended after a while
+            Quickshell.execDetached(["sh", "-c",
+                'kill -INT "$1"; sleep 10; kill -0 "$1" 2>/dev/null && { kill -TERM "$1"; sleep 5; kill -KILL "$1" 2>/dev/null; }; true',
+                "sh", String(recPid)]);
+        }
+    }
+    // no bytes in the file after 12 s: end the recorder and let the card say what happened
+    function _killStuck() {
+        if (recPid <= 0 || recStopping)
+            return;
+        _recStuck = true;
+        recStopping = true;
+        Quickshell.execDetached(["sh", "-c", 'kill -TERM "$1"; sleep 2; kill -KILL "$1" 2>/dev/null; true', "sh", String(recPid)]);
+    }
+    Timer {
+        interval: 1000
+        repeat: true
+        running: cap.recording && !cap.recReady && !cap.recStopping
+        onTriggered: fileCheck.running = true
+    }
+    Process {
+        id: fileCheck
+        command: ["stat", "-c", "%s", cap.recFile]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                if (!cap.recording || cap.recReady)
+                    return;
+                if ((Number(text.trim()) || 0) > 0) {
+                    cap.recReady = true;
+                    // the clock starts with the first bytes, not with the launch (unless this is a recording picked up again)
+                    if (Date.now() - cap.recStart < 60000)
+                        cap.recStart = Date.now();
+                    cap._tick();
+                } else if (Date.now() - cap._recAdopted > 12000) {
+                    cap._killStuck();
+                }
+            }
         }
     }
     function pauseRecording() {
@@ -761,8 +936,17 @@ Singleton {
         recWatch.setText(JSON.stringify({ pid: recPid, data: _recData, paused: recPaused, pausedAt: recPausedAt, pausedTotal: recPausedTotal }) + "\n");
     }
     function _tick() {
+        if (!recReady) {
+            elapsed = 0;
+            return;
+        }
         const now = recPaused ? recPausedAt : Date.now();
         elapsed = Math.max(0, Math.floor((now - recStart - recPausedTotal) / 1000));
+        const limit = _recData && _recData.autoStop ? _recData.autoStop * 60 : 0;
+        if (limit > 0 && elapsed >= limit && !recStopping) {
+            _say("Recording stopped after " + _recData.autoStop + " min");
+            stopRecording();
+        }
     }
     Timer {
         interval: 500
@@ -818,12 +1002,18 @@ Singleton {
         recPausedAt = obj.pausedAt || 0;
         recPaused = !!obj.paused;
         recStopping = false;
+        _recStuck = false;
+        recReady = false;
+        _recAdopted = Date.now();
         starting = false;
         recording = true;
         _tick();
     }
     function _recordingEnded() {
         const file = recFile, label = recLabel;
+        const stuck = _recStuck;
+        _recStuck = false;
+        recReady = false;
         recording = false;
         recStopping = false;
         recPaused = false;
@@ -831,8 +1021,12 @@ Singleton {
         recRegion = null;
         _recData = null;
         Quickshell.execDetached(["rm", "-f", recState]);
+        _inspect(file, label, stuck);
+    }
+    function _inspect(file, label, stuck) {
         finishing.file = file;
         finishing.label = label;
+        finishing.stuck = stuck;
         // the first frame, the size, the length, and, if the recorder complained, what it said
         finishing.command = ["sh", "-c",
             'mkdir -p "$3"; t="$3/$(basename "$1" .mp4).png"; ffmpeg -v error -y -ss 0.3 -i "$1" -frames:v 1 -vf scale=480:-2 "$t" 2>/dev/null; ' +
@@ -844,19 +1038,26 @@ Singleton {
         id: finishing
         property string file: ""
         property string label: ""
+        property bool stuck: false
         stdout: StdioCollector {
             onStreamFinished: {
                 const p = text.trim().split("|");
                 const bytes = Number(p[1]) || 0;
                 if (bytes < 1024) {
                     const why = (p[4] || "").trim();
-                    cap._present({ kind: "video", error: "The recording could not be started" + (why !== "" ? ": " + why : ""), ts: Date.now() });
+                    const msg = finishing.stuck
+                        ? "The screen-share portal did not answer, so nothing was recorded. Restart it: systemctl --user restart xdg-desktop-portal-hyprland"
+                        : "The recording could not be started" + (why !== "" ? ": " + why : "");
+                    cap._present({ kind: "video", error: msg, ts: Date.now() });
                     return;
                 }
                 const dim = (p[3] || "").split("x");
                 cap._present({ kind: "video", path: finishing.file, thumb: p[0], w: Number(dim[0]) || 0, h: Number(dim[1]) || 0, bytes: bytes,
                              seconds: Math.round(Number(p[2]) || 0), label: finishing.label, ts: Date.now() });
+                cap._copyResult(cap.last);
                 Sound.play("recStop");
+                if (cap.compress !== "off" && !finishing.stuck && !cap.job)
+                    cap.compress_(finishing.file, cap.compress, cap.fitMB, 0, 0);
             }
         }
     }
@@ -873,15 +1074,318 @@ Singleton {
         }
     }
 
+    // ---- the replay buffer ----
+    // A second recorder that keeps the last `replaySecs` seconds of the screen in memory all the time; saving it
+    // (SIGUSR1) writes them to a Replay_*.mp4, which then goes through the same card as a recording. Run detached,
+    // with its own state file, so a shell reload leaves it be.
+    property bool replaying: false
+    property int replayPid: 0
+    property bool replaySaving: false
+    property bool replayStarting: false
+    readonly property string replayState: runDir + "/qs-replay.json"
+    function setReplaySecs(v) {
+        replaySecs = v;
+        _saveStore();
+        // the length is fixed when the buffer starts
+        if (replaying) {
+            stopReplay();
+            replayRestart.restart();
+        }
+    }
+    Timer {
+        id: replayRestart
+        interval: 1500
+        onTriggered: cap.startReplay()
+    }
+    function toggleReplay() {
+        if (replaying)
+            stopReplay();
+        else
+            startReplay();
+    }
+    function startReplay() {
+        if (replaying || replayStarting)
+            return;
+        replayStarting = true;
+        replayStartTimer.restart();
+        const fm = Hyprland.focusedMonitor;
+        const name = mon.name !== "" ? mon.name : fm ? fm.name : "";
+        const out = outSize(mon.w * mon.scale, mon.h * mon.scale);
+        const sizePart = out ? "-s " + out.w + "x" + out.h + " " : "";
+        const audioPart = audio === "off" ? "" : audio === "both" ? "-a 'default_output|default_input' " : "-a default_output ";
+        const script = "mkdir -p " + q(videosDir) + "; m=" + q(name) + '; ' +
+            '[ -n "$m" ] || m=$(' + hyprctl + ' monitors -j | python3 -c "import json,sys; ms=json.load(sys.stdin); print(next((x[\'name\'] for x in ms if x[\'focused\']), ms[0][\'name\']))"); ' +
+            "printf '{\"pid\": %s, \"secs\": " + replaySecs + "}\\n' \"$$\" > " + q(replayState + ".tmp") + " && mv -f " + q(replayState + ".tmp") + " " + q(replayState) + "; " +
+            'exec gpu-screen-recorder -w "$m" -r ' + replaySecs + " -replay-storage ram -c mp4 " + sizePart + "-f " + fps + " -k " + codec + " -q " + quality + " -cursor " + (pointer ? "yes" : "no") + " " + audioPart +
+            "-v no -o " + q(videosDir) + " 2>" + q(recLog + ".replay");
+        Quickshell.execDetached(["setsid", "-f", "sh", "-c", script]);
+    }
+    Timer {
+        id: replayStartTimer
+        interval: 8000
+        onTriggered: cap.replayStarting = false
+    }
+    function stopReplay() {
+        if (replayPid > 0)
+            Quickshell.execDetached(["sh", "-c", 'kill -INT "$1"; sleep 8; kill -0 "$1" 2>/dev/null && kill -KILL "$1"; true', "sh", String(replayPid)]);
+        replaying = false;
+        replayPid = 0;
+        Quickshell.execDetached(["rm", "-f", replayState]);
+    }
+    // the buffer is written out as a Replay_*.mp4 and shown on the card
+    function saveReplay() {
+        if (!replaying) {
+            _say("The replay buffer is off");
+            return;
+        }
+        if (replaySaving)
+            return;
+        replaySaving = true;
+        _say("Saving the last " + (replaySecs >= 60 ? replaySecs / 60 + " min" : replaySecs + " s"));
+        replaySaver.command = ["sh", "-c",
+            't0=$(date +%s); kill -USR1 "$1" || exit 1; ' +
+            'for i in $(seq 1 60); do f=$(find -H "$2" -maxdepth 1 -name "Replay_*.mp4" -newermt "@$t0" 2>/dev/null | head -n 1); ' +
+            'if [ -n "$f" ]; then a=$(stat -c %s "$f"); sleep 1; b=$(stat -c %s "$f"); [ "$a" = "$b" ] && { echo "$f"; exit 0; }; fi; sleep 0.5; done; exit 1',
+            "sh", String(replayPid), videosDir];
+        replaySaver.running = true;
+    }
+    Process {
+        id: replaySaver
+        stdout: StdioCollector {
+            onStreamFinished: {
+                const f = text.trim();
+                if (f !== "")
+                    cap._inspect(f, "Replay", false);
+            }
+        }
+        onExited: code => {
+            cap.replaySaving = false;
+            if (code !== 0)
+                cap._say("Could not save the replay");
+        }
+    }
+    // pick the buffer up again after a shell restart, and notice when it ends
+    FileView {
+        id: replayWatch
+        path: cap.replayState
+        watchChanges: true
+        printErrors: false
+        onFileChanged: reload()
+        onLoaded: {
+            try {
+                const o = JSON.parse(text());
+                if (o.pid && !cap.replaying) {
+                    replayCheck.pid = o.pid;
+                    replayCheck.command = ["sh", "-c", 'grep -qE "^(sh|gpu-screen)" /proc/$1/comm 2>/dev/null', "sh", String(o.pid)];
+                    replayCheck.running = true;
+                }
+            } catch (e) {}
+        }
+    }
+    Process {
+        id: replayCheck
+        property int pid: 0
+        onExited: code => {
+            if (code === 0 && !cap.replaying) {
+                cap.replayPid = pid;
+                cap.replaying = true;
+                cap.replayStarting = false;
+            } else if (code !== 0 && !cap.replaying && !cap.replayStarting) {
+                Quickshell.execDetached(["rm", "-f", cap.replayState]);
+            }
+        }
+    }
+    Timer {
+        interval: 2000
+        repeat: true
+        running: cap.replaying
+        onTriggered: replayAlive.running = true
+    }
+    Process {
+        id: replayAlive
+        command: ["kill", "-0", String(cap.replayPid)]
+        onExited: code => {
+            if (code !== 0 && cap.replaying) {
+                cap.replaying = false;
+                cap.replayPid = 0;
+                Quickshell.execDetached(["rm", "-f", cap.replayState]);
+            }
+        }
+    }
+
+    // ---- compressing and trimming ----
+    // One job at a time, run detached (a shell reload keeps it going) by a script that reports in files: a
+    // progress file written by ffmpeg, a result file at the end and a meta file with the script's pid.
+    // The result replaces the original file; the original waits a day in the trash folder (Undo).
+    property var job: null              // { path, mode: smaller | fit | copy, mb, from, to, eff, pid, pct }
+    readonly property string jobProg: runDir + "/qs-compress.progress"
+    readonly property string jobRes: runDir + "/qs-compress.result"
+    readonly property string jobMeta: runDir + "/qs-compress.json"
+    // `mode` smaller: HEVC at a fixed quality; fit: a bitrate that lands under `mb` MB; copy: a lossless cut
+    // (`from`/`to` in seconds, 0 for the start or the end; a cut with a re-encode is exact, a copy snaps to keyframes)
+    function compress_(path, mode, mb, from, to) {
+        if (job) {
+            _say("Already working on a video");
+            return;
+        }
+        const total = last && last.path === path ? last.seconds : 0;
+        const eff = Math.max(1, (to > 0 ? to : total) - from);
+        const meta = { path: path, mode: mode, mb: mb, from: from, to: to, eff: eff, pct: 0, pid: 0 };
+        job = meta;
+        const out = path.replace(/\.mp4$/, "") + ".work.mp4";
+        const script = [
+            'in="$1"; out="$2"; mode="$3"; mb="$4"; from="$5"; to="$6"; prog="$7"; res="$8"; trash="$9"; thumbs="${10}"; meta="${11}"; metafile="${12}"',
+            'rm -f "$prog" "$res"',
+            'printf \'{"pid": %s, "job": %s}\\n\' "$$" "$meta" > "$metafile.tmp" && mv -f "$metafile.tmp" "$metafile"',
+            'fail() { printf \'fail|%s\\n\' "$1" > "$res.tmp"; mv -f "$res.tmp" "$res"; rm -f "$out"; exit 1; }',
+            'ss=(); [ -n "$from" ] && ss+=(-ss "$from"); [ -n "$to" ] && ss+=(-to "$to")',
+            'dur=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$in" 2>/dev/null) || fail "cannot read the video"',
+            'eff=$(awk -v d="$dur" -v f="${from:-0}" -v t="${to:-0}" \'BEGIN{e=(t>0?t:d)-f; if(e<1)e=1; print e}\')',
+            'run() { ffmpeg -v error -y -nostdin -stats_period 0.5 "${ss[@]}" -i "$in" -map 0:v:0 -map \'0:a?\' "$@" -movflags +faststart -progress "$prog" "$out" 2>"$res.err"; }',
+            'enc=(-c:v hevc_nvenc -preset p6 -tag:v hvc1 -multipass fullres)',
+            'aud=(-c:a aac -b:a 128k)',
+            'case "$mode" in',
+            '  copy) run -c copy || fail "the cut failed";;',
+            '  smaller) run "${enc[@]}" -rc vbr -cq 30 -b:v 0 "${aud[@]}" || fail "$(tail -n 1 "$res.err")";;',
+            '  fit)',
+            '    v=$(awk -v m="$mb" -v e="$eff" \'BEGIN{v=(m*8*1024*1024*0.95-128000*e)/e; if(v<80000)v=80000; printf "%d", v}\')',
+            '    for try in 1 2; do',
+            '      run "${enc[@]}" -rc vbr -b:v "$v" -maxrate "$((v*115/100))" -bufsize "$((v*2))" "${aud[@]}" || fail "$(tail -n 1 "$res.err")"',
+            '      [ "$(stat -c %s "$out")" -le "$((mb*1048576))" ] && break',
+            '      v=$((v*80/100))',
+            '    done;;',
+            'esac',
+            '[ -s "$out" ] || fail "nothing was written"',
+            'mkdir -p "$trash" "$thumbs"; mv -f "$in" "$trash/" && mv -f "$out" "$in" || fail "could not replace the file"',
+            't="$thumbs/$(basename "$in" .mp4)-$(date +%s).png"; ffmpeg -v error -y -ss 0.3 -i "$in" -frames:v 1 -vf scale=480:-2 "$t" 2>/dev/null',
+            'rm -f "$res.err"',
+            'printf \'ok|%s|%s|%s\\n\' "$(stat -c %s "$in")" "$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$in")" "$t" > "$res.tmp"; mv -f "$res.tmp" "$res"'
+        ].join("\n");
+        Quickshell.execDetached(["setsid", "-f", "bash", "-c", script, "bash", path, out, mode, String(mb), from > 0 ? String(from) : "", to > 0 ? String(to) : "",
+                                 jobProg, jobRes, trashDir, thumbDir, JSON.stringify(meta), jobMeta]);
+    }
+    function compressLast(mode, mb) {
+        if (last && last.kind === "video" && last.path)
+            compress_(last.path, mode, mb || fitMB, 0, 0);
+    }
+    function trimLast(from, to, exact) {
+        if (last && last.kind === "video" && last.path)
+            compress_(last.path, exact && compress !== "off" ? compress : "copy", fitMB, from, to);
+    }
+    function _jobEnded(text) {
+        const p = text.trim().split("|");
+        const j = job;
+        job = null;
+        Quickshell.execDetached(["rm", "-f", jobProg, jobRes, jobMeta]);
+        if (!j)
+            return;
+        if (p[0] !== "ok") {
+            _say("Could not process the video" + (p[1] ? ": " + p[1] : ""));
+            if (last && last.path === j.path)
+                last = Object.assign({}, last, { jobError: p[1] || "It failed" });
+            return;
+        }
+        if (last && last.path === j.path) {
+            last = Object.assign({}, last, { was: last.was || last.bytes, bytes: Number(p[1]) || 0, seconds: Math.round(Number(p[2]) || 0), thumb: p[3] || last.thumb, jobError: "" });
+            cardShown = true;
+        }
+        Sound.play("recStop");
+    }
+    // Undo for a compression or a trim: the original comes back from the trash
+    function restoreOriginal() {
+        if (!last || !last.path || !(last.was > 0))
+            return;
+        const r = last;
+        restore.file = r.path;
+        restore.label = r.label || "";
+        restore.command = ["sh", "-c", 'mv -f "$2/$(basename "$1")" "$1"', "sh", r.path, trashDir];
+        restore.running = true;
+    }
+    Process {
+        id: restore
+        property string file: ""
+        property string label: ""
+        onExited: code => {
+            if (code === 0)
+                cap._inspect(file, label, false);
+        }
+    }
+    FileView {
+        id: jobResWatch
+        path: cap.jobRes
+        watchChanges: true
+        printErrors: false
+        onFileChanged: reload()
+        onLoaded: cap._jobEnded(text())
+    }
+    FileView {
+        id: jobProgWatch
+        path: cap.jobProg
+        watchChanges: true
+        printErrors: false
+        onFileChanged: reload()
+        onLoaded: {
+            const m = text().match(/out_time_us=(\d+)/g);
+            if (!m || !cap.job)
+                return;
+            const us = Number(m[m.length - 1].split("=")[1]) || 0;
+            cap.job = Object.assign({}, cap.job, { pct: Math.max(0, Math.min(0.99, us / 1e6 / cap.job.eff)) });
+        }
+    }
+    // a shell that restarts mid-job picks it up again from the meta file
+    FileView {
+        id: jobMetaWatch
+        path: cap.jobMeta
+        watchChanges: true
+        printErrors: false
+        onFileChanged: reload()
+        onLoaded: {
+            try {
+                const o = JSON.parse(text());
+                if (!cap.job)
+                    cap.job = Object.assign({}, o.job, { pid: o.pid });
+                else if (cap.job.path === o.job.path && !cap.job.pid)
+                    cap.job = Object.assign({}, cap.job, { pid: o.pid });
+            } catch (e) {}
+        }
+    }
+    // the script is gone and left no result
+    Timer {
+        interval: 3000
+        repeat: true
+        running: cap.job !== null && cap.job.pid > 0
+        onTriggered: jobAlive.running = true
+    }
+    Process {
+        id: jobAlive
+        command: ["kill", "-0", String(cap.job ? cap.job.pid : 0)]
+        onExited: code => {
+            if (code !== 0 && cap.job) {
+                jobResWatch.reload();
+                jobGone.restart();
+            }
+        }
+    }
+    Timer {
+        id: jobGone
+        interval: 1000
+        onTriggered: if (cap.job) cap._jobEnded("fail|The job stopped unexpectedly")
+    }
+
     // ---- the card's actions ----
+    function _copyResult(r) {
+        if (!r || !r.path)
+            return;
+        lastCopy = Date.now();
+        if (r.kind === "video")
+            Quickshell.execDetached(["sh", "-c", "printf 'file://%s\\n' " + q(r.path) + " | wl-copy -t text/uri-list"]);
+        else
+            Quickshell.execDetached(["sh", "-c", "wl-copy -t image/png < " + q(r.path)]);
+    }
     function copyLast() {
         if (!last || !last.path)
             return;
-        lastCopy = Date.now();
-        if (last.kind === "video")
-            Quickshell.execDetached(["sh", "-c", "printf 'file://%s\\n' " + q(last.path) + " | wl-copy -t text/uri-list"]);
-        else
-            Quickshell.execDetached(["sh", "-c", "wl-copy -t image/png < " + q(last.path)]);
+        _copyResult(last);
         _say(last.kind === "video" ? "Copied the file" : "Copied the image");
     }
     function openLast() { if (last && last.path) Quickshell.execDetached(["xdg-open", last.path]); }
@@ -923,6 +1427,16 @@ Singleton {
         adapter.pointer = pointer;
         adapter.delay = delay;
         adapter.audio = audio;
+        adapter.res = res;
+        adapter.customW = customW;
+        adapter.customH = customH;
+        adapter.fps = fps;
+        adapter.codec = codec;
+        adapter.quality = quality;
+        adapter.autoStop = autoStop;
+        adapter.compress = compress;
+        adapter.replaySecs = replaySecs;
+        adapter.fitMB = fitMB;
         adapter.lastRegion = lastRegion ? lastRegion : ({});
         store.writeAdapter();
     }
@@ -938,6 +1452,16 @@ Singleton {
             cap.delay = cap.delays.indexOf(adapter.delay) >= 0 ? adapter.delay : 0;
             // "mic" was the first name for "both"
             cap.audio = adapter.audio === "mic" ? "both" : cap.audios.indexOf(adapter.audio) >= 0 ? adapter.audio : "system";
+            cap.res = cap.resolutions.indexOf(adapter.res) >= 0 ? adapter.res : "native";
+            cap.customW = adapter.customW >= 160 ? adapter.customW : 1280;
+            cap.customH = adapter.customH >= 90 ? adapter.customH : 720;
+            cap.fps = cap.fpsList.indexOf(adapter.fps) >= 0 ? adapter.fps : 60;
+            cap.codec = cap.codecs.indexOf(adapter.codec) >= 0 ? adapter.codec : "h264";
+            cap.quality = cap.qualities.indexOf(adapter.quality) >= 0 ? adapter.quality : "very_high";
+            cap.autoStop = cap.autoStops.indexOf(adapter.autoStop) >= 0 ? adapter.autoStop : 0;
+            cap.replaySecs = cap.replayLengths.indexOf(adapter.replaySecs) >= 0 ? adapter.replaySecs : 60;
+            cap.compress = cap.compresses.indexOf(adapter.compress) >= 0 ? adapter.compress : "off";
+            cap.fitMB = cap.fitSizes.indexOf(adapter.fitMB) >= 0 ? adapter.fitMB : 25;
             const r = adapter.lastRegion;
             cap.lastRegion = r && r.w > 0 ? r : null;
         }
@@ -948,6 +1472,16 @@ Singleton {
             property bool pointer: false
             property int delay: 0
             property string audio: "system"
+            property string res: "native"
+            property int customW: 1280
+            property int customH: 720
+            property int fps: 60
+            property string codec: "h264"
+            property string quality: "very_high"
+            property int autoStop: 0
+            property string compress: "off"
+            property int replaySecs: 60
+            property int fitMB: 25
             property var lastRegion: ({})
         }
     }

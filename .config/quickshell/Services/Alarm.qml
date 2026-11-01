@@ -3,6 +3,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 import qs.Services
+import qs
 
 // One quick alarm: either a countdown ("in 10 minutes") or a wall-clock time ("at 07:30", the next time
 // that comes round). It runs from a deadline, so it survives a shell restart. When it goes off it rings
@@ -128,7 +129,7 @@ Singleton {
 
     FileView {
         id: store
-        path: (Quickshell.env("XDG_STATE_HOME") ? Quickshell.env("XDG_STATE_HOME") : (Quickshell.env("HOME") + "/.local/state")) + "/quickshell/alarm.json"
+        path: Paths.state + "/alarm.json"
         printErrors: false
         blockLoading: true
 

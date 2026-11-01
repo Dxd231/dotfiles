@@ -29,6 +29,8 @@ Item {
         }
         return pts;
     }
+    // on screen: an item's own `visible` stays true after its window unmaps
+    readonly property bool _onScreen: visible && !!Window.window && Window.window.visible
     readonly property var _p1: points(series)
     readonly property var _p2: points(series2)
 
@@ -71,7 +73,7 @@ Item {
         Behavior on x { Spring { speed: "fast" } }
         Behavior on y { Spring { speed: "fast" } }
         SequentialAnimation on scale {
-            running: root.visible && root._p1.length > 1
+            running: root._onScreen && root._p1.length > 1
             loops: Animation.Infinite
             NumberAnimation { to: 1.5; duration: 600; easing.type: Easing.OutQuad }
             NumberAnimation { to: 1.0; duration: 600; easing.type: Easing.InQuad }

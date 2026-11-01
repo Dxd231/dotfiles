@@ -348,7 +348,7 @@ Scope {
     }
     FileView {
         id: stampStore
-        path: (Quickshell.env("XDG_STATE_HOME") ? Quickshell.env("XDG_STATE_HOME") : (Quickshell.env("HOME") + "/.local/state")) + "/quickshell/notif-stamps.json"
+        path: Paths.state + "/notif-stamps.json"
         printErrors: false
         blockLoading: true
         onLoaded: notify_root.stamps = stampAdapter.stamps || {}

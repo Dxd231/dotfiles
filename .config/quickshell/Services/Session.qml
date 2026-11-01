@@ -3,6 +3,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 import Quickshell.Hyprland
+import qs
 
 // Remembers which apps were open where, and offers to bring them back in a new Hyprland session.
 // The snapshot (class, desktop entry, workspace, floating geometry) is rewritten whenever the window
@@ -507,7 +508,7 @@ Singleton {
     // ---- persistence ----
     FileView {
         id: store
-        path: (Quickshell.env("XDG_STATE_HOME") ? Quickshell.env("XDG_STATE_HOME") : (Quickshell.env("HOME") + "/.local/state")) + "/quickshell/session.json"
+        path: Paths.state + "/session.json"
         printErrors: false
         blockLoading: true
         onLoaded: {

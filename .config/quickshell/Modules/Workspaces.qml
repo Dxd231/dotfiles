@@ -31,6 +31,11 @@ Rectangle {
     }
     readonly property int activeIndex: Hyprland.focusedWorkspace && Hyprland.focusedWorkspace.id >= 1 && Hyprland.focusedWorkspace.id <= count ? Hyprland.focusedWorkspace.id - 1 : -1
 
+    function mix(a, b, t) {
+        const k = Math.max(0, Math.min(1, t));
+        return Qt.rgba(a.r + (b.r - a.r) * k, a.g + (b.g - a.g) * k, a.b + (b.b - a.b) * k, a.a + (b.a - a.a) * k);
+    }
+
     function activate(id) {
         const w = byId[id];
         if (w)
@@ -43,7 +48,7 @@ Rectangle {
     property real _w: pad * 2 + count * slot + (count - 1) * spacing
     Behavior on _w { Spring {} }
     implicitWidth: Math.max(0, _w)
-    radius: 16
+    radius: Motion.shapeLarge
     color: Colors.surface_container_high
 
     // ---- active indicator: edges on different springs so it stretches toward the target ----
@@ -76,15 +81,14 @@ Rectangle {
         shapeMorph = 0;
         shapeSpring = true;
         shapeMorph = 1;
+        shapeSpin += 100;
     }
     Behavior on shapeMorph {
         enabled: ws.shapeSpring
         SpringAnimation { spring: 3.4; damping: 0.17; epsilon: 0.001 }
     }
-    FrameAnimation {
-        running: ws.visible && ws.activeIndex >= 0
-        onTriggered: ws.shapeSpin = (ws.shapeSpin + frameTime * 20) % 360
-    }
+    // turns a bit on every switch and then rests, so an idle bar doesn't repaint every frame
+    Behavior on shapeSpin { Spring { speed: "default" } }
 
     Item {
         id: indicator
@@ -106,7 +110,7 @@ Rectangle {
                 shape: ws.shapeNow
                 fromShape: ws.shapeFrom
                 morph: ws.shapeMorph
-                spin: ws.shapeSpin + ws.shapeCount * 90
+                spin: ws.shapeSpin
                 color: Colors.primary
             }
         }
@@ -134,6 +138,9 @@ Rectangle {
                 readonly property int wsId: index + 1
                 readonly property var wsObj: ws.byId[wsId] || null
                 readonly property bool current: index === ws.activeIndex
+                readonly property real slotX: ws.pad + index * (ws.slot + ws.spacing)
+                // share of this slot under the indicator, so the glyph colour rides the same springs as the pill
+                readonly property real covered: ws.activeIndex < 0 ? 0 : Math.max(0, Math.min(ws.rightEdge, slotX + ws.slot) - Math.max(ws.leftEdge, slotX)) / ws.slot
                 readonly property bool occupied: !!wsObj && ((wsObj.toplevels && wsObj.toplevels.values.length > 0) || (wsObj.lastIpcObject && wsObj.lastIpcObject.windows > 0))
 
                 width: ws.slot
@@ -161,13 +168,13 @@ Rectangle {
                     font.family: Typography.familyJp
                     font.pixelSize: slot.index >= 10 ? 11 : 15
                     font.weight: Font.Bold
-                    color: slot.contentColor
+                    // follows the indicator's own springs, so it turns as the pill arrives and leaves
+                    color: ws.mix(Colors.on_surface, Colors.on_primary, slot.covered)
                     opacity: slot.current || slot.occupied ? 1 : 0
                     // the newly active number bounces in on an overshooting spring
                     scale: slot.current ? 1.15 : slot.occupied ? 1 : 0.5
                     Behavior on scale { Spring { speed: "fast" } }
                     Behavior on opacity { Fade {} }
-                    Behavior on color { ColorFade {} }
                 }
             }
         }

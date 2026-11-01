@@ -20,7 +20,7 @@ Rectangle {
     property real _w: itemRepeater.count > 0 ? items.implicitWidth + 4 : 0
     Behavior on _w { Spring {} }
     implicitWidth: Math.max(0, _w)
-    radius: 16
+    radius: Motion.shapeLarge
     color: Colors.surface_container_high
     opacity: itemRepeater.count > 0 ? 1 : 0
     scale: itemRepeater.count > 0 ? 1 : 0.8

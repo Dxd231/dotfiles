@@ -496,7 +496,7 @@ BarPopup {
                         property real fit: stateLabel.implicitWidth + 24
                         Behavior on fit { Spring { speed: "fast" } }
                         width: Math.max(0, fit)
-                        radius: 14
+                        radius: Motion.shapeMedium
                         color: Mpv.playing ? win.mpvMain : Qt.alpha(Colors.surface_container_highest, 0.92)
                         Behavior on color { ColorFade {} }
                         StyledText {
@@ -1224,6 +1224,7 @@ BarPopup {
                             ShapeBadge {
                                 Layout.preferredWidth: 34
                                 Layout.preferredHeight: 34
+                                calmRest: false
                                 shapeRest: "star4"
                                 shapeActive: "star4"
                                 color: Colors.secondary
@@ -1547,7 +1548,7 @@ BarPopup {
                         id: tabs
                         Layout.preferredWidth: 200
                         Layout.preferredHeight: 36
-                        radius: 18
+                        radius: Motion.shapeLargeIncreased
                         color: Colors.surface_container_highest
                         readonly property int idx: win.tab === "series" ? 1 : 0
 
@@ -1557,7 +1558,7 @@ BarPopup {
                             height: 30
                             width: (tabs.width - 6) / 2
                             x: 3 + tabs.idx * width
-                            radius: 15
+                            radius: Motion.shapeLarge
                             color: Colors.secondary_container
                             Behavior on x { Spring { speed: "default" } }
                         }
@@ -1691,7 +1692,7 @@ BarPopup {
                                     anchors.centerIn: parent
                                     width: 30
                                     height: 40
-                                    radius: 8
+                                    radius: Motion.shapeSmall
                                     color: "transparent"
                                     opacity: rowBadge.hasCover ? 1 : 0
                                     Behavior on opacity { Fade {} }

@@ -115,8 +115,10 @@ Scope {
         WlrLayershell.keyboardFocus: root.closing ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
         exclusiveZone: 0
         visible: root.closing || card.opacity > 0
+        // fixed size: the card's height springs, and resizing the layer surface every frame is what jerks
         implicitWidth: card.width + 48
-        implicitHeight: card.height + 48
+        implicitHeight: 780
+        mask: Region { item: card }
         color: "transparent"
 
         Item {
@@ -302,7 +304,7 @@ Scope {
                                     Behavior on scale { Spring { speed: "default" } }
                                     implicitWidth: waitLabel.implicitWidth + 20
                                     implicitHeight: 26
-                                    radius: 13
+                                    radius: Motion.shapeMedium
                                     color: Colors.secondary_container
                                     StyledText {
                                         id: waitLabel

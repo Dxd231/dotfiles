@@ -137,7 +137,7 @@ ColumnLayout {
                 Rectangle {
                     height: 28
                     width: liveLabel.implicitWidth + 24
-                    radius: 14
+                    radius: Motion.shapeMedium
                     color: card.main
                     scale: card.live ? 1 : 0.6
                     opacity: card.live ? 1 : 0

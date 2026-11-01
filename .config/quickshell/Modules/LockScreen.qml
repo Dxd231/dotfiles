@@ -62,7 +62,7 @@ Scope {
         if (now - root.lastWake < 3000)
             return;
         root.lastWake = now;
-        Quickshell.execDetached(["hyprctl", "dispatch", 'hl.dsp.dpms({ action = "on" })']);
+        Quickshell.execDetached(["/usr/bin/hyprctl", "dispatch", 'hl.dsp.dpms({ action = "on" })']);
     }
 
     // Caps Lock: read the keyboard LED (any keyboard's LED being lit counts)

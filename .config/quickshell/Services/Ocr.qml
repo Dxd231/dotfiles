@@ -17,7 +17,7 @@ Singleton {
     id: ocr
 
     readonly property string home: Quickshell.env("HOME")
-    readonly property string stateDir: (Quickshell.env("XDG_STATE_HOME") ? Quickshell.env("XDG_STATE_HOME") : (home + "/.local/state")) + "/quickshell"
+    readonly property string stateDir: Paths.state
     readonly property string runDir: Quickshell.env("XDG_RUNTIME_DIR") ? Quickshell.env("XDG_RUNTIME_DIR") : "/tmp"
     // the snackbar (shell.qml): "Copied" once a result is on the clipboard
     property var toast: null

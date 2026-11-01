@@ -54,6 +54,8 @@ BarChip {
         // equalizer badge: a turning shape while playing, the sunny shape while the popup is open
         ShapeBadge {
             anchors.verticalCenter: parent.verticalCenter
+            calmRest: true
+            hovered: mpris.hovered
             shapeRest: "softBurst"
             shapeActive: "flower"
             active: mpris.checked
@@ -152,7 +154,7 @@ BarChip {
             anchors.verticalCenter: parent.verticalCenter
             width: 24
             height: 24
-            radius: 12
+            radius: Motion.shapeMedium
             color: Colors.primary_container
             Icon {
                 anchors.centerIn: parent

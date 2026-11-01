@@ -21,9 +21,16 @@ Item {
     property int cycleInterval: 2600
     property color color: Colors.primary_container
     property real badgeScale: 1
+    // extra turn in degrees, for a caller that drives the shape like a knob
+    property real turn: 0
     property bool busy: false
     // keep thin shapes even at badge size (see the rule in Shapes)
     property bool allowThin: false
+    // rest as a plain circle; shapeRest shows only while hovered or spinning (false keeps shapeRest: it carries meaning)
+    property bool calmRest: true
+    // set by a chip around the badge; the badge's own pointer hover counts too
+    property bool hovered: false
+    readonly property bool _lit: hovered || pointer.hovered
     property int resultHold: 1800
     // "", "ok" or "error" while a result is showing
     property string landed: ""
@@ -37,14 +44,19 @@ Item {
     // morph 0 -> 1 runs between the previous and the current shape; the outline snaps to the old
     // shape and springs to the new one, so every change overshoots
     property var _from: shapeRest
+    // on screen: an item's own `visible` stays true after its window unmaps, which kept these ticking in closed popups
+    readonly property bool _onScreen: visible && !!Window.window && Window.window.visible
     property var _to: shapeRest
     property real _morph: 1
     property bool _spring: true
     property int _turns: 0
     property real _spin: 0
 
+    function _target() {
+        return active ? shapeActive : (calmRest && !_lit && !spinning ? "circle" : shapeRest);
+    }
     Component.onCompleted: {
-        _to = active ? shapeActive : shapeRest;
+        _to = _target();
         _from = _to;
     }
     function _go(shape) {
@@ -56,11 +68,13 @@ Item {
         _spring = true;
         _morph = 1;
     }
-    onActiveChanged: _go(active ? shapeActive : shapeRest)
+    onActiveChanged: _go(_target())
+    on_LitChanged: if (!busy && landed === "") _go(_target())
+    onSpinningChanged: if (!busy && landed === "") _go(_target())
     // the active shape changing while active (an alarm starting to ring) morphs there too
     onShapeActiveChanged: if (active) _go(shapeActive)
     // and the rest shape changing while at rest (a mode switch) morphs as well
-    onShapeRestChanged: if (!active && !busy && landed === "") _go(shapeRest)
+    onShapeRestChanged: if (!active && !busy && landed === "") _go(_target())
     property int _cycleAt: 0
     Timer {
         interval: badge.cycleInterval
@@ -76,7 +90,7 @@ Item {
         SpringAnimation { spring: 3.4; damping: 0.17; epsilon: 0.001 }
     }
     FrameAnimation {
-        running: (badge.spinning || badge.busy) && badge.visible
+        running: (badge.spinning || badge.busy) && badge._onScreen
         onTriggered: badge._spin = (badge._spin + frameTime * (badge.busy ? 160 : badge.spinSpeed)) % 360
     }
 
@@ -89,7 +103,7 @@ Item {
             _busyAt = 0;
             _go(_busyShapes[0]);
         } else if (landed === "") {
-            _go(active ? shapeActive : shapeRest);
+            _go(_target());
         }
     }
     Timer {
@@ -112,9 +126,11 @@ Item {
         interval: badge.resultHold
         onTriggered: {
             badge.landed = "";
-            badge._go(badge.active ? badge.shapeActive : badge.shapeRest);
+            badge._go(badge._target());
         }
     }
+
+    HoverHandler { id: pointer; enabled: badge.calmRest }
 
     MorphShape {
         anchors.fill: parent
@@ -122,7 +138,7 @@ Item {
         fromShape: badge._from
         morph: badge._morph
         allowThin: badge.allowThin
-        spin: badge._spin + badge._turns * 90
+        spin: badge._spin + badge._turns * 90 + badge.turn
         color: badge.landed === "error" ? Colors.error_container : badge.color
     }
 

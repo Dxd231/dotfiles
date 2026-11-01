@@ -17,7 +17,7 @@ Rectangle {
     implicitWidth: Math.max(0, _w)
     property real _w: row.implicitWidth + (icon !== "" || ring !== null ? 18 : 22)
     Behavior on _w { Spring { speed: "fast" } }
-    radius: 13
+    radius: Motion.shapeMedium
     color: tint
     Behavior on color { ColorFade {} }
     Appear {}

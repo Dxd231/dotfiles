@@ -526,7 +526,7 @@ Singleton {
     // ---- persistence ----
     FileView {
         id: store
-        path: (Quickshell.env("XDG_STATE_HOME") ? Quickshell.env("XDG_STATE_HOME") : (Quickshell.env("HOME") + "/.local/state")) + "/quickshell/tasks.json"
+        path: Paths.state + "/tasks.json"
         printErrors: false
         blockLoading: true
 

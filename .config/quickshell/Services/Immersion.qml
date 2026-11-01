@@ -28,7 +28,7 @@ Singleton {
     // today's time just crossed the goal (once a day)
     signal goalReached()
 
-    readonly property string stateDir: (Quickshell.env("XDG_STATE_HOME") ? Quickshell.env("XDG_STATE_HOME") : (Quickshell.env("HOME") + "/.local/state")) + "/quickshell"
+    readonly property string stateDir: Paths.state
     readonly property string todayKey: Tasks.todayKey
 
     // working copies, written through to immersion.json (the JSON adapter notifies a beat late)

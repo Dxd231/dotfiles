@@ -2,3 +2,4 @@ singleton Colors Colors.qml
 singleton Motion Motion.qml
 singleton Typography Typography.qml
 singleton Shapes Shapes.qml
+singleton Paths Paths.qml

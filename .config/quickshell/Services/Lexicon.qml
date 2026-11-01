@@ -57,21 +57,43 @@ Singleton {
         furigana = furigana === "unknown" ? "all" : furigana === "all" ? "off" : "unknown";
         prefs.writeAdapter();
     }
+    // unknown words at or above this frequency (1 = most common) wear the notice-me underline (tertiary), rarer ones
+    // the quiet outline; 0 turns the focus off and every unknown word is tertiary. Set "focusRank" in
+    // lexicon-prefs.json (applies live); Alt+g also cycles presets.
+    property int focusRank: 10000
+    readonly property var focusSteps: [5000, 10000, 20000, 0]
+    readonly property string focusLabel: focusRank > 0 ? "\u2264" + (focusRank / 1000) + "k" : "all"
+    function cycleFocus() {
+        const i = focusSteps.indexOf(focusRank);
+        focusRank = focusSteps[(i + 1) % focusSteps.length];
+        prefs.writeAdapter();
+    }
+    // the underline of a marked word: secondary while learning, tertiary for an unknown word worth learning now
+    function ulColor(status, freq) {
+        if (status === "learning")
+            return Colors.secondary;
+        return (focusRank <= 0 || (freq > 0 && freq <= focusRank)) ? Colors.tertiary : Colors.outline;
+    }
     FileView {
         id: prefs
-        path: (Quickshell.env("XDG_STATE_HOME") ? Quickshell.env("XDG_STATE_HOME") : (Quickshell.env("HOME") + "/.local/state")) + "/quickshell/lexicon-prefs.json"
+        path: Paths.state + "/lexicon-prefs.json"
         printErrors: false
         blockLoading: true
         atomicWrites: true
+        watchChanges: true
+        onFileChanged: reload()
         onLoaded: {
             if (["unknown", "all", "off"].indexOf(adapter.furigana) >= 0)
                 lex.furigana = adapter.furigana;
             lex.reviewPause = adapter.reviewPause === true;
+            if (typeof adapter.focusRank === "number" && adapter.focusRank >= 0)
+                lex.focusRank = adapter.focusRank;
         }
         JsonAdapter {
             id: adapter
             property string furigana: lex.furigana
             property bool reviewPause: lex.reviewPause
+            property int focusRank: lex.focusRank
         }
     }
 
@@ -183,12 +205,15 @@ Singleton {
     }
 
     // ---- names and wrong cuts: rules kept by the helper, applied to every line from then on ----
+    // a pick, cut or name for `surface` is stored: cached cuts of text holding it are stale (the manga card re-cuts)
+    signal reparsed(string surface)
     function _reparse(surface) {
         for (const k of Object.keys(_defs))
             if (k.indexOf("|" + surface) >= 0)
                 delete _defs[k];
         refreshLine();
         loadTranscript(true);
+        reparsed(surface);
     }
     // flag: 1 it is a name, 0 it is not, "clear" back to what the dictionary says
     function setName(tok, flag, done) {
@@ -224,7 +249,7 @@ Singleton {
             Mpv.send(["set_property", "pause", true]);
             holdFlag.restart();
         }
-        const dir = (Quickshell.env("XDG_STATE_HOME") || (Quickshell.env("HOME") + "/.local/state")) + "/quickshell/lookup-profile";
+        const dir = Paths.state + "/lookup-profile";
         Quickshell.execDetached(["sh", "-c", 'mkdir -p "$1" && exec librewolf --class qs-lookup --name qs-lookup --profile "$1" --new-window "$2"',
             "sh", dir, "https://jisho.org/search/" + encodeURIComponent(word)]);
     }
@@ -816,6 +841,7 @@ Singleton {
         function ignore(): void { if (lex.focusTok) lex.mark(lex.focusTok, "ignored"); }
         function name(): void { if (lex.focusTok) lex.setName(lex.focusTok, lex.focusTok.status === "name" ? 0 : 1); }
         function furigana(): void { lex.cycleFurigana(); }
+        function focus(): void { lex.cycleFocus(); }
         function reviewpause(): void { lex.setReviewPause(!lex.reviewPause); }
         function panel(): void { lex.togglePanel(); }
         function open(): void { lex.panelOpen = true; }
@@ -825,7 +851,7 @@ Singleton {
                                     focused: lex.mpvFocused, fullscreen: Mpv.fullscreen, subDelay: Mpv.subDelay,
                                     subStart: Mpv.subStart, subEnd: Mpv.subEnd, live: Mpv.subLive, panel: lex.panelOpen, pinned: lex.panelPinned,
                                     lines: lex.transcript.length, current: lex.currentIndex, subPath: lex.subPath(),
-                                    known: lex.knownWords, reviewPause: lex.reviewPause, stats: lex.stats, rows: lex.rows });
+                                    known: lex.knownWords, reviewPause: lex.reviewPause, focusRank: lex.focusRank, stats: lex.stats, rows: lex.rows });
         }
     }
 }

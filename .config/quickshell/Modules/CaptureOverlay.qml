@@ -19,7 +19,7 @@ PanelWindow {
     readonly property real sw: win.screen ? win.screen.width : win.width
     readonly property real sh: win.screen ? win.screen.height : win.height
     readonly property string target: Capture.target
-    readonly property bool video: Capture.mode === "video"
+    readonly property bool video: Capture.mode === "video" && !Capture.shareMode && !Capture.photoOnly
 
     // region, in logical pixels (targets; the shown box springs after them)
     property real selX: 0
@@ -33,6 +33,14 @@ PanelWindow {
     property int selWs: 1               // id of the chosen workspace
     property string hoverWin: ""
     property bool helpOpen: false
+    property bool settingsOpen: false
+    onHelpOpenChanged: if (helpOpen) settingsOpen = false
+    onSettingsOpenChanged: if (settingsOpen) helpOpen = false
+    onVideoChanged: if (!video) settingsOpen = false
+    // the picture a recording would read, in pixels (the settings card works the size out from it)
+    readonly property size srcSize: target === "region" ? Qt.size(Math.floor(selW * Capture.mon.scale / 2) * 2, Math.floor(selH * Capture.mon.scale / 2) * 2)
+        : target === "window" && winSel ? Qt.size(winSel.w * Capture.mon.scale, winSel.h * Capture.mon.scale)
+        : Qt.size(Capture.mon.w * Capture.mon.scale, Capture.mon.h * Capture.mon.scale)
 
     readonly property var winSel: Capture.windowByAddr(selWin)
     readonly property var wsSel: Capture.workspaceById(selWs)
@@ -139,6 +147,7 @@ PanelWindow {
         if (!active)
             return;
         helpOpen = false;
+        settingsOpen = false;
         dragging = false;
         hoverWin = "";
         selWs = Capture.mon.visible;
@@ -188,7 +197,7 @@ PanelWindow {
                 y: r.y
                 width: r.width
                 height: r.height
-                radius: 18
+                radius: Motion.shapeLargeIncreased
                 color: Qt.alpha(Colors.primary, lit ? 0.3 : 0.12)
                 Behavior on color { ColorFade {} }
                 scale: lit ? 1.012 : 1
@@ -201,7 +210,7 @@ PanelWindow {
                     y: 12
                     height: 26
                     width: Math.min(tint.width - 24, tintText.implicitWidth + 20)
-                    radius: 13
+                    radius: Motion.shapeMedium
                     color: Colors.primary
                     StyledText {
                         id: tintText
@@ -248,7 +257,7 @@ PanelWindow {
                 required property int index
                 width: 16
                 height: 16
-                radius: 8
+                radius: Motion.shapeSmall
                 color: Colors.primary
                 opacity: win.target === "region" ? 1 : 0
                 visible: opacity > 0
@@ -268,7 +277,7 @@ PanelWindow {
             y: Math.max(8, win.dy - height - 8)
             height: 26
             width: sizeText.implicitWidth + 24
-            radius: 13
+            radius: Motion.shapeMedium
             color: Colors.surface_container_high
             StyledText {
                 id: sizeText
@@ -309,7 +318,7 @@ PanelWindow {
                 y: 12
                 width: windowPeek.picW
                 height: windowPeek.picH
-                radius: 18
+                radius: Motion.shapeLargeIncreased
                 color: Colors.surface_container_lowest
                 CaptureThumb {
                     id: peekThumb
@@ -331,7 +340,7 @@ PanelWindow {
                     anchors.verticalCenter: parent.verticalCenter
                     height: 24
                     width: peekWs.implicitWidth + 18
-                    radius: 12
+                    radius: Motion.shapeMedium
                     color: Colors.secondary_container
                     StyledText {
                         id: peekWs
@@ -513,7 +522,9 @@ PanelWindow {
             const region = win.target === "region";
             switch (e.key) {
             case Qt.Key_Escape:
-                if (win.helpOpen)
+                if (win.settingsOpen)
+                    win.settingsOpen = false;
+                else if (win.helpOpen)
                     win.helpOpen = false;
                 else
                     Capture.cancel();
@@ -556,7 +567,7 @@ PanelWindow {
                 Capture.setTarget("window");
                 break;
             case Qt.Key_3:
-                Capture.setTarget("workspace");
+                Capture.setTarget(Capture.shareMode ? "screen" : "workspace");
                 break;
             case Qt.Key_4:
                 Capture.setTarget("screen");
@@ -569,6 +580,10 @@ PanelWindow {
                 break;
             case Qt.Key_A:
                 Capture.cycleAudio();
+                break;
+            case Qt.Key_S:
+                if (win.video)
+                    win.settingsOpen = !win.settingsOpen;
                 break;
             case Qt.Key_H:
             case Qt.Key_Question:
@@ -668,7 +683,7 @@ PanelWindow {
                                 y: 6
                                 height: 20
                                 width: Math.max(20, wsText.implicitWidth + 14)
-                                radius: 10
+                                radius: Motion.shapeMedium
                                 color: wcard.modelData.ws === Capture.mon.ws ? Colors.primary : Colors.secondary_container
                                 StyledText {
                                     id: wsText
@@ -822,24 +837,28 @@ PanelWindow {
             anchors.centerIn: parent
             spacing: 14
 
-            // photo | video
-            Row {
-                spacing: 2
-                ConnectedButton {
-                    height: 44
-                    position: "first"
-                    icon: "photo_camera"
-                    text: "Photo"
-                    selected: !win.video
-                    onClicked: Capture.setMode("photo")
-                }
-                ConnectedButton {
-                    height: 44
-                    position: "last"
-                    icon: "videocam"
-                    text: "Video"
-                    selected: win.video
-                    onClicked: Capture.setMode("video")
+            // photo | video (neither when only choosing what to share, or a photo for Clawd)
+            Collapse {
+                horizontal: true
+                open: !Capture.shareMode && !Capture.photoOnly
+                Row {
+                    spacing: 2
+                    ConnectedButton {
+                        height: 44
+                        position: "first"
+                        icon: "photo_camera"
+                        text: "Photo"
+                        selected: !win.video
+                        onClicked: Capture.setMode("photo")
+                    }
+                    ConnectedButton {
+                        height: 44
+                        position: "last"
+                        icon: "videocam"
+                        text: "Video"
+                        selected: win.video
+                        onClicked: Capture.setMode("video")
+                    }
                 }
             }
 
@@ -848,21 +867,22 @@ PanelWindow {
                 id: seg
                 Layout.preferredWidth: segRow.width + 8
                 Layout.preferredHeight: 48
-                radius: 24
+                radius: Motion.shapeFull
                 color: Colors.surface_container_highest
+                // the portal cannot share a workspace
                 readonly property var items: [
                     { k: "region", t: "Region", i: "crop_free", w: 112 },
                     { k: "window", t: "Window", i: "web_asset", w: 114 },
                     { k: "workspace", t: "Workspace", i: "view_carousel", w: 138 },
                     { k: "screen", t: "Screen", i: "desktop_windows", w: 108 }
-                ]
+                ].filter(x => !(Capture.shareMode && x.k === "workspace"))
                 readonly property int idx: Math.max(0, items.findIndex(x => x.k === win.target))
                 Rectangle {
                     y: 4
                     height: 40
                     width: seg.items[seg.idx].w
                     x: 4 + seg.items.slice(0, seg.idx).reduce((a, b) => a + b.w, 0)
-                    radius: 20
+                    radius: Motion.shapeFull
                     color: Colors.secondary_container
                     Behavior on x { Spring { speed: "default" } }
                     Behavior on width { Spring { speed: "default" } }
@@ -903,8 +923,11 @@ PanelWindow {
                 }
             }
 
-            // pointer, delay, audio
-            Row {
+            // pointer, delay, audio (not for a share: the portal takes none of them)
+            Collapse {
+              horizontal: true
+              open: !Capture.shareMode
+              Row {
                 spacing: 0
                 IconButton {
                     anchors.verticalCenter: parent.verticalCenter
@@ -929,9 +952,9 @@ PanelWindow {
                     width: Math.max(0, eased)
                     onClicked: Capture.cycleDelay()
                 }
-                // only a recording has sound. It is an icon button, like the pointer one, so the toolbar hardly
-                // grows (38 px, not 100): the slot widens a little and the button pops into it, nothing is wiped
-                // in by a clip and the Photo / Video buttons stay under the pointer
+                // only a recording has settings (size, sound, quality...). It is an icon button, like the pointer
+                // one, so the toolbar hardly grows (38 px, not 100): the slot widens a little and the button pops
+                // into it, nothing is wiped in by a clip and the Photo / Video buttons stay under the pointer
                 Item {
                     id: audioSlot
                     anchors.verticalCenter: parent.verticalCenter
@@ -943,18 +966,19 @@ PanelWindow {
                         id: audioBtn
                         x: 6
                         anchors.verticalCenter: parent.verticalCenter
-                        icon: Capture.audio === "off" ? "volume_off" : Capture.audio === "both" ? "mic" : "volume_up"
+                        icon: "tune"
                         style: "tonal"
                         size: "xs"
                         checkable: true
-                        checked: Capture.audio !== "off"
+                        checked: win.settingsOpen
                         opacity: win.video ? 1 : 0
                         Behavior on opacity { Fade {} }
                         scale: win.video ? 1 : 0.3
                         Behavior on scale { Spring { speed: "fast" } }
-                        onClicked: Capture.cycleAudio()
+                        onClicked: win.settingsOpen = !win.settingsOpen
                     }
                 }
+              }
             }
 
             // the shutter: always turning. A cookie for a photo, a boom (recording) for a video; it turns
@@ -973,7 +997,7 @@ PanelWindow {
                 Icon {
                     anchors.centerIn: parent
                     size: 28
-                    name: win.video ? "videocam" : "photo_camera"
+                    name: Capture.shareMode ? "screen_share" : win.video ? "videocam" : "photo_camera"
                     color: win.video ? Colors.on_error : Colors.on_primary
                 }
                 MouseArea {
@@ -989,6 +1013,17 @@ PanelWindow {
         }
     }
 
+    // ---- recording settings, only when asked for ----
+    CaptureSettings {
+        id: settingsCard
+        open: win.settingsOpen && win.active && win.video
+        srcW: win.srcSize.width
+        srcH: win.srcSize.height
+        x: Math.max(12, Math.min(win.sw - width - 12, toolbar.x + toolbar.width / 2 - width / 2))
+        y: Math.max(12, toolbar.y - 12 - stripBox.shown * (stripBox.height + 12) - height)
+        onReleased: keys.forceActiveFocus()
+    }
+
     // ---- tips, only when asked for ----
     Rectangle {
         id: helpCard
@@ -1001,7 +1036,8 @@ PanelWindow {
             { keys: ["Tab"], text: "Next preset or item" },
             { keys: ["D"], text: "Delay" },
             { keys: ["C"], text: "Pointer in the capture" },
-            { keys: ["A"], text: "Audio (video)" },
+            { keys: ["A"], text: "Sound (video)" },
+            { keys: ["S"], text: "Recording settings (video)" },
             { keys: ["Enter", "Space"], text: "Capture" },
             { keys: ["Esc"], text: "Cancel" }
         ]

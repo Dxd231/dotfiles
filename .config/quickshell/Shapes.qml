@@ -41,7 +41,7 @@ QtObject {
         const lo = Math.sqrt(e), span = Math.sqrt(1 + e) - lo;
         return t => floor + (1 - floor) * (Math.sqrt((1 + Math.cos(n * t)) / 2 + e) - lo) / span;
     }
-    // superellipse with exponent p, scaled to a max of 1 (p > 2 squircle, p < 2 rounded diamond)
+    // superellipse with exponent p, scaled to a max of 1 (p = 4 is the squircle)
     function _super(p) {
         let top = 0;
         for (let i = 0; i < 360; i++) {
@@ -49,12 +49,6 @@ QtObject {
             top = Math.max(top, Math.pow(Math.pow(Math.abs(Math.cos(t)), p) + Math.pow(Math.abs(Math.sin(t)), p), -1 / p));
         }
         return t => Math.pow(Math.pow(Math.abs(Math.cos(t)), p) + Math.pow(Math.abs(Math.sin(t)), p), -1 / p) / top;
-    }
-
-    // superellipse left unscaled: it touches the box on its axes (|x|^p + |y|^p = 1), so a mask of this
-    // shape fills the whole picture and only the corners are trimmed
-    function _boxed(p) {
-        return t => Math.pow(Math.pow(Math.abs(Math.cos(t)), p) + Math.pow(Math.abs(Math.sin(t)), p), -1 / p);
     }
 
     readonly property var table: ({
@@ -65,26 +59,31 @@ QtObject {
                      inner: 0.62, sym: 2, family: "calm", minSize: 0, small: "pill" },
         sunny:     { r: _cookie(8, 0.1), inner: 0.8, sym: 8, family: "festive", minSize: 14, small: "cookie4" },
         cookie4:   { r: _cookie(4, 0.14), inner: 0.72, sym: 4, family: "calm", minSize: 0, small: "cookie4" },
+        circle:    { r: t => 1, inner: 0.96, sym: 2, family: "calm", minSize: 0, small: "circle" },
         oval:      { r: t => 1 / Math.sqrt(Math.pow(Math.cos(t), 2) + Math.pow(Math.sin(t) / 0.78, 2)) * 0.95,
                      inner: 0.74, sym: 2, family: "calm", minSize: 0, small: "oval" },
         star4:     { r: t => 0.6 + 0.4 * Math.pow((1 + Math.cos(4 * t)) / 2, 1.5),
                      inner: 0.6, sym: 4, family: "special", minSize: 20, small: "cookie4" },
-        tile:      { r: _boxed(8), inner: 0.95, sym: 4, family: "calm", minSize: 0, small: "tile" },
-        tileSoft:  { r: _boxed(7), inner: 0.94, sym: 4, family: "calm", minSize: 0, small: "tileSoft" },
+        squircle:  { r: _super(4), inner: 0.84, sym: 4, family: "calm", minSize: 0, small: "squircle" },
         flower:    { r: _puffy(8, 0.7, 0.06), inner: 0.7, sym: 8, family: "festive", minSize: 20, small: "sunny" },
         clover4:   { r: _lobes(4, 0.55, 0.8), inner: 0.55, sym: 4, family: "playful", minSize: 16, small: "cookie4" },
         clover8:   { r: _puffy(8, 0.52, 0.025), inner: 0.52, sym: 8, family: "playful", minSize: 24, small: "sunny" },
-        gem:       { r: _super(1.3), inner: 0.83, sym: 4, family: "special", minSize: 16, small: "cookie4" },
         boom:      { r: _lobes(12, 0.74, 1.5), inner: 0.74, sym: 12, family: "loud", minSize: 24, small: "sunny" }
     })
 
-    // name (or an old number) -> a name that exists; unknown names warn once per call site and become oval
+    property var _warned: []
+
+    // name (or an old number) -> a name that exists; an unknown name warns once per distinct value and becomes oval
     function resolve(shape) {
         if (typeof shape === "string" && table[shape] !== undefined)
             return shape;
         if (typeof shape === "number" && Number.isFinite(shape))
             return legacy[shape] !== undefined ? legacy[shape] : "oval";
-        console.warn("Shapes: unknown shape", shape);
+        if (_warned.indexOf(String(shape)) < 0) {
+            _warned.push(String(shape));
+            console.warn("Shapes: unknown shape", shape);
+            console.trace();   // names the caller; this used to repeat ~3000 times
+        }
         return "oval";
     }
 
