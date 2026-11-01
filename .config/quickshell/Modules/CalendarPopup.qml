@@ -7,13 +7,15 @@ import Quickshell.Wayland
 import qs
 import qs.Components
 
-// Clock + an exaggerated M3 Expressive date picker: one selection shape that springs between
+// An exaggerated M3 Expressive date picker (the bar already shows the time): one selection shape that springs between
 // days and morphs on every pick, a month name that rolls, cells that pop in along the diagonal.
 BarPopup {
     id: win
 
     WlrLayershell.namespace: "quickshell:calendar_popup"
     panelWidth: 380
+    // the relative chip collapses in and out, so the panel follows the body instead of springing again
+    followBody: true
 
     property var today: new Date()
     property var selectedDate: new Date()
@@ -34,7 +36,6 @@ BarPopup {
     property int selFrom: 1
     property real selMorph: 1
     property bool selSpring: true
-    property real spin: 0
 
     // month change: direction of travel, pop-in progress and the grid's slide offset
     property int monthDir: 1
@@ -65,14 +66,6 @@ BarPopup {
         const n = Math.round((d - t) / 86400000);
         return n === 0 ? "Today" : n === 1 ? "Tomorrow" : n === -1 ? "Yesterday" : n > 1 ? `In ${n} days` : `${-n} days ago`;
     }
-    function dayOfYear(date) {
-        return Math.floor((date - new Date(date.getFullYear(), 0, 0)) / 86400000);
-    }
-    function weekNumber(date) {
-        const d = new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()));
-        d.setUTCDate(d.getUTCDate() + 4 - (d.getUTCDay() || 7));
-        return Math.ceil(((d - new Date(Date.UTC(d.getUTCFullYear(), 0, 1))) / 86400000 + 1) / 7);
-    }
     function buildGrid(vd) {
         const year = vd.getFullYear(), month = vd.getMonth();
         const first = new Date(year, month, 1).getDay();
@@ -87,7 +80,7 @@ BarPopup {
     onIsOpenChanged: {
         if (!isOpen)
             return;
-        today = new Date();
+        reset();
         monthDir = 1;
         monthAnim.restart();
     }
@@ -107,7 +100,6 @@ BarPopup {
     }
     // a new selection: next shape, snap the morph back to 0 and let it spring (and overshoot) to 1
     onSelectedDateChanged: {
-        _save();
         selFrom = selShape;
         selShape = shapeCycle[(shapeCycle.indexOf(selShape) + 1) % shapeCycle.length];
         selSpring = false;
@@ -131,42 +123,6 @@ BarPopup {
         to: 1
         duration: 700
     }
-    FrameAnimation {
-        running: win.isOpen
-        onTriggered: win.spin = (win.spin + frameTime * 10) % 360
-    }
-
-    // ---- the highlighted day survives reloads and restarts ----
-    // Picking today means "follow today", which stores nothing; any other day is saved and shown again
-    // (on its month) next time. The Today button clears it.
-    function _save() {
-        if (!store.path)
-            return;   // the first selection lands before the path binding has resolved
-        adapter.selected = isSameDay(selectedDate, today) ? "" : Qt.formatDate(selectedDate, "yyyy-MM-dd");
-        store.writeAdapter();
-    }
-    FileView {
-        id: store
-        path: Paths.state + "/calendar.json"
-        printErrors: false
-        blockLoading: true
-
-        onLoaded: {
-            const parts = String(adapter.selected || "").split("-").map(Number);
-            if (parts.length !== 3 || parts.some(isNaN))
-                return;
-            const d = new Date(parts[0], parts[1] - 1, parts[2]);
-            if (isNaN(d.getTime()))
-                return;
-            win.selectedDate = d;
-            win.viewDate = new Date(d.getFullYear(), d.getMonth(), 1);
-        }
-
-        JsonAdapter {
-            id: adapter
-            property string selected: ""
-        }
-    }
 
     IpcHandler {
         target: "calendar"
@@ -177,56 +133,12 @@ BarPopup {
         function close(): void { win.hide(); }
     }
 
+    // only keeps the today burst and the relative chip honest across midnight
     Timer {
-        interval: 1000
+        interval: 60000
         running: win.isOpen
         repeat: true
         onTriggered: win.today = new Date()
-    }
-
-    // ---- clock ----
-    RowLayout {
-        Layout.fillWidth: true
-        Layout.leftMargin: 8
-        spacing: 16
-
-        ColumnLayout {
-            Layout.fillWidth: true
-            spacing: 0
-            Row {
-                spacing: 4
-                StyledText {
-                    id: hhmm
-                    role: "displayMedium"
-                    emphasized: true
-                    text: Qt.formatTime(win.today, "HH:mm")
-                }
-                StyledText {
-                    anchors.baseline: hhmm.baseline
-                    role: "titleLarge"
-                    color: Colors.primary
-                    text: Qt.formatTime(win.today, "ss")
-                }
-            }
-            StyledText {
-                role: "bodyMedium"
-                color: Colors.on_surface_variant
-                text: Qt.formatDate(win.today, "dddd, MMMM d, yyyy")
-            }
-        }
-
-        // pops in only while the picker is away from today
-        Button {
-            text: "Today"
-            icon: "today"
-            style: "tonal"
-            enabled: win.offToday
-            opacity: win.offToday ? 1 : 0
-            scale: win.offToday ? 1 : 0.4
-            Behavior on opacity { Fade { speed: "default" } }
-            Behavior on scale { Spring { speed: "default" } }
-            onClicked: win.reset()
-        }
     }
 
     // ---- month bar ----
@@ -294,6 +206,17 @@ BarPopup {
             }
         }
 
+        // pops in only while the picker is away from today
+        IconButton {
+            icon: "today"
+            style: "tonal"
+            enabled: win.offToday
+            opacity: win.offToday ? 1 : 0
+            scale: win.offToday ? 1 : 0.4
+            Behavior on opacity { Fade { speed: "default" } }
+            Behavior on scale { Spring { speed: "default" } }
+            onClicked: win.reset()
+        }
         IconButton { icon: "chevron_left"; style: "tonal"; onClicked: win.shiftMonth(-1) }
         IconButton { icon: "chevron_right"; style: "tonal"; onClicked: win.shiftMonth(1) }
     }
@@ -361,7 +284,6 @@ BarPopup {
                         shape: win.selShape
                         fromShape: win.selFrom
                         morph: win.selMorph
-                        spin: win.spin
                         color: Colors.primary
                         property real tx: win.cellX(Math.max(0, win.selIndex)) + (win.cell - width) / 2
                         property real ty: win.cellY(Math.max(0, win.selIndex)) + (win.cell - height) / 2
@@ -415,73 +337,46 @@ BarPopup {
         }
     }
 
-    // ---- selected date ----
-    RowLayout {
-        Layout.fillWidth: true
-        Layout.leftMargin: 4
-        Layout.rightMargin: 4
-        spacing: 16
+    // ---- how far the picked day is: only away from today ----
+    // the layout spacing before it would snap in, so it is cancelled and the Collapse's gap springs instead
+    Collapse {
+        open: !win.isSameDay(win.selectedDate, win.today)
+        Layout.topMargin: -win.spacing
+        gap: win.spacing
 
-        // the day number inside a hero shape that matches the selection
         Item {
-            implicitWidth: 76
-            implicitHeight: 76
-            MorphShape {
-                anchors.fill: parent
-                shape: win.selShape
-                fromShape: win.selFrom
-                morph: win.selMorph
-                spin: -win.spin
-                color: Colors.tertiary_container
-            }
-            StyledText {
-                anchors.centerIn: parent
-                role: "headlineMedium"
-                emphasized: true
-                color: Colors.on_tertiary_container
-                text: win.selectedDate.getDate()
-            }
-        }
+            implicitHeight: relChip.implicitHeight
 
-        ColumnLayout {
-            Layout.fillWidth: true
-            spacing: 2
-            StyledText { role: "titleMedium"; emphasized: true; text: Qt.formatDate(win.selectedDate, "dddd") }
-            StyledText { role: "bodyMedium"; text: Qt.formatDate(win.selectedDate, "MMMM d, yyyy") }
-            StyledText {
-                role: "labelLarge"
-                color: Colors.on_surface_variant
-                text: `Week ${win.weekNumber(win.selectedDate)} · Day ${win.dayOfYear(win.selectedDate)}`
-            }
-        }
+            // the label cross-fades, the pill springs to its width and pops on every new pick
+            Rectangle {
+                id: relChip
+                property bool popSpring: true
+                anchors.horizontalCenter: parent.horizontalCenter
+                implicitHeight: 36
+                implicitWidth: relLabel.implicitWidth + 32
+                width: implicitWidth
+                height: implicitHeight
+                radius: height / 2
+                color: Colors.secondary_container
+                Behavior on width { Spring { speed: "fast" } }
+                Behavior on scale {
+                    enabled: relChip.popSpring
+                    Spring { speed: "fast" }
+                }
 
-        // pops whenever its text changes
-        Rectangle {
-            id: relChip
-            readonly property bool isToday: win.isSameDay(win.selectedDate, win.today)
-            property bool popSpring: true
-            implicitHeight: 36
-            implicitWidth: relLabel.implicitWidth + 28
-            radius: height / 2
-            color: isToday ? Colors.primary : Colors.secondary_container
-            Behavior on color { ColorFade {} }
-            Behavior on scale {
-                enabled: relChip.popSpring
-                Spring { speed: "fast" }
-            }
-
-            StyledText {
-                id: relLabel
-                anchors.centerIn: parent
-                role: "labelLarge"
-                emphasized: true
-                color: relChip.isToday ? Colors.on_primary : Colors.on_secondary_container
-                text: win.relativeDay(win.selectedDate)
-                onTextChanged: {
-                    relChip.popSpring = false;
-                    relChip.scale = 0.55;
-                    relChip.popSpring = true;
-                    relChip.scale = 1;
+                SwapText {
+                    id: relLabel
+                    anchors.centerIn: parent
+                    role: "labelLarge"
+                    emphasized: true
+                    color: Colors.on_secondary_container
+                    value: win.relativeDay(win.selectedDate) + " · " + Qt.formatDate(win.selectedDate, "ddd")
+                    onValueChanged: {
+                        relChip.popSpring = false;
+                        relChip.scale = 0.85;
+                        relChip.popSpring = true;
+                        relChip.scale = 1;
+                    }
                 }
             }
         }
