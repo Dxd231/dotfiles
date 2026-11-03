@@ -135,31 +135,3 @@ hl.config({
 		mouse_move_enables_dpms = true,
 	},
 })
--- ~/.config/hypr/hyprland.lua
---
-local MAX_ZOOM = 3
-local MIN_ZOOM = 1
-local ZOOM_TOGGLE_FACTOR = 1.5
-
----@param offset number
----@return nil
-local function zoom(offset)
-	local current = hl.get_config("cursor.zoom_factor")
-	if offset ~= nil then
-		current = current + offset
-	elseif current ~= MIN_ZOOM then
-		current = MIN_ZOOM
-	else
-		current = ZOOM_TOGGLE_FACTOR
-	end
-	current = math.max(MIN_ZOOM, math.min(MAX_ZOOM, current))
-	hl.config({ cursor = { zoom_factor = current } })
-end
-
-hl.bind("SUPER + Z", zoom, { description = "System: Toggle screen zoom" })
-hl.bind("SUPER + code:21", function()
-	zoom(0.5)
-end, { description = "System: Zoom in|=" })
-hl.bind("SUPER + minus", function()
-	zoom(-0.5)
-end, { description = "System: Zoom out" })

@@ -23,9 +23,6 @@ hl.window_rule({ match = { class = "Waydroid" }, float = true })
 hl.window_rule({ match = { class = "zalo" }, float = true })
 -- hl.window_rule({ match = { class = "org.kde.dolphin" },            opacity = "0.7 override 0.7 override 0.7 override" })
 
--- clipse floating clipboard
-hl.window_rule({ match = { class = "clipse" }, float = true, size = { 622, 652 }, stay_focused = true })
-
 -- Jisho lookup window opened from the subtitle word card (Services/Lexicon.qml lookupOnline)
 hl.window_rule({ match = { class = "qs-lookup" }, float = true, size = { 1000, 760 }, center = true, pin = true })
 
@@ -91,7 +88,7 @@ hl.window_rule({
 -- Or as a named rule (if you want a handle to toggle it dynamically)
 hl.window_rule({
 	name = "mpv-render-unfocused",
-	match = { class = "^(mpv)$" },
+	match = { class = "^(mpv|m3e-mpv)$" },
 	render_unfocused = true,
 })
 
@@ -295,6 +292,7 @@ for _, ns in ipairs({
 	"quickshell:closing_goodbye",
 	"quickshell:closing_tint",
 	"quickshell:copy_toast",
+	"quickshell:desktop_clock",
 	"quickshell:emoji_picker",
 	"quickshell:screen_frame",
 	"quickshell:session_restore",
