@@ -1,6 +1,12 @@
 -- Keys for the interactive subtitles drawn by the shell (SubOverlay / SubTranscript). The shell does the
 -- work; these only ask it over IPC, like jimaku.lua does.
+local m3e = mp.get_opt("lexicon-m3e") == "yes"
 local function shell(...)
+  if m3e then
+    -- inside m3e-mpv the player itself handles these (it is not the shell)
+    mp.commandv("script-message", "lexicon", ...)
+    return
+  end
   mp.command_native_async({
     name = "subprocess",
     args = { "qs", "ipc", "call", "subs", ... },
@@ -35,7 +41,7 @@ on_time = function(_, pos)
     fired = target
     target = nil
     mp.unobserve_property(on_time)
-    -- the shell reads this so ModernX does not pop its controls for a pause that is ours
+    -- the OSC (scripts/m3osc) reads this so it does not pop its controls for a pause that is ours
     mp.set_property_native("user-data/lexicon-hold", true)
     mp.set_property_native("pause", true)
     mp.add_timeout(0.4, function() mp.set_property_native("user-data/lexicon-hold", false) end)

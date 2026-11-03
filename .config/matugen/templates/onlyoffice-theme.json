@@ -1,0 +1,16 @@
+{
+  "name": "matugen",
+  "id": "theme-matugen",
+  "type": "{{ (if is_dark "dark" "light") }}",
+  "colors": {
+    "toolbar-header-document": "{{colors.primary.default.hex}}",
+    "background-normal": "{{colors.surface.default.hex}}",
+    "background-toolbar": "{{colors.surface_container.default.hex}}",
+    "text-normal": "{{colors.on_surface.default.hex}}",
+    "text-secondary": "{{colors.on_surface_variant.default.hex}}",
+    "highlight-button-hover": "{{colors.surface_container_high.default.hex}}",
+    "border-toolbar": "{{colors.outline_variant.default.hex}}",
+    "background-accent-button": "{{colors.primary.default.hex}}",
+    "highlight-accent-button-hover": "{{colors.primary_container.default.hex}}"
+  }
+}

@@ -115,3 +115,8 @@ post_hook = "~/.config/matugen/post-hook-scripts/cursor_matugen.sh"
 input_path = "~/.config/matugen/templates/nvim-colors.json"
 output_path = "~/.cache/matugen/nvim-colors.json"
 post_hook = "pkill -SIGUSR1 nvim"
+
+[templates.m3e-mpv-icon]
+input_path = '~/.config/matugen/templates/m3e-mpv.svg'
+output_path = '~/.local/share/icons/hicolor/scalable/apps/m3e-mpv.svg'
+post_hook = 'gtk-update-icon-cache -f -t ~/.local/share/icons/hicolor 2>/dev/null || true'
