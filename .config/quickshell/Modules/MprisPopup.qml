@@ -20,6 +20,10 @@ PanelWindow {
     property bool hasPlayer: !!player
     property real discSpinSpeed: 0.62
     property bool isOpen: false
+    // the bar chip it drops from; the panel lines up under it (picked when it opens) and the lyrics
+    // grow out to the right
+    property Item anchorItem: null
+    property real anchorX: width / 2
     property bool showLyrics: false
     readonly property bool playing: hasPlayer && player.playbackState === MprisPlaybackState.Playing
 
@@ -112,6 +116,8 @@ PanelWindow {
 
     onIsOpenChanged: {
         if (isOpen) {
+            if (anchorItem)
+                anchorX = anchorItem.mapToItem(null, anchorItem.width / 2, 0).x;
             shownTitle = titleNow;
             shownArtist = artistNow;
             stage = 0;
@@ -165,7 +171,7 @@ PanelWindow {
 
     ClippingRectangle {
         id: panel
-        anchors.horizontalCenter: parent.horizontalCenter
+        x: Math.max(16, Math.min(win.width - width - 16, win.anchorX - 180))
         y: 4
         width: 360 + (win.showLyrics ? 400 : 0)
         height: 520

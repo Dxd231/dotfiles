@@ -30,8 +30,8 @@ Clickable {
     height: 24
     width: 4 + badge.width + labelW + (showTime ? 6 : 4)
     clip: true
-    restRadius: 12
-    pressedRadius: 6
+    restRadius: height / 2
+    pressedRadius: Motion.shapeExtraSmall
     checkedRadius: Motion.shapeSmall
     checked: !!focusPopup && focusPopup.isOpen
     color: checked ? Colors.secondary_container : "transparent"

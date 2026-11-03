@@ -20,6 +20,7 @@ PanelWindow {
     property var tasksQuickMenu: null
     property var immersionPopup: null
     property var ankiPopup: null
+    property var wellbeingPopup: null
     property var systemStatusPopup: null
     property var volumePopup: null
     property var albumPopup: null
@@ -28,9 +29,11 @@ PanelWindow {
     readonly property alias volumeModule: volume
     readonly property alias statsChip: stats
     readonly property alias clockChip: clock
+    readonly property alias mediaChip: mediaChip
     readonly property alias tasksChip: tasksChip
     readonly property alias immersionChip: immersionChip
     readonly property alias ankiChip: ankiChip
+    readonly property alias wellbeingChip: wellbeingChip
     // the time, date and pomodoro parts of the clock anchor different popups
     readonly property Item clockTimeAnchor: clock.timeAnchor
     readonly property Item clockDateAnchor: clock.dateAnchor
@@ -129,39 +132,21 @@ PanelWindow {
             }
 
             Workspaces {}
-        }
-
-        // ---- center ----
-        Row {
-            anchors.centerIn: parent
-            spacing: 4
-
             MprisModule {
+                id: mediaChip
+                anchors.verticalCenter: parent.verticalCenter
                 player: bar.player
                 albumPopup: bar.albumPopup
             }
-            BarClock {
-                id: clock
-                calendarPopup: bar.calendarPopup
-                focusPopup: bar.focusPopup
-                alarmPopup: bar.alarmPopup
-            }
-            BarTasks {
-                id: tasksChip
-                anchors.verticalCenter: parent.verticalCenter
-                popup: bar.tasksPopup
-                quickMenu: bar.tasksQuickMenu
-            }
-            BarImmersion {
-                id: immersionChip
-                anchors.verticalCenter: parent.verticalCenter
-                popup: bar.immersionPopup
-            }
-            BarAnki {
-                id: ankiChip
-                anchors.verticalCenter: parent.verticalCenter
-                popup: bar.ankiPopup
-            }
+        }
+
+        // ---- center: the clock alone, pinned to the middle of the screen ----
+        BarClock {
+            id: clock
+            anchors.centerIn: parent
+            calendarPopup: bar.calendarPopup
+            focusPopup: bar.focusPopup
+            alarmPopup: bar.alarmPopup
         }
 
         // ---- trailing ----
@@ -171,6 +156,35 @@ PanelWindow {
             anchors.rightMargin: 8
             spacing: 4
             layoutDirection: Qt.LeftToRight
+
+            // today's trackers as one connected group
+            Row {
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 2
+                BarTasks {
+                    id: tasksChip
+                    position: "first"
+                    popup: bar.tasksPopup
+                    quickMenu: bar.tasksQuickMenu
+                }
+                BarImmersion {
+                    id: immersionChip
+                    position: "middle"
+                    popup: bar.immersionPopup
+                }
+                BarAnki {
+                    id: ankiChip
+                    position: "middle"
+                    popup: bar.ankiPopup
+                }
+                BarWellbeing {
+                    id: wellbeingChip
+                    position: "last"
+                    popup: bar.wellbeingPopup
+                }
+            }
+            // a little air between the trackers and the system chips
+            Item { width: 4; height: 1 }
 
             BarRecording {}
             BarReplay {}
@@ -229,42 +243,50 @@ PanelWindow {
                 }
             }
 
-            VolumeModule {
-                id: volume
-                popup: bar.volumePopup
-            }
+            // quick toggles: volume and keep-awake as one connected group
+            Row {
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 2
 
-            // keep-awake: click cycles 5/15/30/60 min, indefinite, off
-            BarChip {
-                id: inhibitChip
-                checked: IdleInhibit.active
-                implicitWidth: IdleInhibit.timed ? inhibitRow.implicitWidth + 24 : 32
-                clip: true
-                Behavior on implicitWidth { Spring {} }
-                onClicked: IdleInhibit.advanceMode()
+                VolumeModule {
+                    id: volume
+                    position: "first"
+                    popup: bar.volumePopup
+                }
 
-                Row {
-                    id: inhibitRow
-                    anchors.verticalCenter: parent.verticalCenter
-                    x: IdleInhibit.timed ? 12 : 6
-                    spacing: 6
-                    Behavior on x { Spring {} }
+                // keep-awake: click cycles 5/15/30/60 min, indefinite, off
+                BarChip {
+                    id: inhibitChip
+                    position: "last"
+                    checked: IdleInhibit.active
+                    implicitWidth: IdleInhibit.timed ? inhibitRow.implicitWidth + 24 : 32
+                    clip: true
+                    Behavior on implicitWidth { Spring {} }
+                    onClicked: IdleInhibit.advanceMode()
 
-                    Icon {
+                    Row {
+                        id: inhibitRow
                         anchors.verticalCenter: parent.verticalCenter
-                        size: 20
-                        name: IdleInhibit.active ? "coffee" : "bedtime"
-                        filled: IdleInhibit.active
-                        color: inhibitChip.contentColor
-                    }
-                    StyledText {
-                        anchors.verticalCenter: parent.verticalCenter
-                        opacity: IdleInhibit.timed ? 1 : 0
-                        visible: opacity > 0
-                        Behavior on opacity { Fade {} }
-                        role: "labelLarge"
-                        color: inhibitChip.contentColor
-                        text: IdleInhibit.remainingText
+                        x: IdleInhibit.timed ? 12 : 6
+                        spacing: 6
+                        Behavior on x { Spring {} }
+
+                        Icon {
+                            anchors.verticalCenter: parent.verticalCenter
+                            size: 20
+                            name: IdleInhibit.active ? "coffee" : "bedtime"
+                            filled: IdleInhibit.active
+                            color: inhibitChip.contentColor
+                        }
+                        StyledText {
+                            anchors.verticalCenter: parent.verticalCenter
+                            opacity: IdleInhibit.timed ? 1 : 0
+                            visible: opacity > 0
+                            Behavior on opacity { Fade {} }
+                            role: "labelLarge"
+                            color: inhibitChip.contentColor
+                            text: IdleInhibit.remainingText
+                        }
                     }
                 }
             }

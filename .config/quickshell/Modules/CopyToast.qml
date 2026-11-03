@@ -131,8 +131,8 @@ Scope {
                     anchors.verticalCenter: parent.verticalCenter
                     height: 32
                     width: actionLabel.implicitWidth + 24
-                    restRadius: 16
-                    pressedRadius: 8
+                    restRadius: height / 2
+                    pressedRadius: Motion.shapeSmall
                     contentColor: Colors.inverse_primary
                     onClicked: {
                         const cb = toast.action;

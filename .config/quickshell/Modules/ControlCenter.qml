@@ -83,6 +83,11 @@ Scope {
         function toggleNightLight(): void { controlCenter.toggleSunset(); }
         function setGamma(g: int): void { controlCenter.setSunsetGamma(g); }
         function getGamma(): int { return controlCenter.sunsetGamma; }
+        function toggleGrayscale(): void { controlCenter.toggleGrayscale(); }
+        function setGrayscale(on: bool): void { controlCenter.setGrayscale(on); }
+        function getGrayscale(): bool { return controlCenter.grayscaleActive; }
+        function setGrayscaleMode(mode: string): void { controlCenter.setGrayscaleMode(mode); }
+        function getGrayscaleMode(): string { return controlCenter.grayscaleMode; }
     }
 
     // ---- Audio (Pipewire) ----
@@ -237,6 +242,62 @@ Scope {
             sunsetStartupTimer.restart();
         }
     }
+
+    // ---- Grayscale / low colour screen ----
+    // One tile with three modes: "off", "gray" (black & white) and "low" (30% saturation). Each is
+    // a Hyprland screen shader, so it stacks with hyprsunset's colour matrix. The mode is kept in a
+    // file and re-applied on startup; a Hyprland config reload drops the shader, so the tile
+    // re-reads the live option whenever the center opens.
+    readonly property var grayscaleModes: ["off", "gray", "low"]
+    readonly property var grayscaleShaders: ({
+        "gray": Quickshell.shellDir + "/shaders/grayscale.frag",
+        "low": Quickshell.shellDir + "/shaders/lowcolor.frag"
+    })
+    property string grayscaleMode: "off"
+    readonly property bool grayscaleActive: grayscaleMode !== "off"
+
+    Process {
+        id: grayscaleQueryProc
+        command: ["/usr/bin/hyprctl", "getoption", "decoration:screen_shader"]
+        running: false
+        stdout: StdioCollector {
+            onStreamFinished: controlCenter.grayscaleMode = text.indexOf("grayscale.frag") !== -1 ? "gray"
+                : text.indexOf("lowcolor.frag") !== -1 ? "low" : "off"
+        }
+    }
+
+    Process {
+        id: loadGrayscaleProc
+        command: ["sh", "-c", "cat \"${XDG_STATE_HOME:-$HOME/.local/state}/quickshell/grayscale\" 2>/dev/null"]
+        running: false
+        stdout: StdioCollector {
+            onStreamFinished: {
+                const saved = text.trim() === "1" ? "gray" : text.trim();
+                if (saved === "gray" || saved === "low")
+                    controlCenter.setGrayscaleMode(saved);
+            }
+        }
+    }
+
+    function setGrayscaleMode(mode: string): void {
+        if (grayscaleModes.indexOf(mode) === -1)
+            return;
+        grayscaleMode = mode;
+        Quickshell.execDetached(["/usr/bin/hyprctl", "eval",
+            "hl.config({ decoration = { screen_shader = \"" + (grayscaleShaders[mode] || "") + "\" } })"]);
+        Quickshell.execDetached([
+            "sh", "-c",
+            "d=\"${XDG_STATE_HOME:-$HOME/.local/state}/quickshell\"; mkdir -p \"$d\" && printf %s \"$1\" > \"$d/grayscale\"",
+            "sh", mode
+        ]);
+    }
+
+    function setGrayscale(on: bool): void { setGrayscaleMode(on ? "gray" : "off"); }
+    // off -> grayscale -> low colour -> off (the tile and SUPER+SHIFT+F12)
+    function cycleGrayscale(): void {
+        setGrayscaleMode(grayscaleModes[(grayscaleModes.indexOf(grayscaleMode) + 1) % grayscaleModes.length]);
+    }
+    function toggleGrayscale(): void { cycleGrayscale(); }
 
     // ---- Do Not Disturb ----
     readonly property bool dnd: notifications ? notifications.dnd : false
@@ -393,6 +454,8 @@ Scope {
             sunsetQueryProc.running = true;
             loadGammaProc.running = false;
             loadGammaProc.running = true;
+            grayscaleQueryProc.running = false;
+            grayscaleQueryProc.running = true;
         } else {
             page = "";
             if (btAdapter && btAdapter.discovering) {
@@ -405,5 +468,6 @@ Scope {
         powerProfileGet.running = true;
         sunsetQueryProc.running = true;
         loadGammaProc.running = true;
+        loadGrayscaleProc.running = true;
     }
 }

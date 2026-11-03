@@ -55,11 +55,14 @@ Singleton {
     property var carried: []
     property double carriedAt: 0
 
-    // the file the shell knows mpv is playing, for the mpv window with this pid
+    function _isPlayer(cls) { return cls === "mpv" || cls === "m3e-mpv"; }
+    // the file the shell knows mpv is playing, for the player window with this pid (m3e-mpv or plain mpv;
+    // both restore into m3e-mpv through Mpv.resume)
     function _mediaFor(o, first) {
-        if (o.class !== "mpv")
+        if (!_isPlayer(o.class))
             return null;
-        const pid = Mpv._livePid;
+        // the linked player's pid is the surest; live.json's pid is the fallback without a link
+        const pid = Mpv.connected && Mpv.pid > 0 ? Mpv.pid : Mpv._livePid;
         if (pid > 0 && o.pid !== pid && !first)
             return null;
         const path = Mpv.hasFile ? Mpv.path : String((Immersion.liveRaw || {}).path || "");
@@ -105,9 +108,9 @@ Singleton {
                 at: o.at || [0, 0],
                 size: o.size || [0, 0]
             };
-            if (o.class === "mpv") {
-                // without a known pid the first mpv window gets the file
-                const media = _mediaFor(o, Mpv._livePid <= 0 && mpvSeen === 0);
+            if (_isPlayer(o.class)) {
+                // without a known pid the first player window gets the file
+                const media = _mediaFor(o, Mpv._livePid <= 0 && Mpv.pid <= 0 && mpvSeen === 0);
                 if (media)
                     app.media = media;
                 mpvSeen++;
@@ -224,7 +227,9 @@ Singleton {
             return;
         }
         // `key` is stable across the copies made as windows are placed, so the card keeps each row
-        items = missing.map((a, k) => Object.assign({ done: false, key: k }, a));
+        // a player window with its episode comes back as m3e-mpv (Mpv.resume), so it is placed by that class
+        items = missing.map((a, k) => Object.assign({ done: false, key: k }, a,
+                                                    _isPlayer(a.cls) && a.media && a.media.path ? { cls: "m3e-mpv" } : {}));
         offering = true;
     }
 

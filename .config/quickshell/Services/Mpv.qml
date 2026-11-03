@@ -15,15 +15,26 @@ import qs.Services
 // writes what is playing to live.json, so the card can still show the file (read-only, no controls). The
 // script also re-binds its socket when the shell leaves a `heal-<pid>` request (see immersion.lua), which
 // brings the full link back by itself.
+//
+// Two players can be open: m3e-mpv (its own socket) and plain mpv. m3e-mpv wins: its socket is tried first,
+// and a link on plain mpv moves over when m3e-mpv appears. QS_MPV_SOCKET pins one socket instead.
 Singleton {
     id: mpv
 
-    property string socket: Quickshell.env("QS_MPV_SOCKET") || "/tmp/mpv-socket"
+    readonly property string _pinned: Quickshell.env("QS_MPV_SOCKET") || ""
+    readonly property string m3eSocket: "/tmp/m3e-mpv-socket"
+    readonly property string plainSocket: "/tmp/mpv-socket"
+    // the socket the link is on (or was last on)
+    property string socket: _pinned || plainSocket
+    // which player the link is on: "m3e-mpv" or "mpv" (its window class). m3e-mpv draws its own subtitles,
+    // lookup and Jimaku panel, so the shell leaves those to it
+    property string app: "mpv"
+    readonly property bool isM3e: app === "m3e-mpv"
     // true while the panel shows the player, so the position is polled only when somebody looks
     property bool watching: false
 
     property bool connected: false
-    // pid of the mpv this link is on (observed); Lexicon compares it with the focused window's pid
+    // pid of the player this link is on (observed); Session matches it with a window
     property int pid: 0
     // the external subtitle file in use ("" for an embedded track or none)
     property string subFile: ""
@@ -46,30 +57,9 @@ Singleton {
     property var subHistory: []
     // counts new lines, so the panel can animate each one
     property int subSeq: 0
-    // the line with its line breaks kept (the overlay breaks where the subtitle does)
-    property string subRaw: ""
-    // when subText ends, in seconds (observed, so it is right as soon as the line shows)
-    property real subEnd: 0
-    property bool fullscreen: false
-    // subtitle timing offset in seconds (positive shows lines later). sub-start / sub-end come from mpv
-    // in the subtitle file's own time, so subStart / subEnd add the delay to give playback time
+    // subtitle timing offset in seconds (positive shows lines later). sub-start comes from mpv in the
+    // subtitle file's own time, so subStart adds the delay to give playback time
     property real subDelay: 0
-    // how mpv draws subtitles, for the overlay to match it (mpv.conf: sub-font-size, sub-margin-y, ...).
-    // subScale ignores 0 because the lexicon overlay sets it to 0 to hide mpv's own line
-    property real subFontSize: 45
-    property real subScale: 1
-    property real subPos: 100
-    property real subMarginY: 22
-    property real subBorder: 3
-    property real subShadowOffset: 0
-    property real subSpacing: 0
-    property bool subBold: false
-    property string subFont: ""
-    property string subColor: "#FFFFFFFF"
-    property string subBorderColor: "#FF000000"
-    property string subShadowColor: "#AF000000"
-    // mpv's OSD size and the black bars around the picture: { w, h, ml, mr, mt, mb }
-    property var osdDims: ({ w: 0, h: 0, ml: 0, mr: 0, mt: 0, mb: 0 })
     // snapshot of the picture, alternating between two files so the Image always sees a new url
     property string thumb: ""
     property int _thumbN: 0
@@ -135,12 +125,19 @@ Singleton {
         triggeredOnStart: true
         running: !mpv.connected && mpv._livePid > 0
         onTriggered: {
-            alive.command = ["sh", "-c", 'grep -q "^mpv" "/proc/$1/comm" 2>/dev/null', "sh", String(mpv._livePid)];
+            alive.command = ["sh", "-c", 'grep -E "^(m3e-)?mpv" "/proc/$1/comm" 2>/dev/null', "sh", String(mpv._livePid)];
             alive.running = true;
         }
     }
     Process {
         id: alive
+        stdout: StdioCollector {
+            onStreamFinished: {
+                const c = text.trim();
+                if (c !== "" && !mpv.connected)
+                    mpv.app = c.indexOf("m3e-mpv") === 0 ? "m3e-mpv" : "mpv";
+            }
+        }
         onExited: code => mpv.scriptAlive = code === 0
     }
     // a socket that keeps refusing while that mpv is alive: ask its script to bind it again
@@ -151,7 +148,8 @@ Singleton {
     Timer {
         interval: 2000
         repeat: true
-        running: !mpv.connected && mpv.scriptAlive
+        // only immersion.lua heals; m3e-mpv writes live.json itself and keeps its socket
+        running: !mpv.connected && mpv.scriptAlive && !mpv.isM3e
         onTriggered: {
             const now = Date.now();
             if (mpv._downSince === 0) {
@@ -187,7 +185,7 @@ Singleton {
     function toggleSubs() { send(["cycle", "sub-visibility"]); }
     function resume(file) {
         if (file)
-            Quickshell.execDetached(["mpv", file]);
+            Quickshell.execDetached([Quickshell.env("HOME") + "/.local/bin/m3e-mpv", file]);
     }
     function snap() {
         if (!hasFile)
@@ -203,15 +201,18 @@ Singleton {
     // written straight to the socket: `connected` only turns true once mpv has answered
     function _observe() {
         const names = ["pause", "duration", "media-title", "path", "sub-text", "sub-visibility", "speed",
-                       "playlist-pos", "playlist-count", "vid", "fullscreen", "sub-end", "osd-dimensions",
-                       "sub-delay", "sub-font-size", "sub-scale", "sub-pos", "sub-margin-y", "sub-border-size",
-                       "sub-shadow-offset", "sub-spacing", "sub-bold", "sub-font", "sub-color", "sub-border-color",
-                       "sub-shadow-color", "current-tracks/sub/external-filename", "pid"];
+                       "playlist-pos", "playlist-count", "vid", "sub-delay", "current-tracks/sub/external-filename", "pid"];
         names.forEach((n, i) => sock.write(JSON.stringify({ command: ["observe_property", i + 1, n] }) + "\n"));
         sock.write(JSON.stringify({ command: ["get_property", "time-pos"], request_id: 10 }) + "\n");
     }
 
     function _onLine(line) {
+        // the connect script names the socket it took before handing over to socat
+        if (line.indexOf("@qs-socket ") === 0) {
+            socket = line.slice(11);
+            app = socket === m3eSocket || socket.indexOf("m3e-mpv") >= 0 ? "m3e-mpv" : "mpv";
+            return;
+        }
         let o;
         try {
             o = JSON.parse(line);
@@ -240,39 +241,18 @@ Singleton {
             case "playlist-pos": playlistPos = d === undefined || d === null ? -1 : d; break;
             case "playlist-count": playlistCount = d || 0; break;
             case "vid": hasVideo = !(d === false || d === "no"); break;
-            case "fullscreen": fullscreen = d === true; break;
             case "current-tracks/sub/external-filename": subFile = typeof d === "string" ? d : ""; break;
-            case "sub-end": subEnd = typeof d === "number" ? d + subDelay : subEnd; break;
             case "sub-delay": {
                 const nd = typeof d === "number" ? d : 0;
                 // a line already on screen keeps its file time, so move its playback time along
                 subStart += nd - subDelay;
-                subEnd += nd - subDelay;
                 subHistory = subHistory.map(h => ({ text: h.text, start: h.start + nd - subDelay }));
                 subDelay = nd;
                 break;
             }
-            case "sub-font-size": if (d > 0) subFontSize = d; break;
-            case "sub-scale": if (d > 0) subScale = d; break;
-            case "sub-pos": if (typeof d === "number") subPos = d; break;
-            case "sub-margin-y": if (typeof d === "number") subMarginY = d; break;
-            case "sub-border-size": if (typeof d === "number") subBorder = d; break;
-            case "sub-shadow-offset": if (typeof d === "number") subShadowOffset = d; break;
-            case "sub-spacing": if (typeof d === "number") subSpacing = d; break;
-            case "sub-bold": subBold = d === true; break;
-            case "sub-font": subFont = d || ""; break;
-            case "sub-color": if (d) subColor = d; break;
-            case "sub-border-color": if (d) subBorderColor = d; break;
-            case "sub-shadow-color": if (d) subShadowColor = d; break;
-            case "osd-dimensions":
-                if (d && typeof d === "object")
-                    osdDims = { w: d.w || 0, h: d.h || 0, ml: d.ml || 0, mr: d.mr || 0, mt: d.mt || 0, mb: d.mb || 0 };
-                break;
             case "sub-text": {
                 const t = String(d || "").replace(/\s*\n\s*/g, " ").trim();
                 subLive = t !== "";
-                if (t !== "")
-                    subRaw = String(d).trim();
                 // the last line stays up (dimmed) between lines; the one it replaces moves to the history
                 if (t !== "" && t !== subText) {
                     if (subText !== "")
@@ -325,17 +305,36 @@ Singleton {
         }
     }
 
-    // retry while mpv isn't there
+    // retry while mpv isn't there (checked here, not bound to sock.running: on reload the old sock
+    // dies after its context is gone and the binding then reads undefined)
     Timer {
         interval: 3000
         repeat: true
-        running: !sock.running
+        running: true
         triggeredOnStart: true
-        onTriggered: sock.running = true
+        onTriggered: if (!sock.running) sock.running = true
+    }
+    // linked to plain mpv: move over as soon as m3e-mpv is listening
+    Timer {
+        interval: 3000
+        repeat: true
+        running: mpv.connected && !mpv.isM3e && mpv._pinned === ""
+        onTriggered: if (!m3eProbe.running) m3eProbe.running = true
+    }
+    Process {
+        id: m3eProbe
+        command: ["sh", "-c", '[ -S "$1" ] && socat -u /dev/null "UNIX-CONNECT:$1" 2>/dev/null', "sh", mpv.m3eSocket]
+        onExited: code => {
+            if (code === 0 && mpv.connected && !mpv.isM3e)
+                sock.running = false;
+        }
     }
     Process {
         id: sock
-        command: ["sh", "-c", "[ -S '" + mpv.socket + "' ] && exec socat - 'UNIX-CONNECT:" + mpv.socket + "' 2>/dev/null"]
+        // the first socket that accepts a connection (a dead player can leave its socket file behind)
+        command: ["sh", "-c", 'for s in "$@"; do if [ -S "$s" ] && socat -u /dev/null "UNIX-CONNECT:$s" 2>/dev/null; then '
+                  + 'echo "@qs-socket $s"; exec socat - "UNIX-CONNECT:$s" 2>/dev/null; fi; done; exit 1',
+                  "sh"].concat(mpv._pinned ? [mpv._pinned] : [mpv.m3eSocket, mpv.plainSocket])
         stdinEnabled: true
         stdout: SplitParser {
             onRead: line => mpv._onLine(line)

@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
 import Quickshell
+import Quickshell.Hyprland
 import Quickshell.Io
 import Quickshell.Wayland
 import Quickshell.Widgets
@@ -62,13 +63,13 @@ Scope {
         if (menu !== "")
             menuShown = menu;
         else if (open && !hovering)
-            leaveTimer.restart();
+            _leave();
     }
     onSheetChanged: {
         if (sheet !== "")
             lastSheet = sheet;
         else if (open && !hovering)
-            leaveTimer.restart();
+            _leave();
     }
     property string pinKey: ""
     property bool targetPinned: false
@@ -82,6 +83,10 @@ Scope {
             sheet = "";
             menu = "";
             pinned = false;
+            // a launch or Esc leaves the pointer near the edge: don't reopen until it has been away
+            armed = false;
+            if (!hovering)
+                rearmTimer.restart();
         }
     }
     Connections {
@@ -165,20 +170,152 @@ Scope {
             open = false;
     }
 
+    // ---- smart hover ----
+    // Open: the pointer has to come to rest on the edge (sliding along it restarts the wait), a button
+    // pressed there cancels, and the wait is longer when the window under it reaches the screen edge
+    // (its scrollbar lives there). After any close the edge disarms until the pointer has been away a moment.
+    // Close: a fast flick out of the card's left side closes almost at once; otherwise the pointer is
+    // followed for a while, heading back keeps it open, clearly moving away closes it early.
+    readonly property int restMs: 300
+    readonly property int edgeAppMs: 750
+    property bool armed: true
+    property real _anchorY: 0
+    property real _lastX: 0
+    property real _lastT: 0
+    property real _vx: 0          // panel pointer speed along x, px/s, smoothed
+    property real _leftAt: 0
+    property real _prevD: -1
+    readonly property var _mon: edgeWin.screen ? Hyprland.monitorFor(edgeWin.screen) : null
+
     onHoveringChanged: {
         if (hovering) {
             leaveTimer.stop();
-            if (!open)
-                dwellTimer.restart();
+            aimPoll.stop();
+            rearmTimer.stop();
+            if (!open && edgeHover.hovered)
+                _startDwell(edgeHover.point.position.y);
         } else {
             dwellTimer.stop();
+            rearmTimer.restart();
             if (open)
-                leaveTimer.restart();
+                _leave();
         }
     }
-    // a short rest in the corner opens it, so a pointer passing through doesn't
-    Timer { id: dwellTimer; interval: 400; onTriggered: if (root.hovering) root.open = true }
-    Timer { id: leaveTimer; interval: 1200; onTriggered: if (!root.hovering && !root.pinned && root.menu === "" && root.sheet === "") root.open = false }
+    function _startDwell(y) {
+        if (!armed)
+            return;
+        _anchorY = y;
+        dwellTimer.interval = restMs;
+        dwellTimer.restart();
+        if (!edgeApp.running)
+            edgeApp.running = true;
+    }
+    function _edgeMoved(y) {
+        if (open || !armed || !edgeHover.hovered)
+            return;
+        if (Math.abs(y - _anchorY) > 12) {   // still travelling along the edge: wait for it to settle
+            _anchorY = y;
+            dwellTimer.restart();
+        }
+    }
+    function _panelMoved(x) {
+        const t = Date.now();
+        const dt = t - _lastT;
+        if (dt > 0 && dt < 100)
+            _vx = 0.6 * ((x - _lastX) * 1000 / dt) + 0.4 * _vx;
+        else
+            _vx = 0;
+        _lastX = x;
+        _lastT = t;
+    }
+    function _leave() {
+        if (pinned || menu !== "" || sheet !== "")
+            return;   // these keep it open; the timer still runs so their own close paths work
+        _leftAt = Date.now();
+        _prevD = -1;
+        const flick = _lastX < 40 && _vx < -700 && Date.now() - _lastT < 120;
+        leaveTimer.interval = flick ? 160 : 1200;
+        leaveTimer.restart();
+        if (!flick)
+            aimPoll.start();
+    }
+    // distance from a global point to the open card
+    function _cardDistance(x, y) {
+        const s = edgeWin.screen;
+        if (!s)
+            return 0;
+        const l = s.x + s.width - panel.width - 8;
+        const t = s.y + 64;
+        const dx = Math.max(l - x, 0, x - (l + panel.width));
+        const dy = Math.max(t - y, 0, y - (t + panel.height));
+        return Math.hypot(dx, dy);
+    }
+    function _aimAt(x, y) {
+        if (!open || hovering)
+            return aimPoll.stop();
+        const d = _cardDistance(x, y);
+        const away = Date.now() - _leftAt;
+        if (d > 160 && _prevD >= 0 && d >= _prevD) {
+            aimPoll.stop();   // well clear and not coming back
+            leaveTimer.interval = 1;
+            leaveTimer.restart();
+        } else if (_prevD >= 0 && d < _prevD - 3 && away < 4000) {
+            leaveTimer.interval = 900;   // heading back: hold the card
+            leaveTimer.restart();
+        }
+        _prevD = d;
+    }
+    onArmedChanged: if (!armed) dwellTimer.stop()
+
+    Timer { id: dwellTimer; interval: root.restMs; onTriggered: if (root.hovering && root.armed && !root.open) root.open = true }
+    Timer {
+        id: leaveTimer
+        interval: 1200
+        onTriggered: {
+            aimPoll.stop();
+            if (!root.hovering && !root.pinned && root.menu === "" && root.sheet === "")
+                root.open = false;
+        }
+    }
+    // the edge re-arms only after the pointer has been away from it for a moment
+    Timer { id: rearmTimer; interval: 450; onTriggered: if (!root.hovering) root.armed = true }
+    Timer {
+        id: aimPoll
+        interval: 60
+        repeat: true
+        onTriggered: if (!cursorProc.running) cursorProc.running = true
+    }
+    Process {
+        id: cursorProc
+        command: ["/usr/bin/hyprctl", "-j", "cursorpos"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                try {
+                    const p = JSON.parse(text);
+                    root._aimAt(p.x, p.y);
+                } catch (e) {}
+            }
+        }
+    }
+    // the focused window reaching the right screen edge means its scrollbar is under the strip
+    Process {
+        id: edgeApp
+        command: ["/usr/bin/hyprctl", "-j", "activewindow"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                let w = null;
+                try { w = JSON.parse(text); } catch (e) {}
+                const m = root._mon;
+                if (!w || !w.at || !m || w.monitor !== m.id || !dwellTimer.running)
+                    return;
+                const right = m.x + m.width / (m.scale || 1);
+                if (w.at[0] + w.size[0] >= right - 4) {
+                    dwellTimer.interval = root.edgeAppMs;
+                    dwellTimer.restart();
+                }
+            }
+        }
+    }
 
     IpcHandler {
         target: "shelf"
@@ -192,8 +329,11 @@ Scope {
 
     PanelWindow {
         WlrLayershell.namespace: "quickshell:shelf_edge"
-        // the right edge belongs to the subtitle transcript while the interactive subtitles are up
-        visible: !Lexicon.overlayOn
+        id: edgeWin
+        // the right edge belongs to the app while a window is fullscreen on this monitor, and to the manga
+        // reader while it is up
+        readonly property var ws: (screen ? Hyprland.monitorFor(screen) : Hyprland.focusedMonitor)?.activeWorkspace ?? null
+        visible: !Manga.open && !(ws && ws.hasFullscreen)
         WlrLayershell.layer: WlrLayer.Overlay
         anchors { top: true; right: true }
         exclusionMode: ExclusionMode.Ignore
@@ -201,7 +341,17 @@ Scope {
         implicitHeight: screen ? Math.round(screen.height / 2) : 400
         color: "transparent"
 
-        HoverHandler { id: edgeHover }
+        HoverHandler {
+            id: edgeHover
+            onPointChanged: root._edgeMoved(point.position.y)
+        }
+        // a click or scroll on the strip was meant for the window behind it: don't open this time
+        MouseArea {
+            anchors.fill: parent
+            acceptedButtons: Qt.AllButtons
+            onPressed: root.armed = false
+            onWheel: root.armed = false
+        }
     }
 
     PanelWindow {
@@ -241,7 +391,10 @@ Scope {
             Behavior on x { Spring { speed: "default"; expressive: root.open } }
             Behavior on opacity { Fade { speed: "default" } }
 
-            HoverHandler { id: panelHover }
+            HoverHandler {
+                id: panelHover
+                onPointChanged: root._panelMoved(point.position.x)
+            }
 
             ColumnLayout {
                 anchors.fill: parent

@@ -2,54 +2,27 @@ pragma Singleton
 import QtQuick
 import Quickshell
 import Quickshell.Io
-import Quickshell.Hyprland
 import Quickshell.Wayland
 import qs
 import qs.Services
 
-// Interactive subtitles: scripts/lexicon.py cuts the current mpv subtitle line into words, looks them
-// up through the Yomitan API (LibreWolf must be running for definitions) and gives each a status from the
-// known-words store (Anki + manual marks). SubOverlay draws `line`; the popup asks `define`.
+// Words for the manga reader and the OCR card, and the comprehension figures of the subtitle file of the
+// video that is open: scripts/lexicon.py cuts text into words, looks them up through the Yomitan API
+// (LibreWolf must be running for definitions) and gives each a status from the known-words store (Anki +
+// manual marks). WordPopup asks `define`. The subtitles of a video are m3e-mpv's own (it runs its own helper);
+// the shell's subtitle overlay is retired.
 //
-// The helper runs while mpv is connected and quits when it is gone. Requests made before its "ready"
-// line wait in _pending.
+// The helper runs while a video is linked (for the comprehension figure) or the OCR / manga card needs it.
+// Requests made before its "ready" line wait in _pending.
 Singleton {
     id: lex
 
     readonly property string home: Quickshell.env("HOME")
     readonly property string python: home + "/.venv/bin/python"
-    // the user's switch (Alt+s); the overlay also needs mpv to be fullscreen
-    property bool enabled: true
-    readonly property bool wanted: enabled && Mpv.connected && Mpv.hasFile
-    // the focused window is mpv: tabbing away takes the overlay down and gives mpv's own line back
+    readonly property bool fileOpen: Mpv.connected && Mpv.hasFile
     readonly property var activeWin: ToplevelManager.activeToplevel
-    // Hyprland's view of the focused window: its pid tells which mpv it is (the shell's link is on one of them)
-    readonly property var hyprWin: Hyprland.activeToplevel
-    readonly property int focusedPid: Number(hyprWin && hyprWin.lastIpcObject ? hyprWin.lastIpcObject.pid : 0) || 0
-    readonly property bool mpvFocused: !!activeWin && activeWin.appId === "mpv" && (Mpv.pid || 0) > 0 && focusedPid === Mpv.pid
-    // lastIpcObject only fills on a refresh
-    Timer {
-        id: pidRefresh
-        interval: 100
-        onTriggered: Hyprland.refreshToplevels()
-    }
-    Connections {
-        target: lex
-        function onActiveWinChanged() { pidRefresh.restart(); }
-    }
-    Connections {
-        target: Mpv
-        function onPidChanged() { pidRefresh.restart(); }
-    }
-    // tests drive a windowed mpv: QS_LEXICON_WINDOWED=1 drops the fullscreen requirement
-    readonly property bool windowedOk: Quickshell.env("QS_LEXICON_WINDOWED") === "1"
-    // overlay and mpv's own subs swap places only when this is true
-    // the Words page is showing (it has a search box): our layer can take the keyboard on a click, and then the
-    // focused window is no longer mpv, so the overlay must not switch off
-    property bool panelSearch: false
-    // some other window took focus (a layer surface of ours holding the keyboard reports no window at all)
-    readonly property bool otherFocused: activeWin !== null && activeWin !== undefined && activeWin.appId !== "mpv"
-    readonly property bool overlayOn: wanted && ready && (mpvFocused || (panelSearch && !otherFocused)) && (Mpv.fullscreen || windowedOk)
+    // some other window than a player took focus (a layer surface of ours holding the keyboard reports no window at all)
+    readonly property bool otherFocused: activeWin !== null && activeWin !== undefined && activeWin.appId !== "mpv" && activeWin.appId !== "m3e-mpv"
 
     // readings over the kanji of the line: unknown (words being learned), all, off. Alt+f cycles; remembered.
     property string furigana: "unknown"
@@ -85,39 +58,14 @@ Singleton {
         onLoaded: {
             if (["unknown", "all", "off"].indexOf(adapter.furigana) >= 0)
                 lex.furigana = adapter.furigana;
-            lex.reviewPause = adapter.reviewPause === true;
             if (typeof adapter.focusRank === "number" && adapter.focusRank >= 0)
                 lex.focusRank = adapter.focusRank;
         }
         JsonAdapter {
             id: adapter
             property string furigana: lex.furigana
-            property bool reviewPause: lex.reviewPause
             property int focusRank: lex.focusRank
         }
-    }
-
-    // pause at the end of a line holding a word that is due today or a leech (Alt+r); remembered
-    property bool reviewPause: false
-    function setReviewPause(on) {
-        reviewPause = on;
-        prefs.writeAdapter();
-        if (on)
-            _armReview();
-        else
-            Mpv.send(["script-message", "lexicon-pause-at", "0"]);
-    }
-    // a line that is on screen with such a word tells the mpv script when it ends; the script does the pausing,
-    // so it lands on the frame even when the shell is busy
-    function _armReview() {
-        if (!reviewPause || !overlayOn || Mpv.paused || !Mpv.subLive || Mpv.subEnd <= Mpv.position + 0.15)
-            return;
-        for (const row of rows)
-            for (const t of row)
-                if (t.k === "word" && statusOf(t) === "learning" && (t.due === true || t.leech === true)) {
-                    Mpv.send(["script-message", "lexicon-pause-at", String(Mpv.subEnd)]);
-                    return;
-                }
     }
 
     // known and learning shares of a subtitle file (0..1), or null before the helper has read it
@@ -137,10 +85,6 @@ Singleton {
     property bool ready: false
     property bool yomitanUp: false
     property int knownWords: 0
-    // [[token]] for the current line, one array per subtitle row; token: { s, k, term, reading, status, freq, key }
-    property var rows: []
-    // the line the rows belong to (so a late answer for an older line is dropped)
-    property string rowsFor: ""
     // comprehension of the subtitle file: { lines, tokens, known, unknown, pct, newWords, plusOne }
     property var stats: ({})
     property string statsFor: ""
@@ -168,18 +112,7 @@ Singleton {
         rev;
         if (tok && (tok.status === "name" || tok.status === "none"))
             return tok.status;
-        return (tok && overrides[tok.term]) || (tok && termStatus[tok.term]) || (tok && tok.status) || "unknown";
-    }
-    // what the helper last said about each word shown (line or transcript): a card or underline holding an older
-    // token reads the newest status instead of the one it was cut with
-    property var termStatus: ({})
-    function _index(rows) {
-        const o = Object.assign({}, termStatus);
-        for (const row of rows)
-            for (const t of (row.toks || row))
-                if (t.k === "word" && t.term)
-                    o[t.term] = t.status;
-        termStatus = o;
+        return (tok && overrides[tok.term]) || (tok && tok.status) || "unknown";
     }
     function _override(term, status) {
         const o = Object.assign({}, overrides);
@@ -197,10 +130,7 @@ Singleton {
         request({ op: "mark", term: token.term, reading: token.reading || "", rank: token.rank || 0, status: status }, r => {
             if (!r.error)
                 lex._override(token.term, r.status);
-            lex.refreshLine();
             statsDebounce.restart();
-            if (lex.panelOpen)
-                lex.loadLearning();
         });
     }
 
@@ -211,8 +141,6 @@ Singleton {
         for (const k of Object.keys(_defs))
             if (k.indexOf("|" + surface) >= 0)
                 delete _defs[k];
-        refreshLine();
-        loadTranscript(true);
         reparsed(surface);
     }
     // flag: 1 it is a name, 0 it is not, "clear" back to what the dictionary says
@@ -238,8 +166,8 @@ Singleton {
         });
     }
 
-    // Jisho in its own LibreWolf window (profile + app_id qs-lookup, floated by a Hyprland rule); mpv stays paused
-    // while it is read, and the lexicon-hold flag keeps ModernX's OSC from popping on that pause
+    // Jisho in its own LibreWolf window (profile + app_id qs-lookup, floated by a Hyprland rule); the player stays
+    // paused while it is read, and the lexicon-hold flag keeps its controls (m3e-mpv, m3osc) from popping on that pause
     function lookupOnline(tok) {
         if (!tok)
             return;
@@ -504,7 +432,7 @@ Singleton {
         });
     }
     // Anki can change behind our back (a card deleted, suspended, matured): the word under the card is asked about
-    // again each time it opens, and the whole deck is re-read now and then while the overlay is up
+    // again each time it opens, and the whole deck is re-read after mining
     function recheck(tok) {
         if (!ready || !tok || !tok.term || tok.status === "name" || tok.status === "none")
             return;
@@ -521,17 +449,8 @@ Singleton {
                 delete n[term];
                 lex.mineNote = n;
             }
-            lex.refreshLine();
-            if (lex.panelOpen)
-                lex.loadTranscript(true);
             statsDebounce.restart();
         });
-    }
-    Timer {
-        interval: 300000
-        repeat: true
-        running: lex.overlayOn
-        onTriggered: lex.sync()
     }
     function sync() {
         request({ op: "sync" }, r => {
@@ -539,13 +458,7 @@ Singleton {
                 lex.knownWords = (r.known || 0) + (r.learning || 0);
                 lex.rev++;
                 lex.refreshStats();
-                lex.loadTranscript(true);
-                if (lex.panelOpen)
-                    lex.loadLearning();
             }
-            // the overrides stand in until the line has been cut again with the new statuses, so a word just mined
-            // does not fall back to unknown meanwhile
-            lex.refreshLine(() => { lex.overrides = ({}); lex.rev++; });
         });
     }
 
@@ -570,32 +483,6 @@ Singleton {
         request({ op: "text_stats", texts: texts }, done);
     }
 
-    // the line on screen, cut into words
-    function refreshLine(done) {
-        const text = Mpv.subRaw;
-        if (text === "") {
-            rows = [];
-            rowsFor = "";
-            if (done)
-                done();
-            return;
-        }
-        const lines = text.split("\n").map(s => s.trim()).filter(s => s !== "");
-        request({ op: "segment", lines: lines }, r => {
-            if (r.error || text !== Mpv.subRaw) {
-                if (done)
-                    done();
-                return;
-            }
-            lex._index(r.lines);
-            lex.rows = r.lines;
-            lex.rowsFor = text;
-            lex._armReview();
-            if (done)
-                done();
-        });
-    }
-
     // the external .srt mpv has loaded, else the one Jimaku saves next to the video: <stem>.ja.srt
     function subPath() {
         if (/\.srt$/i.test(Mpv.subFile))
@@ -618,110 +505,11 @@ Singleton {
         });
     }
 
-    // ---- every word being learned, for the panel's Words page: { term, reading, ivl, lapses, due, leech, note, source, here } ----
-    property var learningList: []
-    // the user's own known / unknown / ignored marks, newest first: { term, reading, status, updated, ivl, lapses, due, leech, note, anki, here }
-    property var markedList: []
-    property bool learningBusy: false
-    function loadLearning() {
-        if (!ready)
-            return;
-        learningBusy = true;
-        request({ op: "learning", path: subPath() }, r => {
-            lex.learningBusy = false;
-            if (!r.error) {
-                lex.learningList = r.words;
-                lex.markedList = r.marks || [];
-            }
-        });
-    }
-
-    // ---- transcript: every line of the subtitle file, for the side panel ----
-    property var transcript: []
-    property string transcriptFor: ""
-    property bool transcriptBusy: false
-    function loadTranscript(force) {
-        const sp = subPath();
-        if (sp === "" || !ready) {
-            transcript = [];
-            transcriptFor = "";
-            return;
-        }
-        if (!force && transcriptFor === sp)
-            return;
-        transcriptBusy = true;
-        request({ op: "transcript", path: sp }, r => {
-            lex.transcriptBusy = false;
-            if (r.error || sp !== lex.subPath()) {
-                if (r.error)
-                    lex.transcript = [];
-                return;
-            }
-            lex._index(r.lines);
-            lex.transcript = r.lines;
-            lex.transcriptFor = sp;
-            lex.stats = r.stats;
-            lex.statsFor = sp;
-        });
-    }
-    // the last line that has started, by the playback clock (the file's times shifted by sub-delay)
-    readonly property int currentIndex: {
-        const t = Mpv.position - Mpv.subDelay + 0.05;
-        const a = transcript;
-        let lo = 0, hi = a.length - 1, best = -1;
-        while (lo <= hi) {
-            const mid = (lo + hi) >> 1;
-            if (a[mid].start <= t) {
-                best = mid;
-                lo = mid + 1;
-            } else {
-                hi = mid - 1;
-            }
-        }
-        return best;
-    }
-
-    // the side panel: opened by the right screen edge (SubOverlay) or Alt+t, which pins it
-    property bool panelOpen: false
-    property bool panelPinned: false
-    onPanelOpenChanged: {
-        if (panelOpen) {
-            loadTranscript(false);
-            loadLearning();
-        }
-    }
-    function togglePanel() {
-        panelPinned = !panelPinned;
-        panelOpen = panelPinned;
-    }
-
-    // hovering a word of the live line pauses; letting go resumes, but only a pause we made ourselves
-    property bool _ourPause: false
-    function holdPause() {
-        if (_ourPause || Mpv.paused)
-            return;
-        _ourPause = true;
-        // ModernX shows its OSC on every pause; this flag (read by scripts/modernx-lower-hover.py's patch) tells it this one is ours
-        Mpv.send(["set_property", "user-data/lexicon-hold", true]);
-        Mpv.send(["set_property", "pause", true]);
-        holdFlag.restart();
-    }
+    // Jisho's pause: the flag is dropped once the pause has landed
     Timer {
         id: holdFlag
         interval: 400
         onTriggered: Mpv.send(["set_property", "user-data/lexicon-hold", false])
-    }
-    function releasePause() {
-        if (!_ourPause)
-            return;
-        _ourPause = false;
-        if (Mpv.paused)
-            Mpv.send(["set_property", "pause", false]);
-    }
-    Connections {
-        target: Mpv
-        // the user took over (Space): the pause is theirs now
-        function onPausedChanged() { if (!Mpv.paused) lex._ourPause = false; }
     }
 
     Timer {
@@ -745,12 +533,9 @@ Singleton {
             _pending = [];
             q.forEach(r => proc.write(JSON.stringify(r) + "\n"));
             // started for the OCR card alone: no Anki sync, no subtitle work
-            if (ready && lex.wanted) {
+            if (ready && lex.fileOpen) {
                 lex.sync();
                 lex.refreshStats();
-                lex.refreshLine();
-                if (lex.panelOpen)
-                    lex.loadTranscript(true);
             }
             return;
         }
@@ -763,23 +548,12 @@ Singleton {
 
     Connections {
         target: Mpv
-        function onSubSeqChanged() { lex.refreshLine(); }
         function onPathChanged() {
             lex.stats = {};
             lex.statsFor = "";
-            lex.rows = [];
-            lex.transcript = [];
-            lex.transcriptFor = "";
-            lex._ourPause = false;
             lex.refreshStats();
-            if (lex.panelOpen)
-                lex.loadTranscript(false);
         }
-        function onSubFileChanged() {
-            lex.refreshStats();
-            if (lex.panelOpen)
-                lex.loadTranscript(false);
-        }
+        function onSubFileChanged() { lex.refreshStats(); }
     }
     // a card just mined (or an Anki session) changes what counts as known
     Connections {
@@ -792,23 +566,6 @@ Singleton {
         function onSearchingChanged() { if (!Jimaku.searching && lex.ready) lex.refreshStats(); }
     }
 
-    // mpv's own subtitles step aside while the overlay is up. Scaled to nothing rather than switched
-    // off: sub-visibility is in watch-later-options, so a crash would leave the video without subs for good.
-    property bool _hidden: false
-    onOverlayOnChanged: {
-        if (!overlayOn) {
-            Mpv.send(["script-message", "lexicon-pause-at", "0"]);
-            _ourPause = false;
-            panelOpen = false;
-            panelPinned = false;
-        }
-        if (overlayOn === _hidden)
-            return;
-        _hidden = overlayOn;
-        Mpv.send(["set_property", "sub-scale", overlayOn ? 0 : Mpv.subScale]);
-    }
-    Component.onDestruction: if (_hidden) Mpv.send(["set_property", "sub-scale", Mpv.subScale])
-
     // Yomitan comes and goes with the browser; ask again every so often while a file is open
     Timer {
         interval: 30000
@@ -820,21 +577,19 @@ Singleton {
     Process {
         id: proc
         command: [lex.python, Quickshell.shellDir + "/scripts/lexicon.py"]
-        running: lex.wanted || lex.ocrKeep
+        running: lex.fileOpen || lex.ocrKeep
         stdinEnabled: true
         stdout: SplitParser { onRead: line => lex._onLine(line) }
         onExited: code => {
             lex.ready = false;
             lex._cb = ({});
             lex._pending = [];
-            lex.rows = [];
-            lex._ourPause = false;
         }
     }
 
+    // the word card that has the focus (WordPopup sets it): keys and scripts act on it
     IpcHandler {
         target: "subs"
-        function toggle(): void { lex.enabled = !lex.enabled; }
         function sync(): void { lex.sync(); }
         function mine(): void { lex.mine(lex.focusTok, lex.focusCtx); }
         function known(): void { if (lex.focusTok) lex.mark(lex.focusTok, "known"); }
@@ -842,16 +597,9 @@ Singleton {
         function name(): void { if (lex.focusTok) lex.setName(lex.focusTok, lex.focusTok.status === "name" ? 0 : 1); }
         function furigana(): void { lex.cycleFurigana(); }
         function focus(): void { lex.cycleFocus(); }
-        function reviewpause(): void { lex.setReviewPause(!lex.reviewPause); }
-        function panel(): void { lex.togglePanel(); }
-        function open(): void { lex.panelOpen = true; }
-        function close(): void { lex.panelOpen = false; lex.panelPinned = false; }
         function state(): string {
-            return JSON.stringify({ ready: lex.ready, yomitan: lex.yomitanUp, enabled: lex.enabled, overlayOn: lex.overlayOn,
-                                    focused: lex.mpvFocused, fullscreen: Mpv.fullscreen, subDelay: Mpv.subDelay,
-                                    subStart: Mpv.subStart, subEnd: Mpv.subEnd, live: Mpv.subLive, panel: lex.panelOpen, pinned: lex.panelPinned,
-                                    lines: lex.transcript.length, current: lex.currentIndex, subPath: lex.subPath(),
-                                    known: lex.knownWords, reviewPause: lex.reviewPause, focusRank: lex.focusRank, stats: lex.stats, rows: lex.rows });
+            return JSON.stringify({ ready: lex.ready, yomitan: lex.yomitanUp, fileOpen: lex.fileOpen, player: Mpv.app,
+                                    subPath: lex.subPath(), known: lex.knownWords, focusRank: lex.focusRank, stats: lex.stats });
         }
     }
 }

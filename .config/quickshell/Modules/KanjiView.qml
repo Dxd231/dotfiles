@@ -157,10 +157,10 @@ Item {
                 Rectangle {
                     Appear { shown: pop.phase === "ready"; delay: 0; lift: 10 }
                     implicitHeight: hero.implicitHeight + 24
-                    topLeftRadius: 20
-                    topRightRadius: 20
-                    bottomLeftRadius: 4
-                    bottomRightRadius: 4
+                    topLeftRadius: Motion.shapeLargeIncreased
+                    topRightRadius: Motion.shapeLargeIncreased
+                    bottomLeftRadius: Motion.shapeExtraSmall
+                    bottomRightRadius: Motion.shapeExtraSmall
                     color: Colors.surface_container_highest
                     RowLayout {
                         id: hero
@@ -211,7 +211,7 @@ Item {
                 Rectangle {
                     Appear { shown: pop.phase === "ready"; delay: 60; lift: 10 }
                     implicitHeight: rd.implicitHeight + 24
-                    radius: 4
+                    radius: Motion.shapeExtraSmall
                     color: Colors.surface_container_highest
                     ColumnLayout {
                         id: rd
@@ -271,7 +271,7 @@ Item {
                 Rectangle {
                     Appear { shown: pop.phase === "ready"; delay: 120; lift: 10 }
                     implicitHeight: pt.implicitHeight + 24
-                    radius: 4
+                    radius: Motion.shapeExtraSmall
                     color: Colors.surface_container_highest
                     ColumnLayout {
                         id: pt
@@ -311,10 +311,10 @@ Item {
                 Rectangle {
                     Appear { shown: pop.phase === "ready"; delay: 180; lift: 10 }
                     implicitHeight: wd.implicitHeight + 24
-                    topLeftRadius: 4
-                    topRightRadius: 4
-                    bottomLeftRadius: 20
-                    bottomRightRadius: 20
+                    topLeftRadius: Motion.shapeExtraSmall
+                    topRightRadius: Motion.shapeExtraSmall
+                    bottomLeftRadius: Motion.shapeLargeIncreased
+                    bottomRightRadius: Motion.shapeLargeIncreased
                     color: Colors.surface_container_highest
                     ColumnLayout {
                         id: wd

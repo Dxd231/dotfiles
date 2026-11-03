@@ -808,9 +808,9 @@ BarPopup {
                             width: 38
                             height: 38
                             checked: on
-                            restRadius: 19
-                            checkedRadius: 12
-                            pressedRadius: 8
+                            restRadius: height / 2
+                            checkedRadius: Motion.shapeMedium
+                            pressedRadius: Motion.shapeSmall
                             color: on ? Colors.primary : Colors.surface_container_highest
                             contentColor: on ? Colors.on_primary : Colors.on_surface_variant
                             scale: pressed ? 0.9 : hovered ? 1.06 : 1

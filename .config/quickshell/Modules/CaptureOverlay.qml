@@ -89,8 +89,6 @@ PanelWindow {
     function presets() {
         const W = win.sw, H = win.sh;
         const out = [];
-        if (Capture.lastRegion)
-            out.push(Capture.lastRegion);
         const fw = Capture.windows.find(w => w.focused && w.onScreen);
         if (fw) {
             const r = clampWin(fw);
@@ -154,11 +152,7 @@ PanelWindow {
         const fw = Capture.windows.find(w => w.focused && w.onScreen) || Capture.windows.find(w => w.onScreen) || Capture.windows[0];
         selWin = fw ? fw.addr : "";
         presetIndex = -1;
-        if (Capture.lastRegion)
-            cyclePreset(1);
-        else
-            setRect(sw * 0.2, sh * 0.2, sw * 0.6, sh * 0.6);
-        hasSel = true;
+        hasSel = false;
         keys.forceActiveFocus();
     }
 
@@ -450,7 +444,7 @@ PanelWindow {
             win.dragging = true;
             px = m.x;
             py = m.y;
-            before = { x: win.selX, y: win.selY, w: win.selW, h: win.selH };
+            before = win.hasSel ? { x: win.selX, y: win.selY, w: win.selW, h: win.selH } : null;
             const c = win.hasSel ? corner(m.x, m.y) : -1;
             if (c >= 0) {
                 mode = "c" + c;
@@ -464,6 +458,7 @@ PanelWindow {
                 win.selY = m.y;
                 win.selW = 1;
                 win.selH = 1;
+                win.hasSel = true;
                 start = { x: m.x, y: m.y, w: 1, h: 1 };
             }
             win.presetIndex = -1;
@@ -502,10 +497,13 @@ PanelWindow {
             if (win.target !== "region")
                 return;
             win.dragging = false;
-            // a click or a sliver is not a selection: put the old box back
-            if (win.selW < 12 || win.selH < 12)
-                win.setRect(before.w >= 12 ? before.x : win.sw * 0.2, before.w >= 12 ? before.y : win.sh * 0.2,
-                            before.w >= 12 ? before.w : win.sw * 0.6, before.w >= 12 ? before.h : win.sh * 0.6);
+            // a click or a sliver is not a selection: put the box from before it back, or none
+            if (win.selW < 12 || win.selH < 12) {
+                if (before && before.w >= 12 && before.h >= 12)
+                    win.setRect(before.x, before.y, before.w, before.h);
+                else
+                    win.hasSel = false;
+            }
         }
         onDoubleClicked: win.shoot()
     }
@@ -526,7 +524,10 @@ PanelWindow {
                     win.settingsOpen = false;
                 else if (win.helpOpen)
                     win.helpOpen = false;
-                else
+                else if (region && win.hasSel) {
+                    win.hasSel = false;
+                    win.presetIndex = -1;
+                } else
                     Capture.cancel();
                 break;
             case Qt.Key_Return:

@@ -63,7 +63,7 @@ Scope {
             id: hideTimer
             interval: 8000
             onTriggered: {
-                if (hover.hovered || win.working || win.trimOpen || win.compressOpen)
+                if (hover.hovered || dragOut.active || win.working || win.trimOpen || win.compressOpen)
                     restart();
                 else
                     Capture.dismissCard();
@@ -105,7 +105,14 @@ Scope {
             scale: 0.92 + 0.08 * appear
             transformOrigin: Item.Bottom
 
-            HoverHandler { id: hover }
+            HoverHandler {
+                id: hover
+                // a fresh picture of the thumbnail to carry under the pointer, ready before a press
+                onHoveredChanged: {
+                    if (hovered && dragOut.enabled)
+                        thumb.grabToImage(res => thumb.dragImage = res.url, Qt.size(Math.round(thumb.width * 0.6), Math.round(thumb.height * 0.6)));
+                }
+            }
 
             ColumnLayout {
                 id: body
@@ -118,17 +125,42 @@ Scope {
                     Layout.fillWidth: true
                     spacing: 14
 
-                    // the picture swells in when a new one lands
+                    // the picture swells in when a new one lands, and can be dragged out as the file
                     ClippingRectangle {
                         id: thumb
                         property real popv: 1
+                        // 1 while it is carried away: it shrinks back and dims
+                        property real dragv: dragOut.active ? 1 : 0
+                        Behavior on dragv { Spring { speed: "fast" } }
+                        property url dragImage
+                        Drag.active: dragOut.active
+                        Drag.dragType: Drag.Automatic
+                        Drag.supportedActions: Qt.CopyAction
+                        Drag.mimeData: ({ "text/uri-list": win.r && win.r.path ? "file://" + win.r.path : "" })
+                        Drag.imageSource: dragImage
+                        Drag.hotSpot.x: Math.round(width * 0.3)
+                        Drag.hotSpot.y: Math.round(height * 0.3)
+                        Drag.onDragFinished: action => {
+                            if (action === Qt.CopyAction)
+                                Capture.lastCopy = Date.now();
+                            hideTimer.restart();
+                        }
+                        DragHandler {
+                            id: dragOut
+                            target: null
+                            enabled: !win.failed && !win.working && !!win.r && !!win.r.path
+                        }
+                        HoverHandler {
+                            id: thumbHover
+                            cursorShape: dragOut.active ? Qt.ClosedHandCursor : dragOut.enabled ? Qt.OpenHandCursor : Qt.ArrowCursor
+                        }
                         property real w: win.r && win.r.w > 0 && win.r.h > 0 ? Math.max(72, Math.min(184, 84 * win.r.w / win.r.h)) : 120
                         Behavior on w { Spring { speed: "fast" } }
                         Layout.preferredWidth: Math.max(0, w)
                         Layout.preferredHeight: 84
                         radius: Motion.shapeLargeIncreased
                         color: win.failed ? Colors.error_container : Colors.surface_container_highest
-                        scale: 0.8 + 0.2 * popv
+                        scale: (0.8 + 0.2 * popv) * (1 - 0.06 * dragv)
                         SequentialAnimation {
                             id: pop
                             NumberAnimation { target: thumb; property: "popv"; to: 0; duration: 1 }
@@ -136,7 +168,7 @@ Scope {
                         }
                         Image {
                             anchors.fill: parent
-                            opacity: win.failed ? 0 : 1
+                            opacity: win.failed ? 0 : 1 - 0.4 * thumb.dragv
                             visible: opacity > 0
                             Behavior on opacity { Fade {} }
                             source: win.r && win.r.thumb ? "file://" + win.r.thumb : ""
@@ -170,6 +202,28 @@ Scope {
                                 anchors.centerIn: parent
                                 size: 22
                                 name: "play_arrow"
+                                color: Colors.on_surface
+                            }
+                        }
+                        // on hover: a small pill saying it can be picked up
+                        Rectangle {
+                            readonly property bool on: thumbHover.hovered && dragOut.enabled && !dragOut.active
+                            anchors.right: parent.right
+                            anchors.bottom: parent.bottom
+                            anchors.margins: 6
+                            width: 28
+                            height: 28
+                            radius: Motion.shapeLarge
+                            color: Qt.alpha(Colors.surface_container_high, 0.9)
+                            opacity: on ? 1 : 0
+                            scale: on ? 1 : 0.6
+                            visible: opacity > 0
+                            Behavior on opacity { Fade {} }
+                            Behavior on scale { Spring { speed: "fast" } }
+                            Icon {
+                                anchors.centerIn: parent
+                                size: 18
+                                name: "drag_pan"
                                 color: Colors.on_surface
                             }
                         }

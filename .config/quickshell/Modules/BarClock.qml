@@ -70,8 +70,8 @@ Rectangle {
             anchors.verticalCenter: parent.verticalCenter
             height: 24
             width: pillRow.implicitWidth + 20
-            restRadius: 12
-            pressedRadius: 6
+            restRadius: height / 2
+            pressedRadius: Motion.shapeExtraSmall
             checkedRadius: Motion.shapeSmall
             checked: !!clock.alarmPopup && clock.alarmPopup.isOpen
             color: Alarm.ringing ? Colors.error : Colors.primary
@@ -183,8 +183,8 @@ Rectangle {
             anchors.verticalCenter: parent.verticalCenter
             height: 24
             width: dateText.implicitWidth + 20
-            restRadius: 12
-            pressedRadius: 6
+            restRadius: height / 2
+            pressedRadius: Motion.shapeExtraSmall
             checkedRadius: Motion.shapeSmall
             checked: !!clock.calendarPopup && clock.calendarPopup.isOpen
             color: checked ? Colors.secondary_container : "transparent"

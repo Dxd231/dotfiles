@@ -148,7 +148,7 @@ Singleton {
     function classify(appId, title) {
         const a = String(appId || "").toLowerCase();
         const t = String(title || "");
-        if (a === "mpv")
+        if (a === "mpv" || a === "m3e-mpv")
             return { kind: "mpv", name: t };
         if (/librewolf|firefox/.test(a)) {
             const page = t.replace(/\s+[—–-]\s+(LibreWolf|Mozilla Firefox)$/, "");

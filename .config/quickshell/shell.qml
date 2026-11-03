@@ -43,6 +43,7 @@ ShellRoot {
         tasksQuickMenu: taskQuickMenu
         immersionPopup: immersionPopup
         ankiPopup: ankiPopup
+        wellbeingPopup: wellbeingPopup
         systemStatusPopup: systemStatusPopup
         volumePopup: volumePopup
         albumPopup: albumPopup
@@ -91,6 +92,13 @@ ShellRoot {
         anchorItem: bar.ankiChip
     }
 
+    WellbeingPopup {
+        id: wellbeingPopup
+        anchorItem: bar.wellbeingChip
+    }
+
+    BreakCard {}
+
     SystemStatusPopup {
         id: systemStatusPopup
         anchorItem: bar.statsChip
@@ -103,6 +111,7 @@ ShellRoot {
 
     MprisPopup {
         id: albumPopup
+        anchorItem: bar.mediaChip
         player: shell.activePlayer
         hasPlayer: !!shell.activePlayer
     }
@@ -126,6 +135,11 @@ ShellRoot {
     Binding {
         target: Session
         property: "blocked"
+        value: lockScreen.locked
+    }
+    Binding {
+        target: Wellbeing
+        property: "locked"
         value: lockScreen.locked
     }
 
@@ -164,6 +178,8 @@ ShellRoot {
 
     Blackboard {}
 
+    DesktopClock {}
+
     MangaReader {}
 
     ClawdFloat { player: shell.activePlayer }
@@ -178,7 +194,6 @@ ShellRoot {
 
     OcrOverlay {}
     OcrCard {}
-    SubOverlay {}
     // OCR: snip a region (auto engine), read the last region again, OCR the clipboard image
     IpcHandler {
         target: "ocr"

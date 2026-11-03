@@ -118,10 +118,23 @@ Rectangle {
                 onToggled: ccCard.cc.toggleSunset()
             }
             QuickTile {
-                id: dndTile
+                id: grayTile
                 Layout.fillWidth: true
                 Layout.preferredWidth: 1
                 appear: ccCard.stage >= 5 ? 1 : 0
+                live: ccCard.live
+                shapeOn: "flower"
+                title: "Grayscale"
+                subtitle: !ccCard.cc ? "Off" : ccCard.cc.grayscaleMode === "gray" ? "Black & white" : ccCard.cc.grayscaleMode === "low" ? "Low colour" : "Off"
+                icon: ccCard.cc && ccCard.cc.grayscaleMode === "low" ? "opacity" : "contrast"
+                on: !!ccCard.cc && ccCard.cc.grayscaleActive
+                onToggled: ccCard.cc.cycleGrayscale()
+            }
+            QuickTile {
+                id: dndTile
+                Layout.fillWidth: true
+                Layout.preferredWidth: 1
+                appear: ccCard.stage >= 6 ? 1 : 0
                 live: ccCard.live
                 shapeOn: "softBurst"
                 title: "Do not disturb"
@@ -134,7 +147,7 @@ Rectangle {
                 id: powerTile
                 Layout.fillWidth: true
                 Layout.preferredWidth: 1
-                appear: ccCard.stage >= 6 ? 1 : 0
+                appear: ccCard.stage >= 7 ? 1 : 0
                 live: ccCard.live
                 shapeOn: "cookie9"
                 title: "Power mode"
@@ -142,19 +155,6 @@ Rectangle {
                 icon: !ccCard.cc ? "eco" : ccCard.cc.currentProfile === "performance" ? "bolt" : ccCard.cc.currentProfile === "power-saver" ? "energy_savings_leaf" : "balance"
                 on: !!ccCard.cc && ccCard.cc.currentProfile !== "balanced"
                 onToggled: ccCard.cc.cyclePowerProfile()
-            }
-            QuickTile {
-                id: awakeTile
-                Layout.fillWidth: true
-                Layout.preferredWidth: 1
-                appear: ccCard.stage >= 7 ? 1 : 0
-                live: ccCard.live
-                shapeOn: "sunny"
-                title: "Keep awake"
-                subtitle: !ccCard.cc || !ccCard.cc.keepAwake ? "Off" : ccCard.cc.inhibitModule && ccCard.cc.inhibitModule.timed ? ccCard.cc.inhibitModule.remainingText : "On"
-                icon: "coffee"
-                on: !!ccCard.cc && ccCard.cc.keepAwake
-                onToggled: ccCard.cc.toggleKeepAwake()
             }
         }
 

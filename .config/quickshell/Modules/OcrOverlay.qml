@@ -523,8 +523,8 @@ PanelWindow {
                             required property var modelData
                             width: modelData.w
                             height: 30
-                            restRadius: 15
-                            pressedRadius: 10
+                            restRadius: height / 2
+                            pressedRadius: Motion.shapeSmall
                             onClicked: win.choice = modelData.k
                             StyledText {
                                 anchors.centerIn: parent

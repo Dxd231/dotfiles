@@ -84,9 +84,12 @@ Singleton {
         else
             start();
     }
-    // current phase back to its full length, stopped
+    // this task's whole session back to the start: first focus phase, full length, no sessions in the
+    // set, stopped. Credit already given to the task (sessions, daily count) stays.
     function reset() {
         running = false;
+        mode = "focus";
+        completedFocus = 0;
         remaining = duration;
         _save();
     }

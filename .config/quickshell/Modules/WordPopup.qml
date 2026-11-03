@@ -6,9 +6,9 @@ import qs
 import qs.Components
 import qs.Services
 
-// The dictionary card for a subtitle word: headword with its reading and pitch contour, how common it is,
-// how it was inflected, a status control and the glossaries from Yomitan. It is an item inside the subtitle
-// overlay's window (SubOverlay places it above the word, or beside the transcript), not a window of its own.
+// The dictionary card for a word (manga bubble, OCR text): headword with its reading and pitch contour, how common it is,
+// how it was inflected, a status control and the glossaries from Yomitan. It is an item inside its host's
+// window (MangaBubbleCard, OcrCard place it by the word), not a window of its own.
 //
 // The header shows at once from the token; only the body waits for the dictionary. `h` is the height the
 // card is springing to, so whatever places the card follows it as the content arrives.
@@ -17,7 +17,7 @@ Item {
 
     // the word: { s, term, reading, status, key }; a snapshot, so a pinned card keeps its word
     property var tok: null
-    // the line the word came from (see SubOverlay.popCtx), for mining
+    // the text the word came from (a manga bubble's ctx), for mining
     property var ctx: null
     property bool shown: false
     property bool pinned: false

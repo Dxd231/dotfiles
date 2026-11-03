@@ -75,9 +75,14 @@ Singleton {
     function _json(text) {
         try { return JSON.parse(text); } catch (e) { return ({}); }
     }
-    // mpv loads the new subtitle itself when its script is reachable
+    // mpv loads the new subtitle itself when its script is reachable. m3e-mpv has no jimaku.lua: it is
+    // handed the file straight away
     function _load(saved) {
-        if (saved && Mpv.connected)
+        if (!saved || !Mpv.connected)
+            return;
+        if (Mpv.isM3e)
+            Mpv.send(["sub-add", saved, "select"]);
+        else
             Mpv.send(["script-message", "jimaku-reload", saved]);
     }
 
@@ -85,7 +90,7 @@ Singleton {
     function fetch() {
         if (path === "")
             return;
-        if (Mpv.connected)
+        if (Mpv.connected && !Mpv.isM3e)
             Mpv.send(["script-message", "jimaku-fetch"]);
         else
             fetchProc.run({ path: path, force: true });

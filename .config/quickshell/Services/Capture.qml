@@ -54,7 +54,6 @@ Singleton {
     property int replaySecs: 60         // how far back the replay buffer reaches
     property string compress: "off"     // what happens to a finished recording: off | smaller | fit
     property int fitMB: 25              // the size "fit" aims under
-    property var lastRegion: null
     readonly property var resolutions: ["native", "1080", "720", "480", "custom"]
     readonly property var fpsList: [30, 60, 100]
     readonly property var codecs: ["h264", "hevc"]
@@ -376,7 +375,8 @@ Singleton {
             return;
         }
         const sc = mm.scale || 1;
-        const sp = mm.specialWorkspace && mm.specialWorkspace.id !== 0 ? mm.specialWorkspace : null;
+        // newer Hyprland lists no special workspace as { name: "", type: "" } without an id
+        const sp = mm.specialWorkspace && Number(mm.specialWorkspace.id) ? mm.specialWorkspace : null;
         const info = { name: mm.name, x: mm.x, y: mm.y, w: Math.round(mm.width / sc), h: Math.round(mm.height / sc), scale: sc,
                        ws: mm.activeWorkspace ? mm.activeWorkspace.id : 1, special: sp ? sp.id : 0, specialName: sp ? String(sp.name).replace(/^special:/, "") : "" };
         info.visible = info.special !== 0 ? info.special : info.ws;
@@ -445,8 +445,6 @@ Singleton {
             _say("Already recording");
             return;
         }
-        if (spec.target === "region")
-            lastRegion = { x: spec.x, y: spec.y, w: spec.w, h: spec.h };
         _saveStore();
         _spec = spec;
         shotMode = photoOnly ? "photo" : mode;
@@ -1437,7 +1435,6 @@ Singleton {
         adapter.compress = compress;
         adapter.replaySecs = replaySecs;
         adapter.fitMB = fitMB;
-        adapter.lastRegion = lastRegion ? lastRegion : ({});
         store.writeAdapter();
     }
     FileView {
@@ -1462,8 +1459,6 @@ Singleton {
             cap.replaySecs = cap.replayLengths.indexOf(adapter.replaySecs) >= 0 ? adapter.replaySecs : 60;
             cap.compress = cap.compresses.indexOf(adapter.compress) >= 0 ? adapter.compress : "off";
             cap.fitMB = cap.fitSizes.indexOf(adapter.fitMB) >= 0 ? adapter.fitMB : 25;
-            const r = adapter.lastRegion;
-            cap.lastRegion = r && r.w > 0 ? r : null;
         }
         JsonAdapter {
             id: adapter
@@ -1482,7 +1477,6 @@ Singleton {
             property string compress: "off"
             property int replaySecs: 60
             property int fitMB: 25
-            property var lastRegion: ({})
         }
     }
 }

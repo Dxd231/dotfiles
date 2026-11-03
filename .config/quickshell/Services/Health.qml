@@ -12,7 +12,7 @@ Singleton {
     id: health
 
     readonly property var checks: [
-        { id: "mpv", label: "mpv socket", ok: Mpv.connected, idle: !Mpv.connected, detail: Mpv.connected ? "Linked" : "No player open" },
+        { id: "mpv", label: "Player", ok: Mpv.connected, idle: !Mpv.connected, detail: Mpv.connected ? "Linked to " + Mpv.app : "No player open" },
         { id: "anki", label: "AnkiConnect", ok: Anki.online, idle: false, detail: Anki.online ? "Online" : "Anki is closed or AnkiConnect is off" },
         { id: "yomitan", label: "Yomitan API", ok: Lexicon.yomitanUp, idle: false, detail: Lexicon.yomitanUp ? "Online" : "LibreWolf is closed or the API is off" },
         { id: "lexicon", label: "Lexicon worker", ok: Lexicon.ready, idle: false, detail: Lexicon.ready ? "Ready" : "Not started" },
