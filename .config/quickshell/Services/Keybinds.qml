@@ -36,7 +36,7 @@ Singleton {
         "left": "←", "right": "→", "up": "↑", "down": "↓",
         "page_up": "PgUp", "page_down": "PgDn", "delete": "Del", "space": "Space",
         "period": ".", "comma": ",", "slash": "/", "tab": "Tab", "print": "PrtSc", "return": "Enter",
-        "home": "Home", "end": "End", "escape": "Esc",
+        "home": "Home", "end": "End", "escape": "Esc", "grave": "`",
         "mouse:272": "Left drag", "mouse:273": "Right drag",
         "mouse_up": "Scroll ↑", "mouse_down": "Scroll ↓",
         "code:20": "−", "code:21": "=",

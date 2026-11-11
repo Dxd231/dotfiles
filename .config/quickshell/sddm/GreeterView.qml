@@ -2,8 +2,8 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
 
-// The shell's LockView (Modules/LockView.qml) as a login screen: the same card with a seconds ring
-// around a rolling clock and the password pill, plus a user chip and a session chip. Authentication
+// The shell's LockView (Modules/LockView.qml) as a login screen: the same card with an analog clock
+// and the password pill, plus a user chip and a session chip. Authentication
 // goes through SDDM instead of PAM.
 FocusScope {
     id: view
@@ -202,29 +202,19 @@ FocusScope {
                         }
                     }
 
-                    // dial: seconds fill the wavy ring around the time
+                    // the M3E analog clock
                     Item {
                         anchors.horizontalCenter: parent.horizontalCenter
                         width: 380
                         height: 380
                         scale: 1 + 0.25 * view.unlockPop
 
-                        WavyRing {
+                        AnalogClock {
                             anchors.fill: parent
-                            thickness: 10
-                            amplitude: view.amp
-                            waves: 18
-                            value: view.unlocking ? 1 : view.seconds / 60
-                            activeColor: view.ringColor
-                            trackColor: view.failed ? Colors.error_container : Colors.secondary_container
-                            Behavior on activeColor { ColorFade {} }
-                        }
-                        RollingDigits {
-                            anchors.centerIn: parent
-                            text: Qt.formatDateTime(view.date, "HH:mm")
-                            pixelSize: 112
-                            letterSpacing: -2
-                            color: Colors.on_surface
+                            date: view.date
+                            pulse: Math.max(0, Math.min(1, (view.amp - 3) / 11))
+                            failed: view.failed
+                            accent: view.unlocking ? Colors.tertiary : Colors.on_secondary_container
                         }
                     }
 
@@ -245,8 +235,8 @@ FocusScope {
                                 anchors.verticalCenter: parent.verticalCenter
                                 width: 28
                                 height: 28
-                                shape: 4
-                                fromShape: 4
+                                shape: "cookie4"
+                                fromShape: "cookie4"
                                 color: Colors.primary
                                 StyledText {
                                     anchors.centerIn: parent
@@ -342,7 +332,7 @@ FocusScope {
                                         anchors.centerIn: parent
                                         width: 22
                                         height: 22
-                                        shape: [1, 5, 4, 2, 0][slot.index % 5]
+                                        shape: ["cookie4", "flower", "clover4", "squircle", "softBurst", "cookie9", "clover8", "sunny"][slot.index % 8]
                                         fromShape: shape
                                         color: view.failed ? Colors.on_error_container : Colors.primary
                                         opacity: slot.active ? 1 : 0

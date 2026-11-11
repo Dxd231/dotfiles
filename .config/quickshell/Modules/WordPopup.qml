@@ -444,7 +444,7 @@ Item {
                                     anchors.centerIn: parent
                                     jp: true
                                     emphasized: true
-                                    font.pixelSize: pop.term.length > 7 ? 26 : 34
+                                    role: pop.term.length > 7 ? "headlineSmall" : "headlineLarge"
                                     color: glyph.current ? Colors.on_secondary_container : Colors.on_surface
                                     text: glyph.modelData
                                 }
@@ -681,14 +681,14 @@ Item {
                     StyledText {
                         text: "Sentence"
                         color: Colors.on_surface_variant
-                        font.pixelSize: 12
-                        font.bold: true
+                        role: "bodySmall"
+                        emphasized: true
                     }
                     Item { Layout.fillWidth: true }
                     StyledText {
                         text: "before"
                         color: Colors.on_surface_variant
-                        font.pixelSize: 12
+                        role: "bodySmall"
                     }
                     IconButton {
                         size: "xs"
@@ -705,7 +705,7 @@ Item {
                     StyledText {
                         text: "after"
                         color: Colors.on_surface_variant
-                        font.pixelSize: 12
+                        role: "bodySmall"
                         Layout.leftMargin: 6
                     }
                     IconButton {
@@ -739,8 +739,8 @@ Item {
                         text: modelData.text
                         wrapMode: Text.Wrap
                         color: modelData.i === spanBox.line ? Colors.on_surface : Colors.on_surface_variant
-                        font.pixelSize: 14
-                        font.bold: modelData.i === spanBox.line
+                        role: "bodyMedium"
+                        emphasized: modelData.i === spanBox.line
                         transform: Translate { y: (1 - ln.r) * (ln.modelData.i < spanBox.line ? -10 : 10) }
                     }
                 }
@@ -900,7 +900,7 @@ Item {
                                 StyledText {
                                     jp: true
                                     emphasized: cell.inWord
-                                    font.pixelSize: 26
+                                    role: "headlineSmall"
                                     color: cell.inWord ? Colors.primary : Colors.on_surface_variant
                                     text: cell.modelData
                                 }

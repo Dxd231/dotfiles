@@ -10,12 +10,14 @@ OUT="${1:-$HOME/.cache/quickshell-sddm/theme}"
 rm -rf "$OUT"; mkdir -p "$OUT/state"
 
 for c in WavyRing MorphShape LoadingIndicator RollingDigits Icon Elevation Spring Fade ColorFade \
-         StyledText IconButton StateLayer Clickable ShapeBadge Appear ShapeField; do
+         StyledText IconButton StateLayer Clickable ShapeBadge Appear ShapeField Backdrop AnalogClock SpringValue; do
     grep -v '^import qs' "$SHELL_DIR/Components/$c.qml" > "$OUT/$c.qml"
 done
 for s in Motion Typography Shapes; do
     cp "$SHELL_DIR/$s.qml" "$OUT/$s.qml"
 done
+# the greeter can't read ~/.local/share/fonts (where Google Sans Flex lives), so keep static Google Sans
+sed -i 's/property string fontSet: "flex"/property string fontSet: "classic"/' "$OUT/Typography.qml"
 cp "$SRC"/Main.qml "$SRC"/GreeterView.qml "$SRC"/metadata.desktop "$SRC"/theme.conf "$OUT/"
 
 python3 - "$SHELL_DIR/Components/icons.json" "$OUT/IconPaths.qml" <<'PY'

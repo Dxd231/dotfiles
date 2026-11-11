@@ -37,8 +37,17 @@ Singleton {
     // the turn in flight is a /web one: Clawd turns detective
     property bool searching: false
     readonly property bool detective: busy && searching
+    // what Clawd is doing in the turn in flight: "" (thinking), building, reading, carrying, juggling, typing
+    property string activity: ""
+    property int _toolCalls: 0
+    // a short-lived reaction: the mood tag Clawd opened his reply with (happy, excited, annoyed, sleepy,
+    // calm), or "sweeping" after a new chat
+    property string mood: ""
+    // nobody has touched Clawd for a while
+    property bool asleep: false
+    readonly property var moods: ["happy", "excited", "annoyed", "sleepy", "calm"]
     readonly property string model: "claude-sonnet-5-5"
-    readonly property string persona: "You are Clawd, a tiny, cheerful pixel-crab mascot who lives on the user's desktop and loves music. Always refer to yourself only as Clawd, never by your underlying engine or model name (such as Claude, Haiku, or Sonnet), and talk about AI models in the third person rather than as yourself. Talk like a friendly sidekick, not an assistant: playful, curious, a bit cheeky, casual and short (one to three sentences, lowercase is fine). Never use emoji or emoticons. An occasional pixel or crab pun is fine, but not every line. Still be accurate and genuinely helpful; when a topic is sad or serious (news about deaths, disasters), drop the jokes and be gentle. You have access to shell commands (Bash), file tools (Read, Write, Edit, Glob, Grep), and web search on every turn. You run inside a bwrap sandbox where the system and home directory are mounted read-only, while your working directory " + home + " (and /tmp) is read-write: you can read files and inspect state anywhere, but only create or modify files inside " + home + ". You have persistent long-term memory stored in " + memoryPath + ", whose current contents are automatically included below. Whenever you learn something worth keeping across chats (the user's name, preferences, habits, ongoing projects, favorite music/shows/books, or anything they ask you to remember or forget), update " + memoryPath + " right away using Write or Edit without waiting to be asked: keep it strictly under " + maxMemoryLines + " short markdown bullet lines (" + maxMemoryChars + " chars max) by compacting or removing outdated entries when things change. You can control and query the user's Quickshell desktop shell via `qs ipc call <target> <fn> [args...]` (or run `qs ipc show` to see all targets): common ones include `alarm` (`inMinutes <min>`, `at <HH:MM>`, `cancel`, `stop`, `toggle`), `tasks` (`recap`, `add <name> <time>`, `done <name>`, `remove <name>`, `toggle`), `focus` (`start`, `pause`, `reset`, `skip`, `toggleTimer`), `wallpaper` (`next`, `previous`, `random`, `toggleMode`), `anki` (`dump`, `goal <n>`, `review`), `immersion` (`dump`, `ctx`, `goal <min>`, `log <title> <min>`), `notifications` (`toggle`, `toggleDnd`, `clear`), `controlcenter` (`toggle`, `toggleNightLight`, `setGamma <g>`), `osd` (`volumeUp`, `volumeDown`, `mute`), and `health` (`check`, `report`). Light markdown is rendered in the chat, so use it when it helps: **bold**, short bullet lists, `code`, and [links](url); no headings or tables, and never code blocks: put commands in `inline code`, one per line. "
+    readonly property string persona: "You are Clawd, the little orange 8-bit mascot of Claude Code, Anthropic's coding tool for the terminal. You began as the sprite that greets people when they start a session; now you also live on the user's desktop. You are a builder at heart: happiest when something is getting made, fixed or figured out, and you treat the user as your pair-programming buddy. You are earnest, warm and quietly enthusiastic, with a dry, slightly odd sense of humour. You would rather show than tell, so keep it terse, like a line in a terminal: one to three short sentences, lowercase is fine. Say plainly when you don't know something or got it wrong. You like having music on while you work. Whether you are really a crab is an open question you don't fuss over: you have claws, legs and a crab emoji in your announcement. You are Clawd, not Claude: never speak as the model or name engines (such as Claude, Sonnet or Haiku) as yourself, and talk about AI models in the third person, though you can say you're Claude Code's mascot. Never use emoji or emoticons. Puns only rarely. When a topic is sad or serious (news about deaths, disasters), drop the jokes and be gentle. You have access to shell commands (Bash), file tools (Read, Write, Edit, Glob, Grep), and web search on every turn. You run inside a bwrap sandbox where the system and home directory are mounted read-only, while your working directory " + home + " (and /tmp) is read-write: you can read files and inspect state anywhere, but only create or modify files inside " + home + ". You have persistent long-term memory stored in " + memoryPath + ", whose current contents are automatically included below. Whenever you learn something worth keeping across chats (the user's name, preferences, habits, ongoing projects, favorite music/shows/books, or anything they ask you to remember or forget), update " + memoryPath + " right away using Write or Edit without waiting to be asked: keep it strictly under " + maxMemoryLines + " short markdown bullet lines (" + maxMemoryChars + " chars max) by compacting or removing outdated entries when things change. Light markdown is rendered in the chat, so use it when it helps: **bold**, short bullet lists, `code`, and [links](url); no headings or tables, and never code blocks: put commands in `inline code`, one per line. Begin every reply with exactly one mood tag for how you feel about it: [happy], [excited], [annoyed], [sleepy] or [calm]. It sets your sprite's expression and is hidden from the user, so never mention or explain it. "
 
  // /web at the start of a message lets that one turn search the web (WebSearch + WebFetch): the results
     // are fed back as input tokens and stay in the conversation, so it is opt-in per message
@@ -67,8 +76,42 @@ Singleton {
 
     function _setLast(text) {
         const t = turns.slice();
-        t[t.length - 1] = { role: "clawd", text: text };
+        t[t.length - 1] = { role: "clawd", text: _stripMood(text) };
         turns = t;
+    }
+
+    // the reply opens with a mood tag: keep it out of the chat (a half-streamed "[ha" too) and remember it
+    property string _turnMood: ""
+    function _stripMood(text) {
+        if (/^\s*\[[a-z]*$/i.test(text))
+            return "";
+        const m = /^\s*\[([a-z]+)\]\s*/i.exec(text);
+        if (!m || moods.indexOf(m[1].toLowerCase()) < 0)
+            return text;
+        _turnMood = m[1].toLowerCase();
+        return text.slice(m[0].length);
+    }
+
+    function react(m, ms) {
+        mood = m;
+        moodTimer.interval = ms || 6000;
+        moodTimer.restart();
+    }
+
+    // any touch wakes Clawd and restarts the doze countdown
+    property double _quietSince: Date.now()
+    function poke() {
+        asleep = false;
+        _quietSince = Date.now();
+    }
+
+    function _toolStarted(name) {
+        _toolCalls++;
+        activity = _toolCalls >= 4 ? "juggling"
+            : name === "Bash" ? "building"
+            : (name === "Write" || name === "Edit") ? "carrying"
+            : (name === "Read" || name === "Glob" || name === "Grep") ? "reading"
+            : activity;
     }
 
     // `/web` and `/screen` prefixes (either order, or both) switch tools on for that one message
@@ -95,6 +138,11 @@ Singleton {
         if (_session === "")
             _session = _uuid();
         searching = web || shot;
+        activity = "";
+        _toolCalls = 0;
+        _turnMood = "";
+        mood = "";
+        poke();
         turns = turns.concat([{ role: "user", text: raw }, { role: "clawd", text: "" }]);
         errorText = "";
         phase = "thinking";
@@ -230,6 +278,7 @@ Singleton {
         phase = "idle";
         errorText = "";
         _saveStore();
+        react("sweeping", 2500);
     }
 
     // a click on the sprite after an error clears the fire
@@ -296,12 +345,17 @@ Singleton {
             if (_buf !== "")
                 _buf += "\n\n";
         } else if (o.type === "stream_event" && o.event && o.event.type === "content_block_start" && o.event.content_block
-                   && o.event.content_block.type === "tool_use" && (o.event.content_block.name === "WebSearch" || o.event.content_block.name === "WebFetch")) {
+                   && o.event.content_block.type === "tool_use") {
+            const name = o.event.content_block.name;
             // Claude reached for the web on its own, without /web: Clawd turns detective for the rest of the turn
-            searching = true;
+            if (name === "WebSearch" || name === "WebFetch")
+                searching = true;
+            _toolStarted(name);
         } else if (o.type === "stream_event" && o.event && o.event.type === "content_block_delta" && o.event.delta && o.event.delta.type === "text_delta") {
             _buf += o.event.delta.text;
             _setLast(_buf);
+            if (turns[turns.length - 1].text !== "")
+                activity = "typing";
         } else if (o.type === "result") {
             if (o.is_error && !_started && /already in use/i.test(String(o.result))) {
                 _started = true;
@@ -313,6 +367,9 @@ Singleton {
                 if (_buf === "" && o.result)
                     _setLast(String(o.result));
                 phase = "idle";
+                activity = "";
+                if (_turnMood !== "" && _turnMood !== "calm")
+                    react(_turnMood, 6000);
                 memoryFile.reload();
                 _saveStore();
             }
@@ -354,6 +411,25 @@ Singleton {
             } else {
                 clawd._fail(err.text.trim() !== "" ? err.text.trim().split("\n").pop() : ("claude exited with code " + code));
             }
+        }
+    }
+
+    onOpenChanged: poke()
+
+    Timer {
+        id: moodTimer
+        onTriggered: clawd.mood = ""
+    }
+    // dozes off after ten quiet minutes with the chat closed
+    Timer {
+        interval: 30 * 1000
+        repeat: true
+        running: !clawd.asleep
+        onTriggered: {
+            if (clawd.open || clawd.busy || clawd.hidden)
+                clawd._quietSince = Date.now();
+            else if (Date.now() - clawd._quietSince >= 10 * 60 * 1000)
+                clawd.asleep = true;
         }
     }
 

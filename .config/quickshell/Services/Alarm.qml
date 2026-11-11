@@ -53,13 +53,19 @@ Singleton {
         _stopRinging();
         _save();
     }
+    // stopped or snoozed by hand (panel, time pill, notification): the ring's notification goes away.
+    // A ring nobody answered (giveUp) keeps it up, so a missed alarm still shows.
+    signal answered()
+
     function stop() {
         Sound.stop();
         cancel();
+        answered();
     }
     function snooze(minutes) {
         _stopRinging();
         _arm(Date.now() + (minutes || 5) * 60000, "timer");
+        answered();
     }
 
     // action ids: "alarm:stop" / "alarm:snooze"; false when it isn't ours

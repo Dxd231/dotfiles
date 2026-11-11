@@ -175,7 +175,9 @@ def guess(path):
     name = re.sub(r"\s[-–]\s*\d{1,3}(?:v\d)?(?=\s|$).*$", "", name).strip(" -–.")
     folders = [clean(p) for p in os.path.dirname(path).split("/") if p]
     if len(name) < 3 and folders:
-        name = re.sub(r"(?:^|[\s\-–]+)(?:S|Season\s*)\d{1,2}$", "", folders[-1], flags=re.I).strip() or folders[-1]
+        # skip "Season 3" style folders: the show is the folder above
+        named = [f for f in folders if not re.fullmatch(r"(?:S|Season\s*)\d{1,2}|Specials?", f, re.I)]
+        name = re.sub(r"(?:^|[\s\-–]+)(?:S|Season\s*)\d{1,2}$", "", (named or folders)[-1], flags=re.I).strip()
     return name, ep
 
 

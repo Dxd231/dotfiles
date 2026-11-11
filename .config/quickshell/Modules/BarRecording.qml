@@ -20,8 +20,16 @@ BarChip {
     checked: true
     clip: true
     acceptedButtons: Qt.LeftButton | Qt.RightButton
-    implicitWidth: on ? row.implicitWidth + 24 : 0
-    Behavior on implicitWidth { Spring {} }
+    // only the chip's arrival and departure springs; the row's own parts (digits, status text) animate
+    // themselves and the pill follows them
+    readonly property real present: presentSpring.value
+    SpringValue {
+        id: presentSpring
+        target: chip.on ? 1 : 0
+        stiffness: 380
+        ratio: 0.8
+    }
+    implicitWidth: Math.max(0, (row.implicitWidth + 24) * present)
     onClicked: mouse => {
         if (mouse.button === Qt.RightButton)
             Capture.pauseRecording();
@@ -45,9 +53,14 @@ BarChip {
                 anchors.fill: parent
                 // the mark and the pause glyph trade places, rather than one popping over the other
                 opacity: Capture.recPaused ? 0 : 1
-                scale: Capture.recPaused ? 0.4 : 1
+                scale: dotScale.value
                 Behavior on opacity { Fade {} }
-                Behavior on scale { Spring { speed: "fast" } }
+                SpringValue {
+                    id: dotScale
+                    target: Capture.recPaused ? 0.4 : 1
+                    stiffness: 800
+                    ratio: 0.6
+                }
             ShapeBadge {
                 id: dot
                 anchors.centerIn: parent
@@ -70,9 +83,14 @@ BarChip {
             Icon {
                 anchors.centerIn: parent
                 opacity: Capture.recPaused ? 1 : 0
-                scale: Capture.recPaused ? 1 : 0.4
+                scale: pauseScale.value
                 Behavior on opacity { Fade {} }
-                Behavior on scale { Spring { speed: "fast" } }
+                SpringValue {
+                    id: pauseScale
+                    target: Capture.recPaused ? 1 : 0.4
+                    stiffness: 800
+                    ratio: 0.6
+                }
                 size: 16
                 name: "pause"
                 color: chip.contentColor
@@ -84,7 +102,7 @@ BarChip {
             visible: opacity > 0
             width: implicitWidth * Math.max(0, opacity)
             Behavior on opacity { Fade {} }
-            pixelSize: 14
+            role: "labelLarge"
             color: chip.contentColor
             text: chip.clock(Capture.elapsed)
         }
@@ -93,6 +111,8 @@ BarChip {
             anchors.verticalCenter: parent.verticalCenter
             opacity: Capture.recStopping || !Capture.recReady ? 1 : 0
             visible: opacity > 0
+            width: implicitWidth * Math.max(0, opacity)
+            clip: true
             Behavior on opacity { Fade {} }
             role: "labelLarge"
             emphasized: true

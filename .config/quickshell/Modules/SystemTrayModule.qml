@@ -17,15 +17,25 @@ Rectangle {
     implicitHeight: 32
     // the pill opens as the first icon turns up and closes after the last one leaves, the icons springing
     // the width in between
-    property real _w: itemRepeater.count > 0 ? items.implicitWidth + 4 : 0
-    Behavior on _w { Spring {} }
+    readonly property real _w: trayW.value
+    SpringValue {
+        id: trayW
+        target: itemRepeater.count > 0 ? items.implicitWidth + 4 : 0
+        stiffness: 380
+        ratio: 0.8
+    }
     implicitWidth: Math.max(0, _w)
     radius: Motion.shapeLarge
     color: Colors.surface_container_high
     opacity: itemRepeater.count > 0 ? 1 : 0
-    scale: itemRepeater.count > 0 ? 1 : 0.8
+    scale: trayScale.value
+    SpringValue {
+        id: trayScale
+        target: itemRepeater.count > 0 ? 1 : 0.8
+        stiffness: 800
+        ratio: 0.6
+    }
     Behavior on opacity { Fade {} }
-    Behavior on scale { Spring { speed: "fast" } }
     visible: opacity > 0 || _w > 0.5
     clip: true
 
@@ -55,8 +65,13 @@ Rectangle {
                 checked: menuOpen
                 checkedRadius: Motion.shapeSmall
                 color: checked ? Colors.secondary_container : "transparent"
-                scale: pressed ? 0.88 : hovered ? 1.12 : 1
-                Behavior on scale { Spring { speed: "fast" } }
+                scale: itemScale.value
+                SpringValue {
+                    id: itemScale
+                    target: trayItem.pressed ? 0.88 : trayItem.hovered ? 1.12 : 1
+                    stiffness: 800
+                    ratio: 0.6
+                }
                 acceptedButtons: Qt.LeftButton | Qt.RightButton
                 onClicked: mouse => {
                     if (mouse.button === Qt.RightButton && modelData.hasMenu) {

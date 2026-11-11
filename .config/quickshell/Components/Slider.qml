@@ -16,6 +16,8 @@ Item {
     property string valueText: Math.round((value - from) / (to - from) * 100)
     property color activeColor: Colors.primary
     property color inactiveColor: Colors.secondary_container
+    property color bubbleColor: Colors.inverse_surface
+    property color bubbleTextColor: Colors.inverse_on_surface
 
     readonly property bool hovered: mouse.containsMouse && enabled
     readonly property bool pressed: mouse.pressed && enabled
@@ -140,7 +142,7 @@ Item {
         x: slider._handleX - width / 2
         anchors.bottom: parent.top
         anchors.bottomMargin: 4
-        color: Colors.inverse_surface
+        color: slider.bubbleColor
         Behavior on opacity { Fade {} }
         Behavior on scale { Spring {} }
 
@@ -149,7 +151,7 @@ Item {
             anchors.centerIn: parent
             role: "labelLarge"
             text: slider.valueText
-            color: Colors.inverse_on_surface
+            color: slider.bubbleTextColor
         }
     }
 

@@ -5,16 +5,20 @@ import Quickshell
 import Quickshell.Hyprland
 import Quickshell.Io
 import Quickshell.Wayland
+import Quickshell.Widgets
 import qs
 import qs.Components
+import qs.Services
 
 // Dock as an M3 Expressive floating toolbar with the launcher as its paired filled button.
 // Layout: [launcher] [pinned apps] [other open apps] [special-workspace windows].
-// Left click focuses/cycles/launches, middle click closes, right click pins/unpins.
+// Left click focuses/cycles/launches, middle click closes, right click opens the app menu (DockWindowPicker).
 Scope {
     id: dockRoot
 
     property var launcher: null
+    // the dock menu's "Show all windows" opens it in app mode
+    property var missionControl: null
 
     property var activeWorkspace: Hyprland.workspaces.values.find(w => w.active)
 
@@ -173,6 +177,9 @@ Scope {
     Component.onCompleted: {
         dockRoot.syncModel()
         startupSync.start()
+        if (dockRoot.desktopMode)
+            dockRoot.dockPinned = true
+        Desktop.dockReserve = dockRoot.reserve
     }
 
     // Bumped whenever the desktop-entry database changes underneath us.
@@ -218,6 +225,11 @@ Scope {
         target: DesktopEntries.applications
         function onObjectInsertedPost() { entriesChanged.restart() }
         function onObjectRemovedPost() { entriesChanged.restart() }
+    }
+    // a palette change rewrote a generated icon, or a late install's icon turned up
+    Connections {
+        target: AppIcons
+        function onRevChanged() { dockRoot.desktopEntriesTick++ }
     }
 
     function normalizeAddress(addr) {
@@ -376,11 +388,8 @@ Scope {
     function _iconForApp(rawAppId, t, windowTitle) {
 
         function resolveIcon(iconName) {
-            if (!iconName || typeof iconName !== "string" || iconName === "") return ""
-            if (iconName.startsWith("/") || iconName.startsWith("file://")) {
-                return iconName
-            }
-            return Quickshell.iconPath(iconName, true) || ""
+            if (!iconName || typeof iconName !== "string") return ""
+            return AppIcons.url(iconName)
         }
 
         const raw = String(rawAppId).trim()
@@ -521,7 +530,8 @@ Scope {
     // Dock layout, like macOS:   [ pinned apps ] | [ open windows ] | [ special workspace ]
     //   - pinned: one icon per app, always there, stable order (right-click any icon to pin / unpin)
     //   - open windows: every window of an app that isn't pinned, sorted by workspace as before
-    //   - special workspace: windows living in special:* workspaces
+    //   - special workspace: windows living in special:* workspaces (scratchpads); minimized windows are parked
+    //     on special:min too, but they stay on their app's icon
     // A separator is only drawn between two groups that both have something in them.
     //
     // Pins are saved as [{ id: "firefox", raw: "firefox" }]: `id` is the lower-cased window class
@@ -557,6 +567,10 @@ Scope {
         return String(t?.workspace?.name ?? "").startsWith("special:")
     }
 
+    function isMinimized(t) {
+        return !!t && Desktop.isMinimized(t.address)
+    }
+
     function isPinned(id) {
         if (!id) return false
         const clean = String(id).toLowerCase().replace(/\.desktop$/, "")
@@ -583,6 +597,96 @@ Scope {
             const pClean = String(p.id || "").toLowerCase().replace(/\.desktop$/, "")
             return pClean !== clean && p.id !== id
         })
+        dockRoot.savePins()
+    }
+
+    // ---- drag to reorder: a pin or an open app is picked up and shown as a ghost under the pointer; buildItems()
+    // previews the drop by moving the dragged item (never removing it, so its handler keeps the grab).
+    // A pin dragged up off the dock is removed on release. Pins and open apps cross the group edge both ways:
+    // an open app dropped among the pins is pinned there, a running pin dropped among the open apps is unpinned
+    // (previewed where its windows will sit). The edge has hysteresis so the item doesn't flip back and forth.
+    property string dragKey: ""
+    property string dragKind: ""
+    property string dragId: ""
+    property string dragRaw: ""
+    property string dragIcon: ""
+    property int dragIndex: -1
+    property bool dragOut: false
+    // the dragged item can change group: a pin needs a window to live among the open apps, an app needs an icon
+    // that resolves without its window (what a pin is drawn from)
+    property bool dragCanCross: false
+    property real ghostX: 0
+    property real ghostY: 0
+    readonly property real cellStep: 60 // 56 px cell + 4 px spacing
+
+    function visiblePins() {
+        return dockRoot.pinned.filter(p => p && dockRoot.hasProperIcon(p.raw || p.id))
+    }
+
+    function dragBegin(cell) {
+        dockWindowPicker.cancelPeek()
+        dockWindowPicker.close()
+        dockRoot.dragKind = cell.isPin ? "pin" : "app"
+        dockRoot.dragId = cell.appKey
+        let raw = cell.isPin ? String(cell.modelData.raw || cell.appKey)
+            : (cell.entry?.id ? String(cell.entry.id).replace(/\.desktop$/, "") : cell.rawAppId)
+        if (!cell.isPin && !dockRoot.hasProperIcon(raw))
+            raw = dockRoot.hasProperIcon(cell.appKey) ? cell.appKey : ""
+        dockRoot.dragRaw = raw
+        dockRoot.dragCanCross = cell.isPin ? cell.running : raw !== "" && !dockRoot.isPinned(cell.appKey)
+        dockRoot.dragIcon = cell.iconSource
+        dockRoot.dragIndex = cell.isPin ? dockRoot.visiblePins().findIndex(p => String(p.id).toLowerCase() === cell.appKey) : -1
+        dockRoot.dragOut = false
+        dockRoot.dragKey = String(cell.modelData.key)
+    }
+
+    function dragMove(scenePos) {
+        if (dockRoot.dragKey === "") return
+        const g = dockMouseArea.mapFromItem(null, scenePos.x, scenePos.y)
+        dockRoot.ghostX = g.x
+        // the ghost stays inside the layer window (toolbar + margin + headroom)
+        dockRoot.ghostY = Math.max(-dockMouseArea.y + 24, Math.min(dockMouseArea.height - 28, g.y))
+        const p = list.contentItem.mapFromItem(null, scenePos.x, scenePos.y)
+        const t = toolbar.mapFromItem(null, scenePos.x, scenePos.y)
+        const others = dockRoot.visiblePins().filter(q => q.id !== dockRoot.dragId).length
+        // pin slots start after the launcher cell; slot i is centred at step * (i + 1) + 28
+        const slot = Math.max(0, Math.min(others, Math.round((p.x - dockRoot.cellStep - 28) / dockRoot.cellStep)))
+        if (dockRoot.dragKind === "pin")
+            dockRoot.dragOut = t.y < -40
+        // group edge: the last pin slot (others) spans [step * (others + 1), + 56). Outside the pins, the item
+        // joins them once the pointer passes that slot's centre; inside, it leaves past the slot's right edge
+        const lastSlot = dockRoot.cellStep * (others + 1)
+        const inPins = !dockRoot.dragCanCross || p.x < lastSlot + (dockRoot.dragIndex >= 0 ? 56 : 28)
+        dockRoot.dragIndex = inPins ? slot : -1
+    }
+
+    function dragEnd() {
+        console.log("DOCKDBG dragEnd", dockRoot.dragKey, dockRoot.dragIndex, dockRoot.dragOut)
+        if (dockRoot.dragKey === "") return
+        const kind = dockRoot.dragKind, id = dockRoot.dragId, raw = dockRoot.dragRaw
+        const idx = dockRoot.dragIndex, out = dockRoot.dragOut
+        dockRoot.dragKey = ""
+        dockRoot.dragOut = false
+        dockRoot.dragIndex = -1
+        if (kind === "pin" && (out || idx < 0)) {
+            dockRoot.unpin(id)
+            return
+        }
+        if (idx < 0) return
+        const shown = dockRoot.visiblePins()
+        const hidden = dockRoot.pinned.filter(p => !shown.includes(p))
+        let order
+        if (kind === "pin") {
+            const me = shown.find(p => p.id === id)
+            if (!me) return
+            order = shown.filter(p => p !== me)
+            order.splice(Math.min(idx, order.length), 0, me)
+        } else {
+            if (dockRoot.isPinned(id) || (!dockRoot.hasProperIcon(raw) && !dockRoot.hasProperIcon(id))) return
+            order = shown.slice()
+            order.splice(Math.min(idx, order.length), 0, { id: id, raw: raw })
+        }
+        dockRoot.pinned = order.concat(hidden)
         dockRoot.savePins()
     }
 
@@ -617,14 +721,15 @@ Scope {
         command: ["sh", "-c", "d=\"${XDG_STATE_HOME:-$HOME/.local/state}/quickshell\"; mkdir -p \"$d\" && printf %s \"$1\" > \"$d/dock-pinned.json\"", "sh", payload]
     }
 
-    // all non-special windows of an app (used by pinned icons)
+    // all non-special windows of an app (used by pinned icons); minimized ones count too, so an app whose
+    // only window is parked keeps its running dot
     function windowsFor(id) {
         dockRoot.itemsTick
         dockRoot.wsTick
         const out = []
         for (let i = 0; i < dockModel.count; i++) {
             const t = dockModel.get(i).toplevelRef
-            if (t && !dockRoot.isSpecial(t) && dockRoot.isGenuineWindow(t) && dockRoot.appKey(t) === id)
+            if (t && (!dockRoot.isSpecial(t) || dockRoot.isMinimized(t)) && dockRoot.isGenuineWindow(t) && dockRoot.appKey(t) === id)
                 out.push(t)
         }
         return out
@@ -634,7 +739,11 @@ Scope {
         dockRoot.itemsTick
         dockRoot.wsTick
         dockRoot.desktopEntriesTick
-        const pins = dockRoot.pinned
+        // a running pin dragged among the open apps is laid out as unpinned (its own item, keyed as a pin, takes
+        // the app's place so the dragged delegate survives)
+        const unpinKey = dockRoot.dragKey !== "" && dockRoot.dragKind === "pin" && dockRoot.dragIndex < 0
+            && !dockRoot.dragOut ? dockRoot.dragKey : ""
+        const pins = dockRoot.pinned.filter(p => "pin:" + p.id !== unpinKey)
         const pinIds = new Set(pins.map(p => p.id))
 
         const left = []
@@ -656,7 +765,7 @@ Scope {
             const effectiveTitle = String(t.title || t.lastIpcObject?.title || t.lastIpcObject?.initialTitle || "").trim()
             if (!dockRoot.hasProperIcon(rawId, t, effectiveTitle)) continue
 
-            if (dockRoot.isSpecial(t)) {
+            if (dockRoot.isSpecial(t) && !dockRoot.isMinimized(t)) {
                 right.push({ key: "win:" + t.address, kind: "win", toplevel: t })
             } else {
                 const key = dockRoot.appKey(t)
@@ -680,6 +789,30 @@ Scope {
         }
 
         const middle = unpinnedKeys.map(k => unpinnedMap.get(k))
+        if (unpinKey !== "") {
+            const at = middle.findIndex(x => "pin:" + x.id === unpinKey)
+            const me = dockRoot.pinned.find(p => "pin:" + p.id === unpinKey)
+            const item = me ? { key: unpinKey, kind: "pin", id: me.id, raw: me.raw } : null
+            // its windows didn't make an open-app item: keep it in the list anyway, it holds the pointer grab
+            if (item)
+                at !== -1 ? middle.splice(at, 1, item) : middle.unshift(item)
+        }
+
+        // drag preview: move the dragged item to where it would land
+        if (dockRoot.dragKey !== "") {
+            const dk = dockRoot.dragKey
+            const li = left.findIndex(x => x.key === dk)
+            if (li !== -1 && dockRoot.dragIndex >= 0) {
+                const moved = left.splice(li, 1)[0]
+                left.splice(Math.min(dockRoot.dragIndex, left.length), 0, moved)
+            } else {
+                const mi = middle.findIndex(x => x.key === dk)
+                if (mi !== -1 && dockRoot.dragIndex >= 0) {
+                    const moved = middle.splice(mi, 1)[0]
+                    left.splice(Math.min(dockRoot.dragIndex, left.length), 0, moved)
+                }
+            }
+        }
 
         const out = []
         // App Launcher anchor at far left
@@ -697,6 +830,39 @@ Scope {
 
         for (const r of right) out.push(r)
 
+        // Downloads stack (macOS-like), always last
+        if (Downloads.dir !== "") {
+            if (out.length > 1)
+                out.push({ key: "sep:3", kind: "sep" })
+            out.push({ key: "stack", kind: "stack" })
+        }
+
+        return dockRoot.keepItems(out)
+    }
+
+    // Quickshell 0.3.2's ScriptModel only matches rows by `key` while the objects are identical; a fresh object
+    // makes it overwrite every following row's modelData in place, so a held icon turned into a separator or
+    // another app mid-drag and lost its press. Items that didn't change are handed back as the same object, so
+    // the model moves rows instead. Mutated in place (like _memo), so reading it creates no binding dependency.
+    readonly property var _itemCache: ({})
+    function sameItem(a, b) {
+        for (const k of ["kind", "id", "raw", "toplevel"])
+            if (a[k] !== b[k]) return false
+        const aw = a.wins ?? [], bw = b.wins ?? []
+        return aw.length === bw.length && aw.every((w, i) => w === bw[i])
+    }
+    function keepItems(list) {
+        const cache = dockRoot._itemCache
+        const seen = new Set()
+        const out = list.map(it => {
+            seen.add(it.key)
+            const old = cache[it.key]
+            if (old && dockRoot.sameItem(old, it)) return old
+            cache[it.key] = it
+            return it
+        })
+        for (const k of Object.keys(cache))
+            if (!seen.has(k)) delete cache[k]
         return out
     }
 
@@ -713,15 +879,24 @@ Scope {
     // ---- actions
     function focusToplevel(t) {
         if (!t) return
+        // a minimized window goes back to where it came from instead of showing its parking workspace
+        if (dockRoot.isMinimized(t)) {
+            Desktop.restore(dockRoot.normalizeAddress(String(t.address)))
+            return
+        }
         const active = dockRoot.activeWorkspace
         if (t.workspace && active && t.workspace.id !== active.id)
             t.workspace.activate()
         t.wayland?.activate()
     }
 
-    // clicking a pinned app that's already focused cycles through its windows
-    function targetFor(wins) {
-        if (wins.length === 0) return null
+    // clicking a pinned app that's already focused cycles through its visible windows; when every window
+    // is minimized, the one minimized last comes back
+    function targetFor(all) {
+        if (all.length === 0) return null
+        const wins = all.filter(w => !dockRoot.isMinimized(w))
+        if (wins.length === 0)
+            return all.reduce((a, b) => Desktop.minimizedAt(b.address) > Desktop.minimizedAt(a.address) ? b : a)
         const ai = wins.findIndex(w => w.activated)
         if (ai !== -1) return wins[(ai + 1) % wins.length]
         const active = dockRoot.activeWorkspace
@@ -746,6 +921,40 @@ Scope {
             }
         }
         if (raw) Quickshell.execDetached([String(raw).replace(/\.desktop$/, "")])
+    }
+
+    // ---- launch feedback: a pinned app that was started shows a loading shape until its first window maps
+    // (or 10 s pass). Mutated in place, read through launchTick.
+    readonly property var launching: ({})
+    property int launchTick: 0
+    function markLaunching(key) {
+        if (!key) return
+        dockRoot.launching[key] = Date.now()
+        dockRoot.launchTick++
+        launchSweep.start()
+    }
+    function isLaunching(key) {
+        dockRoot.launchTick
+        return !!key && dockRoot.launching[key] !== undefined
+    }
+    function settleLaunching() {
+        const now = Date.now()
+        let changed = false
+        for (const k of Object.keys(dockRoot.launching)) {
+            if (dockRoot.windowsFor(k).length > 0 || now - dockRoot.launching[k] > 10000) {
+                delete dockRoot.launching[k]
+                changed = true
+            }
+        }
+        if (changed) dockRoot.launchTick++
+        if (Object.keys(dockRoot.launching).length === 0) launchSweep.stop()
+    }
+    onItemsTickChanged: settleLaunching()
+    Timer {
+        id: launchSweep
+        interval: 1000
+        repeat: true
+        onTriggered: dockRoot.settleLaunching()
     }
 
     function toggleLauncher() {
@@ -785,6 +994,7 @@ Scope {
         dockWindowPicker.close()
         const wins = dockRoot.windowsFor(p.id)
         if (wins.length === 0) {
+            dockRoot.markLaunching(p.id)
             dockRoot.launchApp(p.raw, p.id)
         } else {
             dockRoot.focusToplevel(dockRoot.targetFor(wins))
@@ -798,6 +1008,19 @@ Scope {
     property bool dockPinned: false
     property bool hoverToReveal: true
 
+    // desktop mode keeps the dock up (it holds the minimized windows), then the old choice comes back
+    property bool pinnedBeforeDesktop: false
+    readonly property bool desktopMode: Desktop.active
+    readonly property real reserve: dockPinned ? dockHeight + bottomMargin : 0
+    onReserveChanged: Desktop.dockReserve = reserve
+    onDesktopModeChanged: {
+        if (desktopMode) {
+            pinnedBeforeDesktop = dockPinned
+            dockPinned = true
+        } else {
+            dockPinned = pinnedBeforeDesktop
+        }
+    }
     readonly property bool hasActiveWorkspaceWindows: {
         dockRoot.wsTick
         if (!dockRoot.activeWorkspace) return false
@@ -821,9 +1044,48 @@ Scope {
 
     readonly property bool isHovered: (dockMouseArea && dockMouseArea.containsMouse) || (dockHover && dockHover.hovered)
 
+    // files dragged in from another app (a file manager): the hidden dock comes up while they hover its strip,
+    // and the icon under them lifts if its app opens files (Exec has %f/%F/%u/%U, which gtk-launch fills in)
+    // Qt's own state, so the dock can't stay up after a drag that ended without a leave
+    readonly property bool dropHover: dockDrop.containsDrag
+    property string dropKey: ""
+    function dropTarget(area, x, y) {
+        const p = area.mapToItem(list, x, y)
+        const c = list.itemAt(p.x + list.contentX, p.y + list.contentY)
+        return c && c.takesFiles ? c : null
+    }
+    function dropUrlsOk(c, urls) {
+        return urls.length > 0 && urls.every(u => String(u).startsWith("file://") || c.takesUrls)
+    }
+    function dropTrack(area, drag) {
+        const c = dockRoot.dropTarget(area, drag.x, drag.y)
+        const ok = !!c && dockRoot.dropUrlsOk(c, Array.from(drag.urls))
+        dockRoot.dropKey = ok ? String(c.modelData.key) : ""
+        list.hoverIndex = ok ? c.index : -1
+    }
+    function dropEnd() {
+        dockRoot.dropKey = ""
+        list.hoverIndex = -1
+    }
+    function dropOpen(area, drop) {
+        const c = dockRoot.dropTarget(area, drop.x, drop.y)
+        const urls = Array.from(drop.urls).map(u => String(u))
+        dockRoot.dropEnd()
+        if (!c || !dockRoot.dropUrlsOk(c, urls))
+            return
+        // always a copy: a file manager offering "move" must never delete the source
+        drop.dropAction = Qt.CopyAction
+        drop.accept()
+        if (c.isPin && !c.running)
+            dockRoot.markLaunching(c.appKey)
+        Quickshell.execDetached(["gtk-launch", String(c.entry.id).replace(/\.desktop$/, "")].concat(urls))
+    }
+
     readonly property bool shouldReveal: dockRoot.dockPinned
         || (dockRoot.hoverToReveal && dockRoot.isHovered)
         || dockWindowPicker.isOpen
+        || dockRoot.dragKey !== ""
+        || dockRoot.dropHover
         || (dockRoot.launcher && dockRoot.launcher.isOpenLauncher)
         || !dockRoot.hasActiveWindow
 
@@ -836,6 +1098,49 @@ Scope {
     DockWindowPicker {
         id: dockWindowPicker
         dockRoot: dockRoot
+        lookWindow: quickLookWin
+    }
+
+    // Quick Look for the Downloads stack (Space on a tile): a card left of the stack, bottom-aligned with it,
+    // growing out of the side that faces it. Keys stay with the stack; this window only takes the pointer.
+    PanelWindow {
+        id: quickLookWin
+        readonly property var file: dockWindowPicker.lookFile
+        WlrLayershell.namespace: "quickshell:quicklook"
+        WlrLayershell.layer: WlrLayer.Overlay
+        WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+        exclusionMode: ExclusionMode.Ignore
+        anchors { top: true; bottom: true; left: true; right: true }
+        color: "transparent"
+        visible: stackLook.active
+        mask: Region { item: stackLook }
+
+        QuickLook {
+            id: stackLook
+            readonly property real stackLeft: dockWindowPicker.margins.left + 16
+            readonly property bool roomLeft: stackLeft - 12 - width >= 16
+            width: 560
+            height: Math.min(520, quickLookWin.height - 160)
+            // beside the stack; when there is no room on its left it goes to the right
+            x: roomLeft ? stackLeft - 12 - width : stackLeft + dockWindowPicker.implicitWidth - 32 + 12
+            y: quickLookWin.height - dockRoot.dockHeight - dockRoot.bottomMargin - 4 - height
+            from: roomLeft ? 1 : -1
+            shown: quickLookWin.file !== null
+            // the last file stays while the card folds away
+            Binding on path { when: quickLookWin.file !== null; value: quickLookWin.file?.path ?? ""; restoreMode: Binding.RestoreNone }
+            Binding on isDir { when: quickLookWin.file !== null; value: !!quickLookWin.file?.isDir; restoreMode: Binding.RestoreNone }
+            revealKeys: ""
+            closeKeys: "Space"
+            onOpenRequested: dockWindowPicker.openDownload(quickLookWin.file)
+            onRevealRequested: {
+                dockWindowPicker.close();
+                if (quickLookWin.file && quickLookWin.file.path)
+                    Paths.showInFiles(quickLookWin.file.path);
+                else
+                    Downloads.openFolder();
+            }
+            onCloseRequested: dockWindowPicker.looking = false
+        }
     }
 
     PanelWindow {
@@ -844,7 +1149,9 @@ Scope {
         WlrLayershell.namespace: "quickshell:dock"
         WlrLayershell.keyboardFocus: WlrKeyboardFocus.OnDemand
         implicitHeight: dockRoot.dockHeight + dockRoot.bottomMargin + dockRoot.hoverHeadroom
-        exclusiveZone: dockRoot.dockPinned ? dockRoot.dockHeight + dockRoot.bottomMargin : 0
+        // no exclusive zone: one would also push every other layer surface (the desktop widgets) out of the
+        // dock's strip. The pinned dock's height goes to Desktop instead, which keeps windows clear of it.
+        exclusiveZone: 0
         color: "transparent"
         anchors { bottom: true; left: true; right: true }
         mask: Region { item: dockMouseArea }
@@ -901,6 +1208,58 @@ Scope {
                 mouse.accepted = false;
             }
 
+            // one drop area for the whole dock (nested ones hand the drag back and forth, which would flicker
+            // the reveal); the cell under the drag is looked up instead. The drag is always accepted while over the
+            // dock: it enters through the strip below the icons, and refusing it there stops every later
+            // move/leave/drop. Whether anything opens is decided on drop
+            DropArea {
+                id: dockDrop
+                anchors.fill: parent
+                keys: ["text/uri-list"]
+                onEntered: drag => dockRoot.dropTrack(this, drag)
+                onPositionChanged: drag => dockRoot.dropTrack(this, drag)
+                onExited: dockRoot.dropEnd()
+                onDropped: drop => dockRoot.dropOpen(this, drop)
+            }
+
+            // drag ghost: the picked-up icon under the pointer; held up off the dock it shrinks and shows a remove badge
+            Item {
+                id: dragGhost
+                z: 10
+                width: 48
+                height: 48
+                x: dockRoot.ghostX - width / 2
+                y: dockRoot.ghostY - height / 2
+                readonly property bool shown: dockRoot.dragKey !== ""
+                opacity: shown ? (dockRoot.dragOut ? 0.7 : 1) : 0
+                visible: opacity > 0
+                scale: !shown ? 0.8 : dockRoot.dragOut ? 0.7 : 1.15
+                Behavior on opacity { Fade {} }
+                Behavior on scale { Spring { speed: "fast" } }
+                Image {
+                    anchors.fill: parent
+                    sourceSize: Qt.size(96, 96)
+                    fillMode: Image.PreserveAspectFit
+                    source: dockRoot.dragIcon
+                }
+                Rectangle {
+                    x: parent.width - 14
+                    y: -4
+                    width: 20
+                    height: 20
+                    radius: Motion.shapeFull
+                    color: Colors.error
+                    scale: dockRoot.dragOut ? 1 : 0
+                    Behavior on scale { Spring { speed: "fast" } }
+                    Icon {
+                        anchors.centerIn: parent
+                        name: "remove"
+                        size: 16
+                        color: Colors.on_error
+                    }
+                }
+            }
+
             Elevation {
                 anchors.fill: toolbar
                 radius: toolbar.radius
@@ -920,7 +1279,7 @@ Scope {
                 width: Math.min(list.contentWidth + 16, 1880)
                 height: dockRoot.dockHeight
                 radius: height / 2
-                color: Colors.surface_container
+                color: Colors.surface_container_high
                 Behavior on width { Spring { speed: "default" } }
 
                 HoverHandler { id: dockHover }
@@ -944,100 +1303,73 @@ Scope {
                     height: parent.height
                     orientation: ListView.Horizontal
                     spacing: 4
-                    interactive: contentWidth > width
+                    interactive: contentWidth > width && dockRoot.dragKey === ""
                     boundsBehavior: Flickable.StopAtBounds
                     model: ScriptModel {
                         values: dockRoot.items
                         objectProp: "key"
                         comparisonMode: ObjectComparison.Identity
                     }
-                    // ---- gliding focus blob: one shape under the focused app, stretching as it travels ----
+                    // ---- gliding focus dot (macOS-like): a small primary dot under the focused app that springs
+                    // along the dock when focus moves, its two edges on different springs so it stretches as it travels
                     property string focusKey: ""
                     property real focusX: 0
                     property int hoverIndex: -1
                     property bool blobReady: false
-                    property bool movingRight: true
-                    property real leftE: 0
-                    property real rightE: 56
-                    property int blobCount: 0
-                    property var blobShape: "cookie4"
-                    property var blobFrom: "cookie4"
-                    property real blobMorph: 1
-                    property bool blobSpring: true
-                    property real blobSpin: 0
-                    readonly property var blobShapes: ["cookie4", "clover4", "sunny", "flower"]
+                    // focus is "gone" only after a short grace: switching apps can drop the old cell's focus a moment
+                    // before the new one takes it, and that blink must not reset the glide into a jump
+                    property bool focusShown: false
+                    readonly property real dotSize: 5
+                    // dots' centre line: 5 px above the toolbar's bottom, clear of the 40 px icon (bottom at 52)
+                    readonly property real dotLine: height - 5
 
                     function glideTo(x) {
+                        const l = x + 28 - dotSize / 2;
+                        focusGone.stop();
+                        focusShown = true;
                         if (!blobReady) {
-                            leftE = x;
-                            rightE = x + 56;
+                            leftE.jump(l);
+                            rightE.jump(l + dotSize);
                             blobReady = true;
                             return;
                         }
-                        movingRight = x > leftE;
-                        leftE = x;
-                        rightE = x + 56;
+                        // the leading edge runs ahead on the fast spring, the trailing one follows: the dot stretches
+                        const right = l > leftE.target;
+                        leftE.stiffness = right ? 380 : 800;
+                        rightE.stiffness = right ? 800 : 380;
+                        leftE.target = l;
+                        rightE.target = l + dotSize;
                     }
                     onFocusXChanged: if (focusKey !== "") glideTo(focusX)
                     onFocusKeyChanged: {
-                        if (focusKey === "") {
-                            blobReady = false;
-                            return;
+                        if (focusKey === "")
+                            focusGone.restart();
+                        else
+                            glideTo(focusX);
+                    }
+                    Timer {
+                        id: focusGone
+                        interval: 250
+                        onTriggered: {
+                            list.focusShown = false;
+                            list.blobReady = false;
                         }
-                        blobCount += 1;
-                        blobFrom = blobShape;
-                        blobShape = blobShapes[blobCount % blobShapes.length];
-                        blobSpring = false;
-                        blobMorph = 0;
-                        blobSpring = true;
-                        blobMorph = 1;
-                        glideTo(focusX);
                     }
-                    Behavior on leftE {
-                        enabled: list.blobReady
-                        Spring { speed: list.movingRight ? "default" : "fast" }
-                    }
-                    Behavior on rightE {
-                        enabled: list.blobReady
-                        Spring { speed: list.movingRight ? "fast" : "default" }
-                    }
-                    Behavior on blobMorph {
-                        enabled: list.blobSpring
-                        SpringAnimation { spring: 3.4; damping: 0.17; epsilon: 0.001 }
-                    }
-                    FrameAnimation {
-                        running: dockRoot.shouldReveal && list.focusKey !== ""
-                        onTriggered: list.blobSpin = (list.blobSpin + frameTime * 8) % 360
-                    }
-
-                    Item {
+                    SpringValue { id: leftE; ratio: 0.8 }
+                    SpringValue { id: rightE; ratio: 0.8 }
+                    Rectangle {
                         id: blob
                         parent: list.contentItem
-                        z: -1
-                        x: list.leftE
-                        width: Math.max(8, list.rightE - list.leftE)
-                        height: 56
-                        y: (list.height - height) / 2
-                        scale: list.focusKey !== "" ? 1 : 0
-                        opacity: list.focusKey !== "" ? 1 : 0
+                        x: leftE.value
+                        width: Math.max(list.dotSize, rightE.value - leftE.value)
+                        height: list.dotSize
+                        y: list.dotLine - height / 2
+                        radius: height / 2
+                        color: Colors.primary
+                        scale: list.focusShown ? 1 : 0
+                        opacity: list.focusShown ? 1 : 0
                         Behavior on scale { Spring { speed: "default" } }
                         Behavior on opacity { Fade {} }
-
-                        // the stretch sits outside the shape's own turning so the outline never shears
-                        Item {
-                            width: 56
-                            height: 56
-                            anchors.centerIn: parent
-                            transform: Scale { origin.x: 28; origin.y: 28; xScale: blob.width / 56 }
-                            MorphShape {
-                                anchors.fill: parent
-                                shape: list.blobShape
-                                fromShape: list.blobFrom
-                                morph: list.blobMorph
-                                spin: list.blobSpin + list.blobCount * 90
-                                color: Colors.secondary_container
-                            }
-                        }
                     }
 
                     move: Transition { Spring { properties: "x"; speed: "default" } }
@@ -1057,6 +1389,7 @@ Scope {
                         readonly property bool isPin: modelData.kind === "pin"
                         readonly property bool isApp: modelData.kind === "app"
                         readonly property bool isWin: modelData.kind === "win"
+                        readonly property bool isStack: modelData.kind === "stack"
                         readonly property var tl: isWin || isApp ? modelData.toplevel : null
 
                         readonly property string rawAppId: {
@@ -1066,18 +1399,19 @@ Scope {
                         }
                         readonly property string appKey: {
                             if (isLauncher) return "";
+                            if (isStack) return "downloads-stack";
                             if (isPin || isApp) return String(modelData.id || "").toLowerCase();
                             return tl ? dockRoot.appKey(tl) : rawAppId.toLowerCase();
                         }
                         readonly property string iconSource: {
-                            if (isLauncher || isSep) return "";
+                            if (isLauncher || isSep || isStack) return "";
                             if (isPin) return dockRoot.iconForApp(modelData.raw || appKey);
                             return dockRoot.iconForApp(rawAppId, tl, tl?.title);
                         }
-                        readonly property bool hasIcon: isLauncher || isSep || iconSource !== ""
+                        readonly property bool hasIcon: isLauncher || isSep || isStack || iconSource !== ""
                         readonly property var entry: {
                             dockRoot.desktopEntriesTick;
-                            if (isLauncher || isSep) return null;
+                            if (isLauncher || isSep || isStack) return null;
                             if (isPin) {
                                 const raw = modelData.raw || appKey;
                                 return DesktopEntries.byId(raw) ?? DesktopEntries.byId(raw + ".desktop") ?? DesktopEntries.byId(appKey) ?? DesktopEntries.byId(appKey + ".desktop") ?? DesktopEntries.heuristicLookup(raw) ?? DesktopEntries.heuristicLookup(appKey);
@@ -1090,10 +1424,20 @@ Scope {
                         readonly property bool running: wins.length > 0
                         readonly property bool activated: wins.some(w => w.activated)
                         readonly property bool urgent: wins.some(w => w.urgent)
-                        readonly property bool canPin: !isSep && !isPin && !isLauncher && rawAppId !== "" && !dockRoot.isSpecial(tl) && hasIcon
+                        // the app's own count / progress (LauncherEntry), else its unread notifications; pins too,
+                        // since chat apps keep counting from the tray with no window open
+                        readonly property var badgeKeys: [entry?.id ?? "", appKey, rawAppId, entry?.name ?? ""]
+                        readonly property var badge: isLauncher || isSep || isStack ? ({ count: 0, progress: -1 }) : AppBadges.forKeys(badgeKeys)
+                        readonly property bool launching: isPin && !running && dockRoot.isLaunching(appKey)
+                        // dropped files: the app opens local files (%f %F %u %U), web links only with %u %U
+                        readonly property bool takesFiles: !!entry && /%[fFuU]/.test(String(entry.execString ?? ""))
+                        readonly property bool takesUrls: !!entry && /%[uU]/.test(String(entry.execString ?? ""))
+                        readonly property bool dropping: dockRoot.dropKey !== "" && dockRoot.dropKey === String(modelData.key)
+                        readonly property bool canPin: !isSep && !isPin && !isLauncher && !isStack && rawAppId !== "" && !dockRoot.isSpecial(tl) && hasIcon
                         readonly property var activeWin: wins.find(w => w.activated) ?? null
                         readonly property string appName: {
                             if (isLauncher) return "Apps";
+                            if (isStack) return "Downloads";
                             const name = entry?.name;
                             if (name) return name;
                             const clean = rawAppId.replace(/\.(exe|bin|x86_64|x86|x64|elf)$/i, "");
@@ -1117,14 +1461,22 @@ Scope {
                                 list.focusKey = "";
                             }
                         }
-                        onActivatedChanged: publish()
+                        onActivatedChanged: {
+                            publish();
+                            if (activated)
+                                AppBadges.clearNotes(badgeKeys);
+                        }
                         onXChanged: if (activated) publish()
+                        Component.onDestruction: if (dockRoot.dragKey !== "") console.log("DOCKDBG destroyed", modelData.key, "while dragging", dockRoot.dragKey)
                         Component.onCompleted: if (activated) publish()
 
-                        // groups are separated by space, not a rule
-                        width: isSep ? 12 : visible ? 56 : 0
+                        // groups sit 16 px apart (4 + 8 + 4), no divider (m3e.md toolbar rule)
+                        readonly property bool dragged: dockRoot.dragKey !== "" && dockRoot.dragKey === String(modelData.key)
+                        // a pin dragged up off the dock gives its slot back while it is held there
+                        width: isSep ? 8 : !visible || (dragged && dockRoot.dragOut) ? 0 : 56
+                        Behavior on width { enabled: cell.dragged; Spring { speed: "fast" } }
                         height: list.height
-                        visible: isLauncher || isSep || (hasIcon && (isPin || isApp || dockRoot.isGenuineWindow(tl)))
+                        visible: isLauncher || isSep || isStack || (hasIcon && (isPin || isApp || dockRoot.isGenuineWindow(tl)))
 
                         // launcher: the toolbar's paired filled button; square while the launcher is open
                         IconButton {
@@ -1146,6 +1498,9 @@ Scope {
                                     list.hoverIndex = cell.index;
                                 else if (list.hoverIndex === cell.index)
                                     list.hoverIndex = -1;
+                                // the launcher builds while the pointer rests here, so the click opens it without a hitch
+                                if (hovered && cell.isLauncher && dockRoot.launcher && dockRoot.launcher.prewarm)
+                                    dockRoot.launcher.prewarm();
                             }
                             onClicked: mouse => {
                                 if (mouse.button === Qt.RightButton) {
@@ -1168,27 +1523,78 @@ Scope {
                             restRadius: height / 2
                             pressedRadius: Motion.shapeMedium
                             color: "transparent"
-                            contentColor: cell.activated ? Colors.on_secondary_container : Colors.on_surface
-                            opacity: cell.ghost && !hovered ? 0.6 : 1
+                            contentColor: Colors.on_surface
+                            // the picked-up icon travels as the ghost; its slot stays as the gap it will drop into
+                            opacity: cell.dragged ? 0 : cell.ghost && !hovered ? 0.6 : 1
                             Behavior on opacity { Fade {} }
                             acceptedButtons: Qt.LeftButton | Qt.MiddleButton | Qt.RightButton
+                            // during a drag the icons slide under the held one and Qt still hovers them: no feedback
+                            // on any of them, the ghost is the only thing that reacts
+                            tactile: dockRoot.dragKey === ""
                             onClicked: mouse => {
-                                if (mouse.button === Qt.MiddleButton) {
-                                    dockRoot.closeToplevel(cell.isWin ? cell.tl : (cell.activeWin ?? cell.wins[0]));
+                                if (appButton.dragMoved)
+                                    return;
+                                if (cell.isStack) {
+                                    if (mouse.button !== Qt.MiddleButton)
+                                        dockWindowPicker.stackFor(cell);
+                                } else if (mouse.button === Qt.MiddleButton) {
+                                    dockRoot.closeToplevel(cell.isWin ? cell.tl : (cell.activeWin ?? cell.wins.find(w => !dockRoot.isMinimized(w)) ?? cell.wins[0]));
                                 } else if (mouse.button === Qt.RightButton) {
                                     dockRoot.lastAppPinActionTime = Date.now();
-                                    if (cell.isPin)
-                                        dockRoot.unpin(cell.appKey);
-                                    else if (cell.canPin || cell.isApp)
-                                        dockRoot.pin(cell.appKey, cell.entry?.id ? String(cell.entry.id).replace(/\.desktop$/, "") : cell.rawAppId);
+                                    dockWindowPicker.menuFor(cell);
                                 } else if (cell.isPin && !cell.running) {
                                     dockWindowPicker.close();
+                                    if (cell.launching)
+                                        return;
+                                    dockRoot.markLaunching(cell.appKey);
                                     dockRoot.launchApp(cell.rawAppId, cell.appKey);
                                 } else if ((cell.isPin || cell.isApp) && cell.wins.length > 1) {
                                     dockWindowPicker.toggleFor(cell);
                                 } else {
                                     dockWindowPicker.close();
                                     dockRoot.focusToplevel(cell.isWin ? cell.tl : cell.wins[0]);
+                                }
+                            }
+
+                            // drag to reorder, tracked in Clickable's own MouseArea (a DragHandler stacked on top of it
+                            // ate plain left clicks): past the threshold the press becomes a drag and its click is dropped
+                            property point pressPos
+                            property bool dragArmed: false
+                            property bool dragMoved: false
+                            Connections {
+                                target: appButton.mouseArea
+                                function onPressed(mouse) {
+                                    appButton.dragMoved = false;
+                                    appButton.dragArmed = mouse.button === Qt.LeftButton && (cell.isPin || cell.isApp);
+                                    appButton.pressPos = Qt.point(mouse.x, mouse.y);
+                                }
+                                function onPositionChanged(mouse) {
+                                    if (!appButton.dragArmed)
+                                        return;
+                                    const scene = appButton.mouseArea.mapToItem(null, mouse.x, mouse.y);
+                                    if (!appButton.dragMoved) {
+                                        if (Math.hypot(mouse.x - appButton.pressPos.x, mouse.y - appButton.pressPos.y) < Qt.styleHints.startDragDistance)
+                                            return;
+                                        appButton.dragMoved = true;
+                                        appButton.mouseArea.preventStealing = true;
+                                        dockRoot.dragBegin(cell);
+                                    }
+                                    dockRoot.dragMove(scene);
+                                }
+                                function onReleased(mouse) {
+                                    console.log("DOCKDBG released", cell.modelData.key, appButton.dragMoved);
+                                    appButton.dragArmed = false;
+                                    appButton.mouseArea.preventStealing = false;
+                                    if (appButton.dragMoved)
+                                        dockRoot.dragEnd();
+                                }
+                                function onCanceled() {
+                                    console.log("DOCKDBG canceled", cell.modelData.key, appButton.dragMoved, dockRoot.dragIndex);
+                                    appButton.dragArmed = false;
+                                    appButton.mouseArea.preventStealing = false;
+                                    if (appButton.dragMoved)
+                                        dockRoot.dragEnd();
+                                    appButton.dragMoved = false;
                                 }
                             }
 
@@ -1199,10 +1605,16 @@ Scope {
                                     list.hoverIndex = cell.index;
                                 else if (list.hoverIndex === cell.index)
                                     list.hoverIndex = -1;
+                                // a single-window icon peeks its window after a short rest
+                                if (hovered && cell.wins.length === 1 && dockRoot.dragKey === "")
+                                    dockWindowPicker.peekSoon(cell);
+                                else if (!hovered)
+                                    dockWindowPicker.peekLeave(cell);
                             }
-                            readonly property int hoverDist: list.hoverIndex < 0 ? 99 : Math.abs(cell.index - list.hoverIndex)
-                            property real iconScale: pressed ? 0.8 : hoverDist === 0 ? 1.25 : hoverDist === 1 ? 1.1 : hoverDist === 2 ? 1.03 : 1
-                            property real lift: pressed ? 0 : hoverDist === 0 ? -8 : hoverDist === 1 ? -3 : 0
+                            onPressedChanged: if (pressed) dockWindowPicker.cancelPeek()
+                            readonly property int hoverDist: list.hoverIndex < 0 || !tactile ? 99 : Math.abs(cell.index - list.hoverIndex)
+                            property real iconScale: (pressed && tactile ? 0.8 : hoverDist === 0 ? 1.25 : hoverDist === 1 ? 1.1 : hoverDist === 2 ? 1.03 : 1) * (cell.launching ? 0.75 : 1)
+                            property real lift: pressed && tactile ? 0 : hoverDist === 0 ? -8 : hoverDist === 1 ? -3 : 0
                             Behavior on iconScale { Spring { speed: "fast" } }
                             Behavior on lift { Spring { speed: "fast" } }
 
@@ -1217,6 +1629,34 @@ Scope {
                                 PauseAnimation { duration: 600 }
                             }
 
+                            // a new download hops the stack once, like the macOS Downloads stack
+                            SequentialAnimation {
+                                id: arriveHop
+                                NumberAnimation { target: appButton; property: "bounce"; to: -10; duration: Motion.expressiveFastSpatialDuration; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.expressiveFastSpatial }
+                                NumberAnimation { target: appButton; property: "bounce"; to: 0; duration: Motion.expressiveDefaultSpatialDuration; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.expressiveDefaultSpatial }
+                            }
+                            Connections {
+                                target: cell.isStack ? Downloads : null
+                                function onNewestChanged() {
+                                    if (Downloads.unseen)
+                                        arriveHop.restart();
+                                }
+                            }
+
+                            // launching: the expressive loading shape turns behind the shrunken icon until the window maps
+                            LoadingIndicator {
+                                anchors.centerIn: parent
+                                anchors.verticalCenterOffset: appButton.lift
+                                width: 48
+                                height: 48
+                                color: Colors.primary_container
+                                opacity: cell.launching ? 1 : 0
+                                visible: opacity > 0
+                                scale: cell.launching ? 1 : 0.5
+                                Behavior on opacity { Fade {} }
+                                Behavior on scale { Spring { speed: "default" } }
+                            }
+
                             Image {
                                 id: appIcon
                                 anchors.centerIn: parent
@@ -1229,38 +1669,117 @@ Scope {
                                 fillMode: Image.PreserveAspectFit
                                 source: cell.iconSource
 
+                                // Downloads stack: a tonal tile with the download glyph; the newest file shows through when
+                                // it is a picture, cross-fading as new ones land
+                                ClippingRectangle {
+                                    visible: cell.isStack
+                                    anchors.fill: parent
+                                    radius: Motion.shapeMedium
+                                    color: Colors.secondary_container
+                                    Icon {
+                                        anchors.centerIn: parent
+                                        name: "download"
+                                        size: 24
+                                        color: Colors.on_secondary_container
+                                    }
+                                    Image {
+                                        id: stackPic
+                                        anchors.fill: parent
+                                        readonly property var f: Downloads.newest
+                                        source: cell.isStack && f && f.kind === "image" ? f.url : ""
+                                        sourceSize: Qt.size(80, 80)
+                                        fillMode: Image.PreserveAspectCrop
+                                        asynchronous: true
+                                        opacity: status === Image.Ready ? 1 : 0
+                                        Behavior on opacity { Fade {} }
+                                    }
+                                }
+                                // something arrived since the stack was last opened
+                                Badge {
+                                    opacity: cell.isStack && Downloads.unseen ? 1 : 0
+                                    visible: opacity > 0
+                                    scale: cell.isStack && Downloads.unseen ? 1 : 0.5
+                                    Behavior on opacity { Fade {} }
+                                    Behavior on scale { Spring { speed: "fast" } }
+                                    color: Colors.primary
+                                    x: appIcon.width - 6
+                                    y: -2
+                                }
                                 // child of the icon so it grows and lifts with it
                                 Badge {
-                                    opacity: cell.urgent ? 1 : 0
+                                    opacity: cell.urgent && cell.badge.count === 0 ? 1 : 0
                                     visible: opacity > 0
                                     Behavior on opacity { Fade {} }
                                     x: appIcon.width - 6
                                     y: -2
                                 }
-                            }
-
-                            // running indicators: one dot per window (max 3); hidden when focused
-                            Row {
-                                anchors.horizontalCenter: parent.horizontalCenter
-                                anchors.bottom: parent.bottom
-                                anchors.bottomMargin: 2
-                                spacing: 3
-                                opacity: cell.running && !cell.activated ? 1 : 0
-                                Behavior on opacity { Fade {} }
-                                Repeater {
-                                    model: Math.min(cell.wins.length, 3)
-                                    delegate: Rectangle {
-                                        width: 4
-                                        height: 4
-                                        radius: 2
-                                        color: Colors.on_surface_variant
+                                // unread count: springs in from half size, the pill widens as the digits grow
+                                Badge {
+                                    readonly property int n: cell.badge.count
+                                    property int shown: 0
+                                    onNChanged: if (n > 0) shown = n
+                                    Component.onCompleted: shown = n
+                                    text: shown > 99 ? "99+" : String(shown)
+                                    opacity: n > 0 ? 1 : 0
+                                    visible: opacity > 0
+                                    scale: n > 0 ? 1 : 0.5
+                                    Behavior on opacity { Fade {} }
+                                    Behavior on scale { Spring { speed: "fast" } }
+                                    x: appIcon.width - width / 2 - 4
+                                    y: -5
+                                }
+                                // progress the app reports (a download, a transfer), on a small pill across the icon's foot;
+                                // on the Downloads stack, a stepping strip while a download arrives (browsers report no total)
+                                Rectangle {
+                                    readonly property bool arriving: cell.isStack && Downloads.receiving
+                                    readonly property real p: arriving ? 0 : cell.badge.progress
+                                    property real shownP: 0
+                                    onPChanged: if (p >= 0) shownP = p
+                                    anchors.horizontalCenter: parent.horizontalCenter
+                                    y: parent.height - height / 2
+                                    width: 34
+                                    height: 10
+                                    radius: Motion.shapeFull
+                                    color: Colors.surface_container_high
+                                    opacity: p >= 0 ? 1 : 0
+                                    visible: opacity > 0
+                                    scale: p >= 0 ? 1 : 0.6
+                                    Behavior on opacity { Fade {} }
+                                    Behavior on scale { Spring { speed: "fast" } }
+                                    LinearProgress {
+                                        anchors.centerIn: parent
+                                        width: parent.width - 6
+                                        value: parent.shownP
+                                        showStop: false
+                                        stepping: parent.arriving
+                                        tick: Downloads.tick
                                     }
                                 }
                             }
 
-                            // M3 plain tooltip
+                            // running indicator (macOS-like): one small dot per running app, springing in when it starts;
+                            // the focused app's own dot gives way to the gliding focus dot; faint when every window is minimized
                             Rectangle {
-                                readonly property bool shown: appButton.hovered && !(dockWindowPicker.isOpen && dockWindowPicker.targetAppKey === cell.appKey)
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                // on the focus dot's line (list.dotLine), mapped into this centred 56 px button
+                                y: list.dotLine - (list.height - 56) / 2 - height / 2
+                                width: 4
+                                height: 4
+                                radius: Motion.shapeFull
+                                color: Colors.on_surface_variant
+                                readonly property bool allMinimized: cell.running && cell.wins.every(w => Desktop.isMinimized(w?.address))
+                                opacity: !cell.running || cell.activated ? 0 : allMinimized ? 0.38 : 1
+                                scale: cell.running && !cell.activated ? 1 : 0
+                                Behavior on opacity { Fade {} }
+                                Behavior on scale { Spring { speed: "fast" } }
+                            }
+
+                            // M3 plain tooltip; single-window icons peek instead (the peek card carries the title)
+                            Rectangle {
+                                // the label is picked as the tip comes up, so it doesn't change while fading out
+                                property bool dropTip: false
+                                onShownChanged: if (shown) dropTip = cell.dropping
+                                readonly property bool shown: cell.dropping || (appButton.hovered && cell.wins.length !== 1 && !(dockWindowPicker.isOpen && dockWindowPicker.targetAppKey === cell.appKey))
                                 anchors.bottom: parent.top
                                 anchors.bottomMargin: 22
                                 anchors.horizontalCenter: parent.horizontalCenter
@@ -1278,7 +1797,7 @@ Scope {
                                     role: "bodySmall"
                                     color: Colors.inverse_on_surface
                                     elide: Text.ElideRight
-                                    text: cell.title
+                                    text: parent.dropTip ? "Open in " + cell.appName : cell.title
                                 }
                             }
                         }

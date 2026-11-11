@@ -89,10 +89,19 @@ PanelWindow {
                 // rings and pops its badge when a notification arrives
                 readonly property int unreadCount: n ? n.unread : 0
                 property int lastUnread: 0
-                property real badgePop: 1
+                readonly property real badgePop: popSpring.value
+                SpringValue {
+                    id: popSpring
+                    target: 1
+                    stiffness: 800
+                    ratio: 0.6
+                }
                 onUnreadCountChanged: {
-                    if (unreadCount > lastUnread && n && !n.dnd)
+                    if (unreadCount > lastUnread && n && !n.dnd) {
                         ring.restart();
+                        popSpring.jump(0.3);
+                        popSpring.target = 1;
+                    }
                     lastUnread = unreadCount;
                 }
                 ParallelAnimation {
@@ -104,10 +113,6 @@ PanelWindow {
                         NumberAnimation { target: bell; property: "rotation"; to: -8; duration: 90; easing.type: Easing.InOutQuad }
                         NumberAnimation { target: bell; property: "rotation"; to: 4; duration: 80; easing.type: Easing.InOutQuad }
                         NumberAnimation { target: bell; property: "rotation"; to: 0; duration: 80; easing.type: Easing.InOutQuad }
-                    }
-                    SequentialAnimation {
-                        NumberAnimation { target: notifButton; property: "badgePop"; to: 0.3; duration: 1 }
-                        Spring { target: notifButton; property: "badgePop"; to: 1; speed: "fast" }
                     }
                 }
 
@@ -199,7 +204,6 @@ PanelWindow {
                 acceptedButtons: Qt.LeftButton | Qt.RightButton
                 implicitWidth: statsRow.implicitWidth + 4 + 12
                 clip: true
-                Behavior on implicitWidth { Spring {} }
                 onClicked: mouse => {
                     if (mouse.button === Qt.RightButton)
                         memAbsolute = !memAbsolute;
@@ -218,9 +222,14 @@ PanelWindow {
                     StatBadge { icon: "memory_alt"; level: stats.memLevel; tile: Colors.tertiary_container; glyph: Colors.on_tertiary_container; shapeRest: "pentagon" }
                     Item {
                         anchors.verticalCenter: parent.verticalCenter
-                        width: stats.memAbsolute ? gbText.implicitWidth : memPercent.implicitWidth
+                        width: Math.max(0, memW.value)
                         height: 20
-                        Behavior on width { Spring {} }
+                        SpringValue {
+                            id: memW
+                            target: stats.memAbsolute ? gbText.implicitWidth : memPercent.implicitWidth
+                            stiffness: 380
+                            ratio: 0.8
+                        }
                         StyledText {
                             id: gbText
                             anchors.verticalCenter: parent.verticalCenter
@@ -228,6 +237,7 @@ PanelWindow {
                             visible: opacity > 0
                             Behavior on opacity { Fade {} }
                             role: "labelLarge"
+                            emphasized: stats.memLevel === 2
                             color: stats.memLevel === 2 ? Colors.error : stats.contentColor
                             text: SystemStats.gb(SystemStats.memUsedKb) + " GB"
                         }
@@ -259,17 +269,27 @@ PanelWindow {
                     id: inhibitChip
                     position: "last"
                     checked: IdleInhibit.active
-                    implicitWidth: IdleInhibit.timed ? inhibitRow.implicitWidth + 24 : 32
+                    implicitWidth: Math.max(0, inhibitW.value)
+                    SpringValue {
+                        id: inhibitW
+                        target: IdleInhibit.timed ? inhibitRow.implicitWidth + 24 : 32
+                        stiffness: 380
+                        ratio: 0.8
+                    }
                     clip: true
-                    Behavior on implicitWidth { Spring {} }
                     onClicked: IdleInhibit.advanceMode()
 
                     Row {
                         id: inhibitRow
                         anchors.verticalCenter: parent.verticalCenter
-                        x: IdleInhibit.timed ? 12 : 6
+                        x: inhibitX.value
                         spacing: 6
-                        Behavior on x { Spring {} }
+                        SpringValue {
+                            id: inhibitX
+                            target: IdleInhibit.timed ? 12 : 6
+                            stiffness: 380
+                            ratio: 0.8
+                        }
 
                         Icon {
                             anchors.verticalCenter: parent.verticalCenter
@@ -316,8 +336,13 @@ PanelWindow {
                     // a reboot is pending: the shape keeps turning and morphing in the accent colour; the speed
                     // eases up and down on a spring so it never snaps
                     property real turn: Power.rebootPending ? 45 : (powerChip.checked ? 22 : 0)
-                    property real turnNow: turn
-                    Behavior on turnNow { Spring { speed: "slow" } }
+                    readonly property real turnNow: powerTurn.value
+                    SpringValue {
+                        id: powerTurn
+                        target: powerBadge.turn
+                        stiffness: 200
+                        ratio: 0.8
+                    }
                     spinSpeed: Math.max(0, turnNow)
                     spinning: (turn > 0 || turnNow > 0.5) && powerChip.visible
                     cycle: Power.rebootPending ? ["star4", "sunny"] : []
@@ -359,8 +384,13 @@ PanelWindow {
         // turns while the popup is open, and while usage is high (faster the higher it is). The speed eases
         // up and down on a spring, and the frame animation only runs while there is some left to turn
         property real turn: Math.max(stats.checked ? 22 : 0, level === 2 ? 130 : level === 1 ? 60 : 0)
-        property real turnNow: turn
-        Behavior on turnNow { Spring { speed: "slow" } }
+        readonly property real turnNow: turnSpring.value
+        SpringValue {
+            id: turnSpring
+            target: sb.turn
+            stiffness: 200
+            ratio: 0.8
+        }
         spinSpeed: Math.max(0, turnNow)
         spinning: turn > 0 || turnNow > 0.5
         badgeScale: stats.pressed ? 0.85 : 1
@@ -380,15 +410,15 @@ PanelWindow {
         anchors.verticalCenter: parent.verticalCenter
         RollingDigits {
             anchors.verticalCenter: parent.verticalCenter
-            pixelSize: 14
-            weight: Font.Medium
-            letterSpacing: 0.1
+            role: "labelLarge"
+            emphasized: level === 2
             color: level === 2 ? Colors.error : stats.contentColor
             text: String(Math.round(value))
         }
         StyledText {
             anchors.verticalCenter: parent.verticalCenter
             role: "labelLarge"
+            emphasized: level === 2
             color: level === 2 ? Colors.error : stats.contentColor
             text: "%"
         }

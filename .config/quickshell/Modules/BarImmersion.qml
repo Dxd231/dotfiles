@@ -14,6 +14,8 @@ import qs.Services
 // met and races past it. Scrolling the chip changes the pin: auto, Anime, Book, Manga.
 BarChip {
     id: chip
+    // the panel builds while the pointer rests here, so the click opens it without a hitch
+    onHoveredChanged: if (hovered && popup) popup.prewarm()
 
     property var popup: null
 
@@ -34,6 +36,8 @@ BarChip {
         return "";
     }
     readonly property string title: liveTitle !== "" ? liveTitle : typeLabel
+    // the work's name is usually Japanese; the type labels are Latin and stay in the base face
+    readonly property bool titleJp: liveTitle !== ""
     readonly property bool pinned: Immersion.pane !== ""
     readonly property real titleW: title === "" ? 0 : Math.min(140, probe.implicitWidth)
     readonly property real titleBlockW: title === "" ? 0 : (pinned ? 16 : 0) + titleW + 8
@@ -64,9 +68,23 @@ BarChip {
     readonly property real labelW: digitsView.implicitWidth + unit.implicitWidth + 12
 
     checked: !!popup && popup.isOpen
-    implicitWidth: 2 + badge.width + titleBlockW + labelW + 4
+    // the title block and the time slot spring their own widths and the pill follows them
+    readonly property real titleAnimW: titleSpring.value
+    SpringValue {
+        id: titleSpring
+        target: chip.titleBlockW
+        stiffness: 380
+        ratio: 0.8
+    }
+    readonly property real labelAnimW: labelSpring.value
+    SpringValue {
+        id: labelSpring
+        target: chip.labelW
+        stiffness: 380
+        ratio: 0.8
+    }
+    implicitWidth: 2 + badge.width + Math.max(0, titleAnimW) + Math.max(0, labelAnimW) + 4
     clip: true
-    Behavior on implicitWidth { Spring {} }
     acceptedButtons: Qt.LeftButton | Qt.MiddleButton
     // left opens the panel, middle goes straight to logging reading
     onClicked: mouse => {
@@ -110,9 +128,8 @@ BarChip {
         shapeRest: "cookie4"
         shapeActive: Immersion.overdrive ? "softBurst" : Immersion.goalMet ? "flower" : "sunny"
         active: chip.checked || chip.live
-        // past the goal the badge races
-        spinning: (chip.live || Immersion.overdrive) && chip.visible
-        spinSpeed: Immersion.overdrive ? 80 : 22
+        // live and past-the-goal show by shape and colour only: a spin kept the bar rendering every frame for hours
+        // (user, 2026-11-08)
         color: chip.atRisk ? Colors.error_container : Immersion.goalMet ? Colors.tertiary : chip.nudge ? Colors.tertiary_container : chip.checked ? Colors.primary : Colors.primary_container
 
         Icon {
@@ -127,17 +144,15 @@ BarChip {
     StyledText {
         id: probe
         visible: false
-        jp: true
+        jp: chip.titleJp
         role: "labelLarge"
-        emphasized: true
+        emphasized: chip.live
         text: chip.title
     }
     Item {
         x: 2 + badge.width + 4
         anchors.verticalCenter: parent.verticalCenter
-        property real _w: chip.titleBlockW
-        Behavior on _w { Spring {} }
-        width: Math.max(0, _w)
+        width: Math.max(0, chip.titleAnimW)
         height: 20
         clip: true
         opacity: chip.title !== "" ? 1 : 0
@@ -154,14 +169,19 @@ BarChip {
             color: chip.contentColor
         }
         Marquee {
-            x: chip.pinned ? 16 : 0
-            Behavior on x { Spring {} }
+            x: pinSlide.value
+            SpringValue {
+                id: pinSlide
+                target: chip.pinned ? 16 : 0
+                stiffness: 380
+                ratio: 0.8
+            }
             anchors.verticalCenter: parent.verticalCenter
             width: chip.titleW
             centered: false
-            jp: true
+            jp: chip.titleJp
             role: "labelLarge"
-            emphasized: true
+            emphasized: chip.live
             color: chip.contentColor
             running: chip.visible && chip.title !== ""
             text: chip.title
@@ -170,12 +190,11 @@ BarChip {
 
     // ---- today's time ----
     Item {
-        x: 2 + badge.width + chip.titleBlockW
+        x: 2 + badge.width + Math.max(0, chip.titleAnimW)
         anchors.verticalCenter: parent.verticalCenter
-        width: chip.labelW
+        width: Math.max(0, chip.labelAnimW)
         height: 20
         clip: true
-        Behavior on x { Spring {} }
 
         Row {
             x: 4
@@ -184,8 +203,8 @@ BarChip {
             RollingDigits {
                 id: digitsView
                 anchors.verticalCenter: parent.verticalCenter
-                pixelSize: 14
-                weight: Font.Bold
+                role: "labelLarge"
+                emphasized: chip.live || chip.atRisk
                 color: chip.atRisk ? Colors.error : chip.contentColor
                 text: chip.digits
             }
@@ -193,6 +212,7 @@ BarChip {
                 id: unit
                 anchors.verticalCenter: parent.verticalCenter
                 role: "labelLarge"
+                emphasized: chip.live || chip.atRisk
                 color: chip.atRisk ? Colors.error : chip.contentColor
                 text: chip.hours ? "" : "m"
             }

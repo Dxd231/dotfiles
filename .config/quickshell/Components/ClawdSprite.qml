@@ -1,8 +1,9 @@
 import QtQuick
 import qs
 
-// Clawd's pixel sprite. Pixel art stays unsmoothed; a new `source` pops in from a smaller size on the
-// shell's spatial spring, and the sprite leans a touch while pressed.
+// Clawd's pixel sprite. The GIFs are drawn larger than shown and off the pixel grid, so they're smoothed
+// on the way down; a new `source` pops in from a smaller size on the shell's spatial spring, and the
+// sprite leans a touch while pressed.
 Item {
     id: sprite
 
@@ -29,7 +30,7 @@ Item {
         id: img
         anchors.fill: parent
         source: sprite.source
-        smooth: false
+        smooth: true
         mipmap: false
         cache: false
         fillMode: Image.PreserveAspectFit

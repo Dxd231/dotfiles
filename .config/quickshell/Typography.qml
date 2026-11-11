@@ -3,15 +3,20 @@ import QtQuick
 
 // Material 3 Expressive type scale (baseline + emphasized), values from
 // androidx compose material3 TypeScaleTokens. Sizes/line heights in px (1dp = 1px at scale 1).
-// Google Sans ships the scale's exact weights (400/500/700); Zen Maru Gothic is used for
-// Japanese-heavy text (track titles, artists, lyrics).
+// Google Sans Flex is the M3 Expressive typeface (variable: opsz follows the rendered size, ROND 0).
+// "classic" keeps the static Google Sans as a switchable fallback (`qs ipc call font toggle`).
+// Zen Maru Gothic is used for Japanese-heavy text (track titles, artists, lyrics).
 QtObject {
     id: typography
 
-    readonly property string family: "Google Sans"
-    readonly property string familyDisplay: "Google Sans"
-    readonly property string familyBrand: "Google Sans"
-    readonly property string familyNumbers: "Google Sans"
+    // "flex" | "classic"
+    property string fontSet: "flex"
+    readonly property bool flex: fontSet === "flex"
+
+    readonly property string family: flex ? "Google Sans Flex" : "Google Sans"
+    readonly property string familyDisplay: family
+    readonly property string familyBrand: family
+    readonly property string familyNumbers: family
     readonly property string familyMono: "JetBrains Mono NF"
     readonly property string familyJp: "Zen Maru Gothic"
 
@@ -29,10 +34,10 @@ QtObject {
         headlineMedium: [28, 36, 0,    400, 0,    500],
         headlineSmall:  [24, 32, 0,    400, 0,    500],
         titleLarge:     [22, 28, 0,    400, 0,    500],
-        titleMedium:    [16, 24, 0.15, 500, 0.15, 700],
+        titleMedium:    [16, 24, 0.2,  500, 0.15, 700],
         titleSmall:     [14, 20, 0.1,  500, 0.1,  700],
         bodyLarge:      [16, 24, 0.5,  400, 0.15, 500],
-        bodyMedium:     [14, 20, 0.25, 400, 0.25, 500],
+        bodyMedium:     [14, 20, 0.2,  400, 0.25, 500],
         bodySmall:      [12, 16, 0.4,  400, 0.4,  500],
         labelLarge:     [14, 20, 0.1,  500, 0.1,  700],
         labelMedium:    [12, 16, 0.5,  500, 0.5,  700],
@@ -40,14 +45,23 @@ QtObject {
     })
 
     // Heavier rendering of the scale: regular → medium, medium → bold. Nothing renders below 500.
-    readonly property bool boldText: true
+    // Flex follows the M3E weights as specified (400/500/700); classic keeps the heavy floor.
+    readonly property bool boldText: !flex
+
+    // Variable-font axes for text of `px` pixels: optical size tracks the size, no rounding.
+    // GRAD 50 thickens strokes without widening glyphs: 400 alone reads thin on the dark palette
+    // through Qt's distance-field text (compared side by side 2026-11-11).
+    readonly property int grade: 50
+    function axes(px) { return flex ? ({ "opsz": px, "ROND": 0, "GRAD": grade }) : ({}); }
 
     function size(role) { return scale[role][0]; }
     function lineHeight(role) { return scale[role][1]; }
     function tracking(role, emphasized) { return scale[role][emphasized ? 4 : 2]; }
-    function weight(role, emphasized) {
+    // Zen Maru Gothic (static, no grade) reads thin at the spec weights, so Japanese text always takes the heavy
+    // mapping: regular → Medium, medium/bold → Bold (user, 2026-11-11).
+    function weight(role, emphasized, jp) {
         const w = scale[role][emphasized ? 5 : 3];
-        return boldText ? (w >= 500 ? 700 : 500) : w;
+        return boldText || jp ? (w >= 500 ? 700 : 500) : w;
     }
 
     // Flat size accessors (legacy call sites).

@@ -137,7 +137,7 @@ Rectangle {
                     Behavior on opacity { Fade {} }
                     RollingDigits {
                         text: Math.round(card.frac * 100).toString()
-                        pixelSize: 32
+                        role: "headlineLarge"
                         color: card.problem ? Colors.error : Colors.on_surface
                     }
                     StyledText {

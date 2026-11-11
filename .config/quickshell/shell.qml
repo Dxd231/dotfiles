@@ -6,6 +6,7 @@ import Quickshell.Services.Mpris
 import QtQuick
 import qs
 import qs.Services
+import qs.Components
 import "./Modules"
 
 ShellRoot {
@@ -15,7 +16,11 @@ ShellRoot {
     Component.onCompleted: {
         Capture.toast = copyToast;
         Session.toast = copyToast;
+        Desktop.toast = copyToast;
+        Launcher.toast = copyToast;
+        Clipboard.toast = copyToast;
         Health.refresh();   // singletons load on first use; this one only serves `qs ipc call health ...`
+        MemWatch.sample();   // first sample, which also starts the leak watch
         Manga.request({ op: "ping" });   // wakes the manga helper: it scans the library and writes manga.json for the shelf and heatmap
     }
 
@@ -29,7 +34,8 @@ ShellRoot {
             if (p.playbackState === MprisPlaybackState.Playing || p.playbackState === MprisPlaybackState.Paused)
                 found = p;
         }
-        return found;
+        // no MPRIS player: Soloist (labelled Spotify) stands in
+        return found ?? (Soloist.usable ? Soloist.player : null);
     }
 
     Bar {
@@ -143,9 +149,16 @@ ShellRoot {
         value: lockScreen.locked
     }
 
+    SnapPreview {}
+    SnapLayouts {}
+    SnapAssist {
+        dock: appdock
+    }
+
     AppDock {
         id: appdock
         launcher: appLauncher
+        missionControl: missionControl
     }
 
     AppLauncher {
@@ -153,8 +166,40 @@ ShellRoot {
         dock: appdock
     }
 
-    EmojiPicker {
-        copyToast: copyToast
+    AppSwitcher {
+        id: appSwitcher
+        dock: appdock
+        missionControl: missionControl
+    }
+    // driven by the SUPER+Tab submap in keybinds.lua: `id` names the session, `steps` is the running total
+    IpcHandler {
+        target: "switcher"
+        function step(id: string, steps: int): void { appSwitcher.step(id, steps); }
+        function commit(id: string, steps: int): void { appSwitcher.commit(id, steps); }
+        function cancel(id: string, steps: int): void { appSwitcher.cancel(id); }
+        function act(id: string, steps: int, what: string): void { appSwitcher.act(id, steps, what); }
+        function cycleApp(): void { appSwitcher.cycleApp(); }
+    }
+
+    MissionControl {
+        id: missionControl
+        dock: appdock
+    }
+    IpcHandler {
+        target: "mission"
+        function toggle(): void { missionControl.toggle(); }
+        function open(): void { missionControl.open(); }
+        // App Exposé: one app's windows from every workspace, e.g. `qs ipc call mission app kitty`
+        function app(cls: string): void { missionControl.openApp([], cls); }
+        function focusedApp(): void { missionControl.toggleFocusedApp(); }
+        function close(): void { missionControl.close(); }
+    }
+
+    // top-left: notification center, top-right: Mission Control, bottom-left: show desktop, bottom-right: shelf
+    HotCorners {
+        notifications: notifications
+        missionControl: missionControl
+        shelf: shelf
     }
 
     ClipboardManager {
@@ -172,17 +217,50 @@ ShellRoot {
 
     WallpaperSwitcher { toast: copyToast; lockScreen: lockScreen }
 
-    ShelfPanel {}
+    ShelfPanel {
+        id: shelf
+    }
 
     KeybindsPanel {}
 
     Blackboard {}
 
-    DesktopClock {}
 
-    MangaReader {}
+    DesktopWidgets {}
+
+    // rarely-open views are built while wanted and freed 2 min after they close (Components/Lazy.qml)
+    Lazy {
+        id: mangaLazy
+        want: Manga.open
+        MangaReader { armed: mangaLazy.live }
+    }
+
+    Lazy {
+        id: ankiLazy
+        want: AnkiReview.open
+        AnkiView { armed: ankiLazy.live }
+    }
+    Lazy {
+        id: ankiToastLazy
+        want: AnkiReview.toastShown
+        AnkiLearnToast { armed: ankiToastLazy.live }
+    }
+    // LocalSend coming in (Services/LocalSend owns the receiver; the card asks / shows progress / Show)
+    Lazy {
+        id: localSendLazy
+        want: LocalSend.cardShown
+        LocalSendCard { armed: localSendLazy.live }
+    }
+
+    Lazy {
+        id: spotifyLazy
+        want: Spotify.open
+        SpotifyView { armed: spotifyLazy.live }
+    }
 
     ClawdFloat { player: shell.activePlayer }
+    // one lyrics fetch for the popup's viewer and the now-playing widget; the Spotify player shows Soloist's
+    Binding { target: Lyrics; property: "player"; value: Spotify.open && Soloist.usable ? Soloist.player : shell.activePlayer }
 
     OnScreenDisplay {
         volumePopup: volumePopup
@@ -192,9 +270,64 @@ ShellRoot {
         id: copyToast
     }
 
-    OcrOverlay {}
-    OcrCard {}
+    Lazy {
+        id: ocrOverlayLazy
+        want: Ocr.phase === "selecting"
+        OcrOverlay { armed: ocrOverlayLazy.live }
+    }
+    Lazy {
+        id: ocrCardLazy
+        want: Ocr.phase === "warming" || Ocr.phase === "running" || Ocr.phase === "done" || Ocr.phase === "error"
+        OcrCard { armed: ocrCardLazy.live }
+    }
     // OCR: snip a region (auto engine), read the last region again, OCR the clipboard image
+    // Font set (Google Sans Flex vs classic static Google Sans), saved across restarts
+    FileView {
+        id: fontStore
+        path: Paths.state + "/fontset"
+        printErrors: false
+        onLoaded: {
+            const v = text().trim();
+            if (v === "flex" || v === "classic")
+                Typography.fontSet = v;
+        }
+    }
+    IpcHandler {
+        target: "font"
+        function select(name: string): void {
+            if (name !== "flex" && name !== "classic")
+                return;
+            Typography.fontSet = name;
+            fontStore.setText(name);
+        }
+        function toggle(): void { select(Typography.flex ? "classic" : "flex"); }
+        function get(): string { return Typography.fontSet; }
+    }
+
+    IpcHandler {
+        target: "desktop"
+        function toggle(): void { Desktop.toggle(); }
+        function set(mode: string): void { Desktop.set(mode); }
+        // the focused workspace's mode
+        function mode(): string { return Desktop.mode; }
+        // every workspace's mode, as JSON
+        function modes(): string { return JSON.stringify(Desktop.modes); }
+        function minimize(): void { Desktop.minimize(""); }
+        function fill(): void { Desktop.fill(""); }
+        function hide(): void { Desktop.hideApp(""); }
+        function hideOthers(): void { Desktop.hideOthers(); }
+        function showDesktop(): void { Desktop.showDesktop(); }
+        // left right up down center restore
+        function tile(dir: string): void { Desktop.tile(dir); }
+        function dragStart(): void { Desktop.dragStart(); }
+        function dragEnd(): void { Desktop.dragEnd(); }
+        function restore(): void {
+            const addrs = Object.keys(Desktop.minimized);
+            if (addrs.length > 0)
+                Desktop.restore(addrs[addrs.length - 1]);
+        }
+    }
+
     IpcHandler {
         target: "ocr"
         function snip(): void { Ocr.toast = copyToast; Ocr.snip(); }
@@ -220,8 +353,17 @@ ShellRoot {
         function last(): string { return Ocr.history.length > 0 ? Ocr.history[0].text : ""; }
     }
 
-    CaptureOverlay {}
-    CaptureCard {}
+    Lazy {
+        id: captureOverlayLazy
+        want: Capture.phase === "selecting"
+        CaptureOverlay { armed: captureOverlayLazy.live }
+    }
+    Lazy {
+        id: captureCardLazy
+        want: Capture.cardShown
+        CaptureCard { armed: captureCardLazy.live }
+    }
+    RecordingToast {}
     CaptureGrabber {}
     // screenshots and recordings: the picker, direct shots, and the recorder
     IpcHandler {
@@ -240,6 +382,8 @@ ShellRoot {
         function recordScreen(): void { Capture.toast = copyToast; Capture.quick("video", "screen"); }
         function recordWindow(): void { Capture.toast = copyToast; Capture.quick("video", "window"); }
         function stop(): void { Capture.stopRecording(); }
+        // shows the "recording started" toast without recording (kind: rec | replay)
+        function toast(kind: string): void { if (kind === "replay") Capture.replayBegan(); else Capture.recordingBegan(); }
         function replay(): void { Capture.toast = copyToast; Capture.toggleReplay(); }
         function saveReplay(): void { Capture.toast = copyToast; Capture.saveReplay(); }
         function pause(): void { Capture.pauseRecording(); }

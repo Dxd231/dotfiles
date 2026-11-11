@@ -377,7 +377,7 @@ Item {
                 anchors.centerIn: parent
                 visible: root.unknown > 0
                 text: root.unknown.toString()
-                pixelSize: 20
+                role: "titleLarge"
                 color: Colors.on_tertiary_container
             }
             Icon {
@@ -440,7 +440,8 @@ Item {
                     anchors.margins: 12
                     wrapMode: TextEdit.Wrap
                     font.family: Typography.familyJp
-                    font.pixelSize: 22
+                    font.pixelSize: Typography.size("titleLarge")
+                    font.weight: Typography.weight("titleLarge", true)
                     color: Colors.on_surface
                     selectionColor: Colors.primary
                     selectedTextColor: Colors.on_primary

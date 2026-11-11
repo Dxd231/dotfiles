@@ -16,6 +16,11 @@ Rectangle {
     // a 40px fully round search bar for toolbars: the label stays put and fades once there is text
     // instead of floating, and the trailing slot shows `key` (while idle) or a clear button (with text)
     property bool compact: false
+    // palette: the shell's by default; a themed host (the Spotify player) passes its own
+    property color inkColor: Colors.on_surface
+    property color inkDimColor: Colors.on_surface_variant
+    property color accentColor: Colors.primary
+    property color textOnAccentColor: Colors.on_primary
     property string key
     readonly property bool focused: input.activeFocus
     readonly property bool floated: !compact && (focused || input.text.length > 0)
@@ -37,7 +42,7 @@ Rectangle {
     StateLayer {
         hovered: hover.hovered
         focused: field.focused
-        tint: field.focused ? Colors.primary : Colors.on_surface
+        tint: field.focused ? field.accentColor : field.inkColor
     }
     HoverHandler {
         id: hover
@@ -48,7 +53,7 @@ Rectangle {
     Icon {
         id: lead
         visible: field.leadingIcon !== ""
-        color: Colors.on_surface_variant
+        color: field.inkDimColor
         anchors.verticalCenter: parent.verticalCenter
         x: field.compact ? 14 : 12
         name: field.leadingIcon
@@ -66,7 +71,7 @@ Rectangle {
         scale: field.floated ? Typography.size("bodySmall") / Typography.size("bodyLarge") : 1
         Behavior on scale { Spring { expressive: false } }
         y: field.floated ? 6 : (field.height - height) / 2
-        color: field.focused ? Colors.primary : Colors.on_surface_variant
+        color: field.focused ? field.accentColor : field.inkDimColor
         text: field.label
         Behavior on y { Spring { expressive: false } }
         opacity: field.compact && input.text.length > 0 ? 0 : 1
@@ -79,13 +84,14 @@ Rectangle {
         anchors.left: parent.left
         anchors.leftMargin: field._textX
         anchors.right: trail.visible ? trail.left : parent.right
-        anchors.rightMargin: trail.visible ? 4 : field.compact ? 52 : 16
+        anchors.rightMargin: trail.visible ? 4 : field.compact ? slot.reserve : 16
         y: field.label !== "" && !field.compact ? 24 : (field.height - height) / 2
-        color: Colors.on_surface
-        selectionColor: Colors.primary
-        selectedTextColor: Colors.on_primary
+        color: field.inkColor
+        selectionColor: field.accentColor
+        selectedTextColor: field.textOnAccentColor
         font.family: Typography.family
         font.pixelSize: Typography.size("bodyLarge")
+        font.variableAxes: Typography.axes(Typography.size("bodyLarge"))
         font.weight: Typography.weight("bodyLarge")
         echoMode: field.password && !field.revealed ? TextInput.Password : TextInput.Normal
         clip: true
@@ -93,28 +99,42 @@ Rectangle {
         onTextEdited: field.edited(text)
     }
 
-    // compact trailing slot: the shortcut keycap while idle, a clear button once there is text
+    // compact trailing slot: the shortcut keycap while idle, a clear button once there is text.
+    // Both sit right-aligned with the cap's vertical gap as their inset, so the cap keeps an even
+    // gap on all sides inside the round end however wide its label is ("Ctrl F" spilled before);
+    // the clear button keeps the spot it always had (10 px in from the end of a 40 px field).
     Item {
         id: slot
         visible: field.compact
-        anchors.verticalCenter: parent.verticalCenter
+        anchors.top: parent.top
+        anchors.bottom: parent.bottom
         anchors.right: parent.right
-        anchors.rightMargin: 6
-        width: 40
-        height: 32
         readonly property bool hasText: input.text.length > 0
+        readonly property bool showCap: !hasText && !field.focused && field.key !== ""
+        readonly property real inset: Math.max(4, (field.height - cap.implicitHeight) / 2)
+        // what the text keeps clear: the cap while it shows, else the clear button
+        readonly property real reserve: inset + (showCap ? cap.implicitWidth : clear.width) + 6
+        width: reserve
         KeyCap {
-            anchors.centerIn: parent
+            id: cap
+            anchors.verticalCenter: parent.verticalCenter
+            anchors.right: parent.right
+            anchors.rightMargin: slot.inset
             text: field.key
-            opacity: !slot.hasText && !field.focused && field.key !== "" ? 1 : 0
+            tint: field.inkDimColor
+            opacity: slot.showCap ? 1 : 0
             scale: opacity
             visible: opacity > 0.01
             Behavior on opacity { Fade {} }
         }
         IconButton {
-            anchors.centerIn: parent
+            id: clear
+            anchors.verticalCenter: parent.verticalCenter
+            anchors.right: parent.right
+            anchors.rightMargin: slot.inset
             size: "xs"
             icon: "close"
+            contentColor: field.inkDimColor
             opacity: slot.hasText ? 1 : 0
             scale: 0.6 + 0.4 * opacity
             visible: opacity > 0.01

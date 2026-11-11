@@ -50,9 +50,14 @@ BarChip {
     checked: !!popup && popup.isOpen
     acceptedButtons: Qt.LeftButton | Qt.MiddleButton | Qt.RightButton
     wheelEnabled: true
-    implicitWidth: showIndicator ? row.implicitWidth + 4 + 12 : 32
+    implicitWidth: Math.max(0, widthSpring.value)
+    SpringValue {
+        id: widthSpring
+        target: mod.showIndicator ? row.implicitWidth + 4 + 12 : 32
+        stiffness: 380
+        ratio: 0.8
+    }
     clip: true
-    Behavior on implicitWidth { Spring {} }
 
     onClicked: mouse => {
         if (mouse.button === Qt.RightButton) {
@@ -118,8 +123,8 @@ BarChip {
             RollingDigits {
                 id: modPct
                 anchors.right: parent.right
-                pixelSize: 14
-                weight: Font.Medium
+                role: "labelLarge"
+                emphasized: false
                 color: mod.contentColor
                 text: Math.round(mod.volume * 100) + "%"
             }

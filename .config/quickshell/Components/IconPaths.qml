@@ -10,6 +10,9 @@ Singleton {
 
     property var filled: ({})
     property var outlined: ({})
+    // optical size 20, for icons drawn at 20 px or less
+    property var filledSmall: ({})
+    property var outlinedSmall: ({})
 
     FileView {
         path: Quickshell.shellPath("Components/icons.json")
@@ -20,6 +23,8 @@ Singleton {
             const data = JSON.parse(text());
             paths.filled = data.filled;
             paths.outlined = data.outlined;
+            paths.filledSmall = data.filledSmall || {};
+            paths.outlinedSmall = data.outlinedSmall || {};
         }
     }
 }

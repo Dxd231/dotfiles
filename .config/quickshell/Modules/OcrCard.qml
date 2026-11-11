@@ -15,7 +15,9 @@ import qs.Services
 PanelWindow {
     id: win
 
-    readonly property bool wanted: Ocr.phase === "warming" || Ocr.phase === "running" || Ocr.phase === "done" || Ocr.phase === "error"
+    // false while Lazy is still building this view (shell.qml), so it sees the open as a change
+    property bool armed: true
+    readonly property bool wanted: armed && (Ocr.phase === "warming" || Ocr.phase === "running" || Ocr.phase === "done" || Ocr.phase === "error")
     readonly property bool historyOpen: Ocr.historyOpen
     property bool copied: false
 
@@ -363,8 +365,8 @@ PanelWindow {
                             selectionColor: Colors.primary
                             selectedTextColor: Colors.on_primary
                             font.family: Typography.familyJp
-                            font.pixelSize: 22
-                            font.weight: Font.Bold
+                            font.pixelSize: Typography.size("titleLarge")
+                            font.weight: Typography.weight("titleLarge", true)
                             text: Ocr.result ? Ocr.result.text : ""
                             HoverHandler {
                                 onPointChanged: win.probe(point.position)

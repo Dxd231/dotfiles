@@ -40,7 +40,7 @@ Scope {
             gone: false,
             name: de ? de.name : (t.appId || t.title || "Window"),
             title: t.title || "",
-            icon: de && de.icon ? Quickshell.iconPath(de.icon, true) : ""
+            icon: de && de.icon ? AppIcons.url(de.icon) : ""
         };
     }
     function sync() {

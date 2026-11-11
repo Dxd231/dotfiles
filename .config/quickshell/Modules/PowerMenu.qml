@@ -9,8 +9,8 @@ import qs.Components
 import qs.Services
 
 // Power dialog. A hero shape in the selected action's colour springs (and overshoots) into that
-// action's own Expressive shape as the selection moves; below it each idle button is its own
-// slowly turning silhouette, and the selected one expands into a labelled pill.
+// action's own Expressive shape as the selection moves (it only turns while an action is launching);
+// below it a button group: round buttons that share one shape, the selected one widening into a labelled pill.
 // Keys: ←/→ or h/l to move, Enter/Space to run, 1–6 direct.
 Scope {
     id: root
@@ -121,7 +121,7 @@ Scope {
     }
     FrameAnimation {
         running: root.menuVisible || root.dialogUp
-        onTriggered: root.heroSpin = (root.heroSpin + frameTime * (root.launching ? 90 : 14)) % 360
+        onTriggered: root.heroSpin = (root.heroSpin + frameTime * (root.launching ? 90 : 0)) % 360
     }
 
     IpcHandler {
@@ -302,7 +302,7 @@ Scope {
                         opacity: Math.min(1, 0.15 + root.heroMorph * 1.2) * root.launchFade
                     }
 
-                    // ---- button group: idle buttons are their own turning silhouettes; the selected one expands ----
+                    // ---- button group: one round shape for every idle button; the selected one expands into a pill ----
                     Row {
                         Layout.alignment: Qt.AlignHCenter
                         spacing: 12
@@ -321,21 +321,13 @@ Scope {
                                 height: 64
                                 Behavior on width { Spring { speed: "default" } }
 
-                                // staggered entrance: rises, and turns in from a tilt
+                                // staggered entrance: rises into place
                                 opacity: shown ? 1 : 0
                                 Behavior on opacity { Fade { speed: "default" } }
-                                transform: [
-                                    Translate {
-                                        y: btn.shown ? 0 : 48
-                                        Behavior on y { Spring { speed: "default" } }
-                                    },
-                                    Rotation {
-                                        origin.x: 32
-                                        origin.y: 32
-                                        angle: btn.shown ? 0 : -20
-                                        Behavior on angle { Spring { speed: "default" } }
-                                    }
-                                ]
+                                transform: Translate {
+                                    y: btn.shown ? 0 : 48
+                                    Behavior on y { Spring { speed: "default" } }
+                                }
                                 Timer {
                                     interval: 120 + btn.index * 45
                                     running: root.menuVisible
@@ -353,19 +345,26 @@ Scope {
                                     function onLaunchingChanged() { if (root.launching && btn.index !== root.selectedIndex) out.restart(); }
                                 }
 
-                                // idle: this action's own silhouette, slowly turning (grows on hover, squashes on press)
-                                MorphShape {
+                                // idle: a round tonal button in the action's container colour; hover is the state layer,
+                                // a press squares the corners off (the Expressive button press)
+                                Rectangle {
                                     anchors.centerIn: parent
                                     width: 64
                                     height: 64
-                                    shape: btn.modelData.shape
-                                    fromShape: btn.modelData.shape
-                                    spin: (btn.index % 2 ? -1 : 1) * root.heroSpin * 2.5
+                                    radius: mouse.pressed ? Motion.shapeLarge : height / 2
+                                    Behavior on radius { Spring { speed: "fast" } }
                                     color: root.container(btn.modelData.role)
+                                    Behavior on color { ColorFade {} }
                                     opacity: btn.selected ? 0 : 1
-                                    scale: btn.selected ? 0.3 : (mouse.pressed ? 0.88 : mouse.containsMouse ? 1.14 : 1)
+                                    scale: btn.selected ? 0.5 : 1
                                     Behavior on opacity { Fade { speed: "default" } }
                                     Behavior on scale { Spring { speed: "fast" } }
+
+                                    StateLayer {
+                                        tint: root.onContainer(btn.modelData.role)
+                                        hovered: mouse.containsMouse
+                                        pressed: mouse.pressed
+                                    }
                                 }
                                 // selected: the full-colour pill; clipped so a fading label never draws past a shrinking pill.
                                 // Icon and label sit at fixed offsets, so the pill's target width never depends on visibility.
@@ -375,13 +374,20 @@ Scope {
 
                                     Rectangle {
                                         anchors.fill: parent
-                                        radius: height / 2
+                                        radius: btn.selected && mouse.pressed ? Motion.shapeLarge : height / 2
+                                        Behavior on radius { Spring { speed: "fast" } }
                                         color: root.full(btn.modelData.role)
                                         opacity: btn.selected ? 1 : 0
                                         scale: btn.selected ? 1 : 0.5
                                         Behavior on opacity { Fade { speed: "default" } }
                                         Behavior on scale { Spring { speed: "default" } }
                                         Behavior on color { ColorFade {} }
+
+                                        StateLayer {
+                                            tint: root.onFull(btn.modelData.role)
+                                            hovered: btn.selected && mouse.containsMouse
+                                            pressed: btn.selected && mouse.pressed
+                                        }
                                     }
                                     Icon {
                                         x: 18
@@ -425,14 +431,42 @@ Scope {
                         }
                     }
 
-                    // ---- keys ----
-                    StyledText {
+                    // ---- keys: keycaps beside what they do ----
+                    Row {
                         Layout.alignment: Qt.AlignHCenter
                         Layout.topMargin: 16
-                        role: "labelMedium"
-                        color: Colors.on_surface_variant
+                        spacing: 20
                         opacity: root.launchFade
-                        text: "←  →  choose    ·    Enter  confirm    ·    1–6  jump    ·    Esc  close"
+
+                        Repeater {
+                            model: [
+                                { keys: ["←", "→"], label: "Choose" },
+                                { keys: ["Enter"], label: "Confirm" },
+                                { keys: ["1–6"], label: "Jump" },
+                                { keys: ["Esc"], label: "Close" }
+                            ]
+                            delegate: Row {
+                                id: hint
+                                required property var modelData
+                                spacing: 4
+
+                                Repeater {
+                                    model: hint.modelData.keys
+                                    delegate: KeyCap {
+                                        required property string modelData
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: modelData
+                                    }
+                                }
+                                StyledText {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    leftPadding: 4
+                                    role: "labelMedium"
+                                    color: Colors.on_surface_variant
+                                    text: hint.modelData.label
+                                }
+                            }
+                        }
                     }
                 }
             }

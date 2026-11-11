@@ -16,6 +16,7 @@ Clickable {
     // a selected segment swaps its icon for a check; false keeps the icon (toolbar actions)
     property bool showCheck: true
     property bool iconFilled: false
+    property int iconSize: 18
     // tonal | primary (a filled call-to-action)
     property string tone: "tonal"
 
@@ -45,7 +46,7 @@ Clickable {
             anchors.verticalCenter: parent.verticalCenter
             name: segment.selected && segment.showCheck ? "check" : segment.icon
             filled: segment.iconFilled
-            size: 18
+            size: segment.iconSize
             color: segment.contentColor
             fadeColor: false
         }

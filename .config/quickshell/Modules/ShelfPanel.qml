@@ -185,6 +185,9 @@ Scope {
     property real _vx: 0          // panel pointer speed along x, px/s, smoothed
     property real _leftAt: 0
     property real _prevD: -1
+    // both windows sit on one fixed screen: left unset, Qt assigns it only when the strip maps, and the strip's
+    // `ws` (which decides whether it maps) then fed back into itself (binding loop on every fullscreen toggle)
+    readonly property var screenFor: Quickshell.screens.length > 0 ? Quickshell.screens[0] : null
     readonly property var _mon: edgeWin.screen ? Hyprland.monitorFor(edgeWin.screen) : null
 
     onHoveringChanged: {
@@ -227,6 +230,19 @@ Scope {
             _vx = 0;
         _lastX = x;
         _lastT = t;
+    }
+    // the bottom-right hot corner: toggles; opened from there, the pointer is off the card, so the usual
+    // aim-aware leave starts at once (heading for the card holds it, moving away closes it)
+    function toggleFromCorner() {
+        if (open) {
+            open = false;
+            return;
+        }
+        if (Manga.open)
+            return;
+        open = true;
+        if (!hovering)
+            _leave();
     }
     function _leave() {
         if (pinned || menu !== "" || sheet !== "")
@@ -330,9 +346,10 @@ Scope {
     PanelWindow {
         WlrLayershell.namespace: "quickshell:shelf_edge"
         id: edgeWin
+        screen: root.screenFor
         // the right edge belongs to the app while a window is fullscreen on this monitor, and to the manga
         // reader while it is up
-        readonly property var ws: (screen ? Hyprland.monitorFor(screen) : Hyprland.focusedMonitor)?.activeWorkspace ?? null
+        readonly property var ws: (root.screenFor ? Hyprland.monitorFor(root.screenFor) : Hyprland.focusedMonitor)?.activeWorkspace ?? null
         visible: !Manga.open && !(ws && ws.hasFullscreen)
         WlrLayershell.layer: WlrLayer.Overlay
         anchors { top: true; right: true }
@@ -357,6 +374,7 @@ Scope {
     PanelWindow {
         WlrLayershell.namespace: "quickshell:shelf"
         WlrLayershell.layer: WlrLayer.Overlay
+        screen: root.screenFor
         WlrLayershell.keyboardFocus: root.sheet !== "" ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
         // stays mapped while closed (the panel hides instead): remapping the surface cost a ~80 ms frame
         // right as the slide-in started

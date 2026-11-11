@@ -20,7 +20,9 @@ import "../Components/MangaLayout.js" as ML
 PanelWindow {
     id: win
 
-    readonly property bool active: Manga.open
+    // false while Lazy is still building this view (shell.qml), so it sees the open as a change
+    property bool armed: true
+    readonly property bool active: Manga.open && armed
     property string screenName: ""
 
     // ---- what is open ----
@@ -487,6 +489,8 @@ PanelWindow {
                     bubbleLayer.closeAll();
                 else if (win.zoom > 1.001)
                     win.resetZoom();
+                else if (win.libOpen && library.disarm())
+                    ;
                 else if (win.libOpen && library.selVol >= 0)
                     library.selVol = -1;
                 else if (win.libOpen && win.vol)

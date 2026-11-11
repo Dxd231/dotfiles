@@ -14,6 +14,8 @@ import qs.Services
 Scope {
     id: root
 
+    // false while Lazy is still building this view (shell.qml), so it sees the open as a change
+    property bool armed: true
     readonly property var screenOf: Quickshell.screens.find(s => s.name === Capture.mon.name) ?? Quickshell.screens[0]
 
     // ---------------------------------------------------------------- the result
@@ -21,7 +23,7 @@ Scope {
         id: win
 
         readonly property var r: Capture.last
-        readonly property bool wanted: Capture.cardShown && !!r
+        readonly property bool wanted: Capture.cardShown && !!r && root.armed
         readonly property bool failed: !!r && !!r.error
         readonly property bool video: !!r && r.kind === "video"
         // this card's video is being compressed or cut
@@ -92,9 +94,9 @@ Scope {
         Rectangle {
             id: card
             width: 640
-            property real h: body.implicitHeight + 32
-            Behavior on h { Spring { speed: "default" } }
-            height: Math.max(0, h)
+            // no spring of its own: the Collapse sections inside already spring body.implicitHeight, and a
+            // second spring here lagged behind them so the content spilled out of the card
+            height: Math.max(0, body.implicitHeight + 32)
             anchors.horizontalCenter: parent.horizontalCenter
             radius: Motion.shapeExtraLarge
             color: Colors.surface_container_high
@@ -295,7 +297,7 @@ Scope {
                                 }
                             }
                             RollingDigits {
-                                pixelSize: 14
+                                role: "labelLarge"
                                 color: Colors.on_surface_variant
                                 text: Math.round((Capture.job ? Capture.job.pct : 0) * 100) + " %"
                             }
@@ -469,7 +471,7 @@ Scope {
                 Behavior on scale { Spring { speed: "default" } }
                 RollingDigits {
                     anchors.centerIn: parent
-                    pixelSize: 64
+                    role: "displayLarge"
                     text: String(Math.max(0, Capture.count))
                     color: Capture.mode === "video" ? Colors.on_error_container : Colors.on_primary_container
                 }

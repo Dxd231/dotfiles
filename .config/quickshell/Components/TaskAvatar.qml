@@ -28,6 +28,7 @@ ShapeBadge {
         color: avatar.done ? Tasks.onAccentFor(avatar.task) : Tasks.onContainerFor(avatar.task)
         font.family: Typography.family
         font.pixelSize: Math.round(avatar.height * avatar.letterScale)
+        font.variableAxes: Typography.axes(Math.round(avatar.height * avatar.letterScale))
         font.weight: Font.Bold
         Behavior on color { ColorFade {} }
     }

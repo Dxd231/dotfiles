@@ -7,8 +7,8 @@ import Quickshell.Wayland
 import qs
 import qs.Components
 
-// An exaggerated M3 Expressive date picker (the bar already shows the time): one selection shape that springs between
-// days and morphs on every pick, a month name that rolls, cells that pop in along the diagonal.
+// An M3 Expressive date picker (the bar already shows the time): a primary circle that springs between days, today on a
+// tonal circle, a month name that rolls, cells that pop in along the diagonal.
 BarPopup {
     id: win
 
@@ -30,18 +30,10 @@ BarPopup {
     // the clock part of the popup is "away from today" when the picker has moved off it
     readonly property bool offToday: !isSameDay(selectedDate, today) || viewDate.getMonth() !== today.getMonth() || viewDate.getFullYear() !== today.getFullYear()
 
-    // selection shape: the blob and the hero card share it; indices are MorphShape's
-    readonly property var shapeCycle: [1, 5, 4, 2, 0]
-    property int selShape: 1
-    property int selFrom: 1
-    property real selMorph: 1
-    property bool selSpring: true
-
     // month change: direction of travel, pop-in progress and the grid's slide offset
     property int monthDir: 1
     property real monthPhase: 1
-    property real slide: 0
-    property bool slideSpring: true
+    readonly property real slide: slideSv.value
     property int _prevKey: viewDate.getFullYear() * 12 + viewDate.getMonth()
 
     function cellX(i) { return (i % 7) * (cell + gap); }
@@ -93,27 +85,15 @@ BarPopup {
         monthDir = key > _prevKey ? 1 : -1;
         _prevKey = key;
         monthAnim.restart();
-        slideSpring = false;
-        slide = monthDir * 44;
-        slideSpring = true;
-        slide = 0;
+        slideSv.jump(monthDir * 44);
+        slideSv.target = 0;
     }
-    // a new selection: next shape, snap the morph back to 0 and let it spring (and overshoot) to 1
-    onSelectedDateChanged: {
-        selFrom = selShape;
-        selShape = shapeCycle[(shapeCycle.indexOf(selShape) + 1) % shapeCycle.length];
-        selSpring = false;
-        selMorph = 0;
-        selSpring = true;
-        selMorph = 1;
-    }
-    Behavior on selMorph {
-        enabled: win.selSpring
-        SpringAnimation { spring: 3.4; damping: 0.17; epsilon: 0.001 }
-    }
-    Behavior on slide {
-        enabled: win.slideSpring
-        SpringAnimation { spring: 2.6; damping: 0.2; epsilon: 0.1 }
+    // the grid's sideways throw on a month change (default spatial spring)
+    SpringValue {
+        id: slideSv
+        stiffness: 380
+        ratio: 0.8
+        epsilon: 0.1
     }
     NumberAnimation {
         id: monthAnim
@@ -264,35 +244,30 @@ BarPopup {
                     anchors.fill: parent
                     transform: Translate { x: win.slide }
 
-                    // today: a soft burst under the number
-                    MorphShape {
-                        width: 42
-                        height: 42
-                        shape: "softBurst"
-                        fromShape: "softBurst"
+                    // today: a tonal circle under the number (M3 marks it without filling it in primary)
+                    Rectangle {
+                        width: win.cell
+                        height: win.cell
+                        radius: Motion.shapeFull
                         color: Colors.secondary_container
                         x: win.cellX(Math.max(0, win.todayIndex)) + (win.cell - width) / 2
                         y: win.cellY(Math.max(0, win.todayIndex)) + (win.cell - height) / 2
                         scale: win.todayIndex >= 0 ? win.backOut(Math.min(1, win.monthPhase * 1.4)) : 0
                     }
 
-                    // the selection: one shape that springs to the picked day and morphs as it lands
-                    MorphShape {
+                    // the selection: one primary circle, the size of a day, that glides to the picked day (fast spatial spring)
+                    Rectangle {
                         id: blob
-                        width: 54
-                        height: 54
-                        shape: win.selShape
-                        fromShape: win.selFrom
-                        morph: win.selMorph
+                        width: win.cell
+                        height: win.cell
+                        radius: Motion.shapeFull
                         color: Colors.primary
-                        property real tx: win.cellX(Math.max(0, win.selIndex)) + (win.cell - width) / 2
-                        property real ty: win.cellY(Math.max(0, win.selIndex)) + (win.cell - height) / 2
-                        x: tx
-                        y: ty
-                        Behavior on x { SpringAnimation { spring: 2.4; damping: 0.16; epsilon: 0.2 } }
-                        Behavior on y { SpringAnimation { spring: 2.4; damping: 0.16; epsilon: 0.2 } }
-                        scale: win.selIndex >= 0 ? 1 : 0
-                        Behavior on scale { Spring { speed: "default" } }
+                        x: blobX.value
+                        y: blobY.value
+                        scale: blobScale.value
+                        SpringValue { id: blobX; target: win.cellX(Math.max(0, win.selIndex)); stiffness: 800; ratio: 0.6; epsilon: 0.2 }
+                        SpringValue { id: blobY; target: win.cellY(Math.max(0, win.selIndex)); stiffness: 800; ratio: 0.6; epsilon: 0.2 }
+                        SpringValue { id: blobScale; target: win.selIndex >= 0 ? 1 : 0; stiffness: 380; ratio: 0.8 }
                     }
 
                     Repeater {

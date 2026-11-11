@@ -120,8 +120,8 @@ BarPopup {
             RollingDigits {
                 id: mainPct
                 anchors.right: parent.right
-                pixelSize: 14
-                weight: Font.Medium
+                role: "labelLarge"
+                emphasized: false
                 color: Colors.on_surface_variant
                 text: Math.round((parent.parent.audio ? parent.parent.audio.volume : 0) * 100) + "%"
             }
@@ -205,8 +205,8 @@ BarPopup {
                                 text: win.appName(item.modelData)
                             }
                             RollingDigits {
-                                pixelSize: 12
-                                weight: Font.Medium
+                                role: "labelMedium"
+                                emphasized: false
                                 color: Colors.on_surface_variant
                                 text: Math.round((item.audio ? item.audio.volume : 0) * 100) + "%"
                             }

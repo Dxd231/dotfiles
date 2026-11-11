@@ -6,7 +6,7 @@ Words are cut with fugashi/unidic (merged into "head + trailing auxiliaries"), l
 Yomitan API that LibreWolf exposes on 127.0.0.1:19633 (deinflection, frequency, pitch, glossaries),
 and given a status from the known-words store (Anki cards + manual marks).
 
-  -> {"ready": true, "yomitan": bool, "words": N}
+  -> {"ready": true, "yomitan": bool, "words": N, "tokenizer": "fugashi"|"sudachi"}
   <- {"id": 1, "op": "segment", "text": "...", "lines": ["...", ...]}   "text" or "lines"
   -> {"id": 1, "lines": [[{s, k, term, reading, status, freq, key}, ...], ...]}
         k is word | func | punct; term/reading/freq are empty when Yomitan has no answer
@@ -34,13 +34,14 @@ and given a status from the known-words store (Anki cards + manual marks).
   <- {"id": 10, "op": "span", "path", "start"}
   -> {"line": i, "auto": [a, b], "lines": [{i, text, start, end}]}   the cue and its neighbours; line -1 when not found
   <- {"id": 11, "op": "respan", "noteId", "term", ..., "span": [a, b]}   -> {"span", "line", "lines"}   rewrites the sentence of a mined note
-  <- {"id": 6, "op": "status"}                     -> {"yomitan": bool, "words": n}
+  <- {"id": 6, "op": "status"}                     -> {"yomitan": bool, "words": n, "tokenizer": ...}
   <- {"quit": true}                                (or close stdin) to exit
 
 Errors come back as {"id": n, "error": "..."}. stdout carries the protocol only.
 """
 import base64
 import json
+import math
 import os
 import re
 import socket
@@ -263,13 +264,70 @@ class Store:
 # ------------------------------------------------------------------ segmentation
 
 _tagger = None
+BACKEND = "fugashi"
+# Sudachi (Core dictionary, split mode B) is the default, behind the same token shape as fugashi/UniDic.
+# QS_TOKENIZER=fugashi switches back to the old UniDic cut.
+# It falls back to fugashi when sudachipy is missing, so a broken install never takes the parser down.
+WANT_SUDACHI = os.environ.get("QS_TOKENIZER", "sudachi").lower() == "sudachi"
+LATIN = re.compile(r"[A-Za-z0-9０-９Ａ-Ｚａ-ｚ\-'’.]+")
+SYMBOL_ONLY = re.compile(r"[^぀-ヿ㐀-鿿々ーA-Za-z0-9０-９Ａ-Ｚａ-ｚ]+")
+
+
+class _SudachiFeature:
+    """A Sudachi morpheme seen through the UniDic feature names _segment already reads."""
+    sudachi = True
+
+    def __init__(self, m, lform):
+        p = m.part_of_speech()
+        sym = p[0] in PUNCT_POS or SYMBOL_ONLY.fullmatch(m.surface()) is not None
+        self.pos1, self.pos2, self.pos3 = ("補助記号", "*", "*") if sym else (p[0], p[1], p[2])
+        self.cForm = p[5]
+        self.lemma = m.surface() if sym else m.dictionary_form()
+        self.kana = m.reading_form()
+        self.orthBase = self.lemma
+        self.lForm = "" if sym or p[1] == "数詞" or LATIN.fullmatch(m.surface()) else lform
+
+
+class _SudachiToken:
+    def __init__(self, m, lform):
+        self.surface = m.surface()
+        self.feature = _SudachiFeature(m, lform)
+
+
+def _sudachi_tagger():
+    from sudachipy import Dictionary, SplitMode
+    dic = Dictionary(dict="core")
+    tok = dic.tokenizer(SplitMode.B)
+    lforms = {}
+
+    def lform_of(m):
+        # the reading of the dictionary form (UniDic's lForm), which Sudachi only gives for the surface
+        df = m.dictionary_form()
+        if df == m.surface():
+            return m.reading_form()
+        if df not in lforms:
+            found = dic.lookup(df)
+            lforms[df] = found[0].reading_form() if found else ""
+        return lforms[df]
+
+    def run(text):
+        # fugashi drops blanks but keeps the ideographic space as a symbol token
+        return [_SudachiToken(m, lform_of(m)) for m in tok.tokenize(text) if m.surface().strip() or m.surface() == "　"]
+    return run
 
 
 def tagger():
-    global _tagger
+    global _tagger, BACKEND
     if _tagger is None:
-        import fugashi
-        _tagger = fugashi.Tagger()
+        if WANT_SUDACHI:
+            try:
+                _tagger = _sudachi_tagger()
+                BACKEND = "sudachi"
+            except Exception as e:
+                print("sudachi unavailable (%s), using fugashi" % e, file=sys.stderr)
+        if _tagger is None:
+            import fugashi
+            _tagger = fugashi.Tagger()
     return _tagger
 
 
@@ -296,15 +354,24 @@ def _segment(text):
             glue = words[-1]["tail"] in ("て", "で")
         if glue:
             w = words[-1]
+            if (pos1 == "動詞" and pos2 == "非自立可能" and getattr(f, "sudachi", False) and f.lemma != "する" and len(w["morph"]) == 1
+                    and w["pos"] == "動詞" and w.get("cform", "").startswith("連用")):
+                # 通り+過ぎる, 溢れ+出す: Sudachi cuts the compound verb, UniDic keeps it whole, so the lemma is the compound
+                w["lemma"] = w["base"] = w["s"] + f.lemma
+                w["lform"] = kata_to_hira(w["morph"][0][1]) + kata_to_hira(f.lForm or "")
+            w["cform"] = getattr(f, "cForm", "") or ""
             w["s"] += t.surface
             w["tail"] = t.surface
             w["morph"].append((t.surface, getattr(f, "kana", "") or ""))
             continue
         kind = "punct" if pos1 in PUNCT_POS else ("func" if pos1 in FUNC_POS or pos2 == "準体助詞" else "word")
-        lemma = (f.lemma or t.surface).split("-")[0]
+        lemma = f.lemma or t.surface
+        if not getattr(f, "sudachi", False):
+            lemma = lemma.split("-")[0]  # UniDic marks a gloss after the hyphen
         base = getattr(f, "orthBase", "") or t.surface
         words.append({"s": t.surface, "k": kind, "lemma": lemma, "kana": getattr(f, "kana", "") or "",
                       "base": base, "lform": kata_to_hira(getattr(f, "lForm", "") or ""),
+                      "cform": getattr(f, "cForm", "") or "",
                       "pos": pos1, "tail": t.surface, "morph": [(t.surface, getattr(f, "kana", "") or "")],
                       "name": pos2 == "固有名詞" and (f.pos3 or "") == "人名"})
     return words
@@ -982,16 +1049,145 @@ def flag_card(t):
         t.update(due=c["due"], leech=c["lapses"] >= LEECH_LAPSES, ivl=c["ivl"], lapses=c["lapses"])
 
 
+def _retry_form(w):
+    alt = w["lemma"] if w["lemma"] != w["s"] else kata_to_hira(w["s"]).rstrip("っー")
+    return alt if alt and alt != w["s"] else None
+
+
+def _strays(cand, found):
+    """kana words Yomitan matched to an unrelated kanji word read the same: one morpheme the tokenizer reads as another
+    word (ゆる -> 揺る while the tokenizer says ゆるい, なると -> 鳴門 for なる). -> {id: lemma} to look up instead."""
+    out = {}
+    for w in cand:
+        info = found.get(id(w))
+        lform = w.get("lform", "")
+        if (info and lform and len(w["morph"]) == 1 and w["lemma"] != w["s"] and not KANJI.search(w["s"])
+                and KANJI.search(info["term"]) and not info.get("chain") and info["term"] not in (w["lemma"], w.get("base"))
+                and kata_to_hira(info["reading"]) != lform):
+            out[id(w)] = w["lemma"]
+    return out
+
+
+def _resolve(cand):
+    """{id: summary or None} for the words, with the lemma standing in for a stray match when it reads as the tokenizer says"""
+    found = {id(w): r for w, r in zip(cand, yom.lookup_many([(w["s"], hint_of(w)) for w in cand]))}
+    stray = _strays(cand, found)
+    if stray:
+        ws = [w for w in cand if id(w) in stray]
+        for w, r in zip(ws, yom.lookup_many([(stray[id(w)], hint_of(w)) for w in ws])):
+            if r and kata_to_hira(r["reading"]) == w["lform"]:
+                found[id(w)] = r
+    # words Yomitan could not match as a whole: retry with the dictionary form (or, when that is the surface itself,
+    # the hiragana without a trailing っ/ー: コラッ -> こら)
+    retry = {id(w): _retry_form(w) for w in cand if not found[id(w)]}
+    miss = [w for w in cand if retry.get(id(w))]
+    if miss:
+        found.update({id(w): r for w, r in zip(miss, yom.lookup_many([retry[id(w)] for w in miss]))})
+    return found
+
+
+# Dictionary merge: the tokenizer cuts words its own dictionary lacks (ゆるふわ -> ゆる + ふわ). A run of 2-4 neighbouring
+# content words whose joined text is itself a dictionary word is merged when that is the cheaper path, scored the way
+# yomitan-core's lattice segmenter does: ln(rank) + 6 per word, +1.5 for a deinflected match, 20 per unmatched character.
+MERGE_MAX = 4
+MERGE_CHARS = 10
+NO_RANK = 200000       # a match with no frequency rank counts as this rare
+
+
+def _cost(info, s):
+    if not info:
+        return 20.0 * len(s)
+    return math.log(info.get("freq") or info.get("rank") or NO_RANK) + 6 + (1.5 if info.get("chain") else 0)
+
+
+LATIN = re.compile(r"[A-Za-zＡ-Ｚａ-ｚ]")
+DIGITS = str.maketrans("０１２３４５６７８９〇一二三四五六七八九", "01234567890123456789")
+
+
+def _merge_runs(ws, isname):
+    """-> [(i, n)] runs worth joining in one line's words (n = 1 elsewhere). English is left alone (Yomitan reads
+    romaji: Are you -> 荒れる), interjections (いや もう -> 嫌儲) and a run the next character drags on (かんぱ～い)."""
+    ok = [w["k"] == "word" and not isname(w) and w["pos"] != "感動詞" and not LATIN.search(w["s"]) for w in ws]
+    runs = []
+    for i in range(len(ws)):
+        for n in range(2, MERGE_MAX + 1):
+            if i + n > len(ws) or not all(ok[i:i + n]):
+                break
+            if len("".join(w["s"] for w in ws[i:i + n])) > MERGE_CHARS:
+                break
+            if i + n < len(ws) and ws[i + n]["s"][:1] in "～〜ー":
+                continue
+            runs.append((i, n))
+    return runs
+
+
+def _plain(s):
+    return kata_to_hira(s).translate(DIGITS)
+
+
+def _faithful(info, s):
+    """the joined text really is that word: spelled or read the same (numbers either way), or for a deinflected match,
+    its dictionary form's stem starts the text (消したくない -> 消す). Yomitan's fuzzy kana folding (何カット -> 何かと) fails."""
+    p = _plain(s)
+    if not info.get("chain"):
+        return p in (_plain(info["term"]), _plain(info["reading"]))
+    stem = info["term"][:-1] or info["term"]
+    return p.startswith(_plain(stem)) or p.startswith(_plain(info["reading"])[:-1] or "\0")
+
+
+def _joined(run):
+    w = dict(run[-1])
+    s = "".join(x["s"] for x in run)
+    w.update(s=s, lemma=s, base=s, lform="", kana="".join(x["kana"] for x in run),
+             morph=[m for x in run for m in x["morph"]], name=False, merged=True)
+    return w
+
+
+def merge_dict_words(segs, isname):
+    """segs with dictionary words the tokenizer split joined back (cheapest path over words and joined runs)"""
+    runs = [(ws, _merge_runs(ws, isname)) for ws in segs]
+    if not any(r for _ws, r in runs):
+        return segs
+    joined = {(li, i, n): _joined(ws[i:i + n]) for li, (ws, rs) in enumerate(runs) for i, n in rs}
+    singles = [w for ws, rs in runs if rs for w in ws if w["k"] == "word" and not isname(w)]
+    found = _resolve(singles)
+    jw = list(joined.values())
+    found.update({id(w): r for w, r in zip(jw, yom.lookup_many([(w["s"], hint_of(w)) for w in jw]))})
+    out = []
+    for li, (ws, rs) in enumerate(runs):
+        if not rs:
+            out.append(ws)
+            continue
+        # best[j] = (cost, previous cut) over the first j words; non-content words cost nothing and never merge
+        best = [(0.0, None)] + [(float("inf"), None)] * len(ws)
+        for i in range(len(ws)):
+            c0 = best[i][0]
+            w = ws[i]
+            step = _cost(found.get(id(w)), w["s"]) if w["k"] == "word" and not isname(w) else 0.0
+            if c0 + step < best[i + 1][0]:
+                best[i + 1] = (c0 + step, (i, 1))
+            for n in range(2, MERGE_MAX + 1):
+                j = joined.get((li, i, n))
+                if j is None:
+                    continue
+                info = found.get(id(j))
+                if info and _faithful(info, j["s"]) and c0 + _cost(info, j["s"]) < best[i + n][0]:
+                    best[i + n] = (c0 + _cost(info, j["s"]), (i, n))
+        cuts, j = [], len(ws)
+        while j > 0:
+            i, n = best[j][1]
+            cuts.append((i, n))
+            j = i
+        out.append([ws[i] if n == 1 else joined[(li, i, n)] for i, n in reversed(cuts)])
+    return out
+
+
 def annotate(texts):
     """texts: [str] -> [[token]] with lookups resolved in one batch."""
-    segs = [apply_cuts(segment_text(t), store.cuts) for t in texts]
     isname = lambda w: bool(store.names.get(w["s"], w.get("name"))) or is_sound(w)
+    segs = merge_dict_words([apply_cuts(segment_text(t), store.cuts) for t in texts], isname)
     cand = [w for ws in segs for w in ws if w["k"] == "word" and not isname(w)]
-    res = yom.lookup_many([(w["s"], hint_of(w)) for w in cand])
-    found = {id(w): r for w, r in zip(cand, res)}
-    # words Yomitan could not match as a whole: retry with the unidic dictionary form
-    miss = [w for w in cand if not found[id(w)] and w["lemma"] != w["s"]]
-    found2 = {id(w): r for w, r in zip(miss, yom.lookup_many([w["lemma"] for w in miss]))} if miss else {}
+    found = _resolve(cand)
     out = []
     for ws in segs:
         toks = []
@@ -1008,7 +1204,7 @@ def annotate(texts):
                 if KANJI.search(w["s"]):
                     tok["ruby"] = ruby(w["morph"])
             elif w["k"] == "word":
-                info = found.get(id(w)) or found2.get(id(w))
+                info = found.get(id(w))
                 term = info["term"] if info else w["lemma"]
                 reading = info["reading"] if info else kata_to_hira(w["kana"])
                 rank = info["rank"] if info else 0
@@ -1025,8 +1221,40 @@ def annotate(texts):
     return out
 
 
+def parse_ass(raw):
+    """(start, end, text) of the dialogue in an .ass/.ssa file; karaoke, drawings and OP/ED/song styles skipped."""
+    def secs(t):
+        m = re.match(r"\s*(\d+):(\d+):(\d+)[.,](\d+)", t)
+        return int(m[1]) * 3600 + int(m[2]) * 60 + int(m[3]) + int(m[4].ljust(3, "0")[:3]) / 1000 if m else None
+    lines, cols, in_events = [], None, False
+    for raw_line in raw.split("\n"):
+        line = raw_line.strip()
+        if line.startswith("["):
+            in_events = line.lower() == "[events]"
+        elif not in_events:
+            continue
+        elif line.lower().startswith("format:"):
+            cols = [c.strip().lower() for c in line[7:].split(",")]
+        elif line.lower().startswith("dialogue:") and cols and "text" in cols:
+            parts = line[9:].lstrip().split(",", len(cols) - 1)
+            if len(parts) < len(cols):
+                continue
+            row = dict(zip(cols, parts))
+            body = row["text"]
+            if re.search(r"\\p[1-9]|\\k[fo]?\d", body) or re.search(r"(?<![a-z])(op|ed|song|kara|karaoke|insert)(?![a-z])", row.get("style", ""), re.I):
+                continue
+            body = re.sub(r"\{[^}]*\}", "", body).replace("\\h", " ")
+            body = " ".join(x.strip() for x in re.split(r"\\[Nn]", body) if x.strip())
+            a, b = secs(row.get("start", "")), secs(row.get("end", ""))
+            if body and a is not None and b is not None:
+                lines.append((a, b, body))
+    return sorted(lines)
+
+
 def parse_srt(path):
     raw = open(path, encoding="utf-8-sig", errors="replace").read().replace("\r", "")
+    if path.lower().endswith((".ass", ".ssa")):
+        return parse_ass(raw)
     lines = []
     for block in re.split(r"\n\s*\n", raw):
         m = re.search(r"(\d+):(\d+):(\d+)[,.](\d+)\s*-->\s*(\d+):(\d+):(\d+)[,.](\d+)", block)
@@ -1212,6 +1440,8 @@ def _prepare(req):
                 before, after = (cue[:at], cue[at + len(row):]) if at >= 0 else ("", "")
                 prefix = "".join(nospace(l[2]) for l in lines[a:line]) + before + prefix
                 suffix = suffix + after + "".join(nospace(l[2]) for l in lines[line + 1:b + 1])
+                if not req.get("span"):
+                    prefix, suffix = _own_speaker(prefix, suffix)
         except OSError:
             pass
     prefix = _strip_label(prefix)
@@ -1240,6 +1470,15 @@ def _blank_derived(note_id, fields, out):
             out[k] = ""
 
 
+def _refurigana(note_id):
+    """Asks the qs_ajt_bridge Anki add-on (127.0.0.1:8766) to have AJT Japanese rebuild SentenceFurigana. AnkiConnect
+    can't trigger AJT, and AJT's own note-added hook skips the note while an Anki window is active. Best effort."""
+    try:
+        urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:8766", json.dumps({"noteId": note_id}).encode()), timeout=12).read()
+    except (OSError, ValueError):
+        pass
+
+
 def mine(req):
     """Add the word the way Yomitan's own card format would (see _prepare). The caller then asks `capture` for the
     sentence's audio and picture."""
@@ -1262,10 +1501,12 @@ def mine(req):
         note_id = req["replace"]
         _blank_derived(note_id, fields, fields)
         anki("updateNoteFields", note={"id": note_id, "fields": fields})
+        _refurigana(note_id)
         return {"noteId": note_id, "span": span, "line": line, "lines": span[1] - span[0] + 1 if line >= 0 else 1}
 
     first = next(iter(fields))
-    note = {"deckName": fmt["deck"], "modelName": fmt["model"], "fields": fields, "tags": MINE_TAGS,
+    tags = MINE_TAGS + [t for t in req.get("tags") or [] if t not in MINE_TAGS]
+    note = {"deckName": fmt["deck"], "modelName": fmt["model"], "fields": fields, "tags": tags,
             "options": {"allowDuplicate": bool(req.get("force"))}}
     if not req.get("force"):
         ok = anki("canAddNotesWithErrorDetail", notes=[note])[0]
@@ -1275,7 +1516,95 @@ def mine(req):
     note_id = anki("addNote", note=note)
     if store.manual.get(term) == "unknown":
         store.mark(term, reading, "clear")
+    _refurigana(note_id)
+    recheck_anki(store, term, reading)               # the new card makes the word "learning" now, not at the next sync
     return {"noteId": note_id, "span": span, "line": line, "lines": span[1] - span[0] + 1 if line >= 0 else 1}
+
+
+MINE_DECK_QUERY = os.environ.get("QS_MINE_QUERY", 'deck:"Japanese" note:Kiku')
+SHELL_STATE = os.path.dirname(STATE)
+
+
+def _budget():
+    """The shell's daily mining goal (anki.json, halved on a busy day like DayMarks.goalOn) less the cards mined today.
+    -> (goal, minedToday, budget); budget is None when AnkiConnect does not answer."""
+    goal = 10
+    try:
+        goal = int(json.load(open(os.path.join(SHELL_STATE, "anki.json"))).get("goal", 10))
+    except (OSError, ValueError, TypeError):
+        pass
+    day = time.strftime("%Y-%m-%d", time.localtime(time.time() - 4 * 3600))
+    try:
+        if json.load(open(os.path.join(SHELL_STATE, "daymarks.json"))).get("marks", {}).get(day) == "busy":
+            goal = max(1, -(-goal // 2))
+    except (OSError, ValueError, AttributeError):
+        pass
+    try:
+        mined = len(anki("findNotes", query=MINE_DECK_QUERY + " added:1"))
+    except Exception:
+        return goal, 0, None
+    return goal, mined, max(0, goal - mined)
+
+
+def _occ_score(lines, a, b, text):
+    """Lower is better: a whole sentence, of a readable length, without a speaker label or a song line."""
+    whole = "".join(re.sub(r"\s+", "", lines[k][2]) for k in range(a, b + 1))
+    score = 0
+    if whole.rstrip()[-1:] not in END_MARKS and _unfinished(whole) != 0:
+        score += 4
+    if text[:1] in LABEL_START or "♪" in whole:
+        score += 6
+    if MID_LABEL.search(re.sub(r"\s+", "", text)[1:]) or text.lstrip()[:1] in "-－‐":
+        score += 5
+    n = len(whole)
+    score += 0 if 6 <= n <= 35 else 2 if n < 6 else 1 + (n - 35) // 15
+    if lines[b][1] - lines[a][0] > SPAN_MAX:
+        score += 3
+    return score
+
+
+def candidates(req):
+    """Batch i+1 mining: the words that are the only unknown in a line of the file, one entry per word with every line
+    it is i+1 in (best sentence first), words with a card or rarer than focusRank left out; plus today's budget."""
+    lines, toks = _load(req["path"])
+    _stats(lines, toks)
+    focus = int(req.get("focusRank") or 0)
+    words = {}
+    for i, ts in enumerate(toks):
+        # a word inside （…） is a speaker label, a sound note or furigana, not the sentence
+        depth, unk = 0, []
+        for t in ts:
+            if t["k"] != "word":
+                depth = max(0, depth + sum(t["s"].count(c) for c in "（(") - sum(t["s"].count(c) for c in "）)"))
+            elif depth == 0 and t.get("status") == "unknown":
+                unk.append(t)
+        if len({t["key"] for t in unk}) != 1:
+            continue
+        t = unk[0]
+        rank = t.get("rank", 0)
+        if focus > 0 and not 0 < rank <= focus:
+            continue
+        if store.card_of(t["term"], t.get("reading", "")):
+            continue
+        at = ts.index(t)
+        a, b = sentence_span(lines, i)
+        w = words.setdefault(t["key"], {"term": t["term"], "reading": t.get("reading", ""), "rank": rank, "occ": []})
+        w["occ"].append({"line": i, "start": lines[i][0], "end": lines[i][1], "text": _strip_label(re.sub(r"\s+", "", lines[i][2])),
+                         "prefix": "".join(x["s"] for x in ts[:at]), "body": t["s"], "suffix": "".join(x["s"] for x in ts[at + 1:]),
+                         "auto": [a, b], "score": _occ_score(lines, a, b, lines[i][2])})
+    # how often each word comes up at all, i+1 or not
+    here = {}
+    for ts in toks:
+        for key in {t["key"] for t in ts if t["k"] == "word"}:
+            here[key] = here.get(key, 0) + 1
+    out = []
+    for key, w in words.items():
+        w["occ"].sort(key=lambda o: (o["score"], o["line"]))
+        w["here"] = here.get(key, 0)
+        out.append(w)
+    out.sort(key=lambda w: (w["rank"] if w["rank"] > 0 else 10 ** 9, -w["here"], w["occ"][0]["line"]))
+    goal, mined, budget = _budget()
+    return {"words": out, "goal": goal, "minedToday": mined, "budget": budget}
 
 
 def span_info(req):
@@ -1303,6 +1632,7 @@ def respan(req):
     if want:
         _blank_derived(req["noteId"], want, want)
         anki("updateNoteFields", note={"id": req["noteId"], "fields": want})
+        _refurigana(req["noteId"])
     a, b = p["span"]
     return {"noteId": req["noteId"], "span": p["span"], "line": p["line"], "lines": b - a + 1 if p["line"] >= 0 else 1}
 
@@ -1368,6 +1698,10 @@ def sentence_span(lines, i):
         gap = lines[b][0] - lines[a][1]
         if gap > SPAN_GAP or lines[b][2][:1] in LABEL_START or "♪" in lines[a][2] + lines[b][2]:
             return False
+        # a row the subtitle file repeats in the next cue, or a two-speaker cue (-（A）… -（B）…), is not the sentence's rest
+        na, nb = re.sub(r"\s+", "", lines[a][2]), re.sub(r"\s+", "", lines[b][2])
+        if na in nb or nb in na or na[:1] in "-－‐" or nb[:1] in "-－‐":
+            return False
         if _continues(lines[b][2]):
             return True
         return _unfinished(lines[a][2]) == 2
@@ -1382,6 +1716,24 @@ def sentence_span(lines, i):
     if lines[last][1] - lines[first][0] > SPAN_MAX:
         first = i
     return first, last
+
+
+# a speaker label inside a line: （name）, not furigana (all kana), with an optional dialogue dash in front
+MID_LABEL = re.compile(r"[-－‐]?[（(](?![ぁ-ゖー]+[）)])[^（()）]{1,12}[）)]")
+
+
+def _own_speaker(prefix, suffix):
+    """The automatic sentence keeps to the target's speaker: another speaker's words before a label in front of the
+    word, or after the next label, are cut off."""
+    last = None
+    for m in MID_LABEL.finditer(prefix):
+        last = m
+    if last:
+        prefix = prefix[last.end():]
+    first = MID_LABEL.search(suffix)
+    if first:
+        suffix = suffix[:first.start()]
+    return prefix, re.sub(r"[-－‐]+$", "", suffix)
 
 
 def _strip_label(t):
@@ -1625,6 +1977,8 @@ def handle(req):
         return parse_file(req["path"])
     if op == "transcript":
         return transcript(req["path"])
+    if op == "candidates":
+        return candidates(req)
     if op == "mine":
         return mine(req)
     if op == "span":
@@ -1639,7 +1993,7 @@ def handle(req):
     if op == "capture_image":
         return capture_image(req)
     if op == "status":
-        return {"yomitan": yom.alive(), "words": store.counts()}
+        return {"yomitan": yom.alive(), "words": store.counts(), "tokenizer": BACKEND}
     return {"error": "unknown op %r" % op}
 
 
@@ -1659,13 +2013,26 @@ def warm():
         store.reindex()
 
 
+def migrate_picks():
+    """Sudachi lemmas can spell a word differently from UniDic's (ケンカ/ゲンカ, 考える/考えすぎる), which orphans a pick
+    keyed by the old one. Copies each such pick to the new key and keeps the old row, so going back to fugashi is safe."""
+    for (surface, base), (term, reading) in list(store.picks.items()):
+        words = [w for w in segment_text(surface) if w["k"] == "word"]
+        if len(words) == 1 and words[0]["s"] == surface:
+            new = words[0].get("base") or words[0]["lemma"]
+            if new != base and (surface, new) not in store.picks:
+                store.set_pick(surface, new, term, reading)
+
+
 def main():
     try:
         tagger()
     except Exception as e:
         send({"ready": False, "error": "fugashi: %s" % e})
         return 1
-    send({"ready": True, "yomitan": yom.alive(), "words": store.counts()})
+    if BACKEND == "sudachi":
+        migrate_picks()
+    send({"ready": True, "yomitan": yom.alive(), "words": store.counts(), "tokenizer": BACKEND})
     threading.Thread(target=warm, daemon=True).start()
     for line in sys.stdin:
         line = line.strip()
@@ -1678,7 +2045,7 @@ def main():
         if req.get("quit"):
             break
         # slow ops run on a thread so a long parse_file never blocks hover lookups
-        if req.get("op") in ("parse_file", "transcript", "sync", "mine", "respan", "span", "capture", "capture_image", "text_stats"):
+        if req.get("op") in ("parse_file", "transcript", "candidates", "sync", "mine", "respan", "span", "capture", "capture_image", "text_stats"):
             threading.Thread(target=run, args=(req,), daemon=True).start()
         else:
             run(req)

@@ -69,16 +69,26 @@ Rectangle {
             id: timePill
             anchors.verticalCenter: parent.verticalCenter
             height: 24
-            width: pillRow.implicitWidth + 20
+            width: Math.max(0, pillW.value)
+            SpringValue {
+                id: pillW
+                target: pillRow.implicitWidth + 20
+                stiffness: 380
+                ratio: 0.8
+            }
             restRadius: height / 2
             pressedRadius: Motion.shapeExtraSmall
             checkedRadius: Motion.shapeSmall
             checked: !!clock.alarmPopup && clock.alarmPopup.isOpen
             color: Alarm.ringing ? Colors.error : Colors.primary
             contentColor: Alarm.ringing ? Colors.on_error : Colors.on_primary
-            Behavior on width { Spring {} }
-            scale: pressed ? 0.93 : hovered ? 1.05 : 1
-            Behavior on scale { Spring { speed: "fast" } }
+            scale: pillScale.value
+            SpringValue {
+                id: pillScale
+                target: timePill.pressed ? 0.93 : timePill.hovered ? 1.05 : 1
+                stiffness: 800
+                ratio: 0.6
+            }
             onClicked: {
                 if (Alarm.ringing)
                     Alarm.stop();
@@ -104,8 +114,13 @@ Rectangle {
 
                 Icon {
                     // slides in beside the digits, which shift over to make room
-                    property real grow: Alarm.active || Alarm.ringing ? 1 : 0
-                    Behavior on grow { Spring { speed: "fast" } }
+                    readonly property real grow: alarmGrow.value
+                    SpringValue {
+                        id: alarmGrow
+                        target: Alarm.active || Alarm.ringing ? 1 : 0
+                        stiffness: 800
+                        ratio: 0.6
+                    }
                     visible: grow > 0.01
                     width: 16 * Math.max(0, Math.min(1, grow))
                     opacity: Math.max(0, Math.min(1, grow))
@@ -189,8 +204,13 @@ Rectangle {
             checked: !!clock.calendarPopup && clock.calendarPopup.isOpen
             color: checked ? Colors.secondary_container : "transparent"
             contentColor: checked ? Colors.on_secondary_container : Colors.on_surface
-            scale: pressed ? 0.93 : hovered ? 1.05 : 1
-            Behavior on scale { Spring { speed: "fast" } }
+            scale: dateScale.value
+            SpringValue {
+                id: dateScale
+                target: dateButton.pressed ? 0.93 : dateButton.hovered ? 1.05 : 1
+                stiffness: 800
+                ratio: 0.6
+            }
             onClicked: if (clock.calendarPopup) clock.calendarPopup.toggle()
 
             StyledText {

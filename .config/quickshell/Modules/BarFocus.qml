@@ -28,7 +28,13 @@ Clickable {
     readonly property color onTile: Pomodoro.onBreak ? Colors.on_tertiary : Colors.on_primary
 
     height: 24
-    width: 4 + badge.width + labelW + (showTime ? 6 : 4)
+    width: Math.max(0, widthSpring.value)
+    SpringValue {
+        id: widthSpring
+        target: 4 + badge.width + chip.labelW + (chip.showTime ? 6 : 4)
+        stiffness: 380
+        ratio: 0.8
+    }
     clip: true
     restRadius: height / 2
     pressedRadius: Motion.shapeExtraSmall
@@ -36,9 +42,13 @@ Clickable {
     checked: !!focusPopup && focusPopup.isOpen
     color: checked ? Colors.secondary_container : "transparent"
     contentColor: checked ? Colors.on_secondary_container : Colors.on_surface
-    Behavior on width { Spring {} }
-    scale: pressed ? 0.93 : hovered ? 1.05 : 1
-    Behavior on scale { Spring { speed: "fast" } }
+    scale: scaleSpring.value
+    SpringValue {
+        id: scaleSpring
+        target: chip.pressed ? 0.93 : chip.hovered ? 1.05 : 1
+        stiffness: 800
+        ratio: 0.6
+    }
     onClicked: if (focusPopup) focusPopup.toggle()
 
     ShapeBadge {
@@ -53,8 +63,13 @@ Clickable {
         shapeActive: "sunny"
         active: chip.checked
         property real turn: Pomodoro.running ? 40 : 0
-        property real turnNow: turn
-        Behavior on turnNow { Spring { speed: "slow" } }
+        readonly property real turnNow: turnSpring.value
+        SpringValue {
+            id: turnSpring
+            target: badge.turn
+            stiffness: 200
+            ratio: 0.8
+        }
         spinSpeed: Math.max(0, turnNow)
         spinning: turn > 0 || turnNow > 0.5
         color: chip.tile
@@ -70,9 +85,8 @@ Clickable {
         id: digits
         x: 4 + badge.width + 6
         anchors.verticalCenter: parent.verticalCenter
-        pixelSize: 14
-        weight: Font.Medium
-        letterSpacing: 0.1
+        role: "labelLarge"
+        emphasized: Pomodoro.running
         color: chip.contentColor
         text: chip.showTime ? Pomodoro.label : chip.lastLabel
         opacity: chip.showTime ? 1 : 0

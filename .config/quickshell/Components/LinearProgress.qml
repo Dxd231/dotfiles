@@ -13,6 +13,19 @@ Item {
     property bool showStop: true
     // spring between values; turn off when the value already moves continuously (countdowns)
     property bool animated: true
+    // no total known (a download the browser won't size): a short segment on the track that springs one step
+    // along each time `tick` changes and walks back at the end, so it moves only while something arrives
+    property bool stepping: false
+    property int tick: 0
+    readonly property real _seg: 0.4
+    SpringValue {
+        id: stepS
+        // a there-and-back walk over five stops
+        target: { const k = progress.tick % 8; return (k <= 4 ? k : 8 - k) / 4; }
+        stiffness: 700
+        ratio: 0.8
+        epsilon: 0.002
+    }
 
     property real _visual: Math.max(0, Math.min(1, value))
     Behavior on _visual {
@@ -30,7 +43,8 @@ Item {
         id: active
         height: progress.thickness
         anchors.verticalCenter: parent.verticalCenter
-        width: progress._visual * progress.width
+        x: progress.stepping ? stepS.value * progress.width * (1 - progress._seg) : 0
+        width: progress.stepping ? progress.width * progress._seg : progress._visual * progress.width
         visible: width > 0.5
         radius: height / 2
         color: progress.activeColor
@@ -40,13 +54,14 @@ Item {
         anchors.verticalCenter: parent.verticalCenter
         anchors.right: parent.right
         height: progress.thickness
-        width: Math.max(0, progress.width - active.width - Math.min(4, active.width))
+        width: progress.stepping ? progress.width : Math.max(0, progress.width - active.width - Math.min(4, active.width))
         visible: width > height
+        z: -1
         radius: height / 2
         color: progress.trackColor
 
         Rectangle {
-            visible: progress.showStop
+            visible: progress.showStop && !progress.stepping
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
             width: 4

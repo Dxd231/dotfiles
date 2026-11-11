@@ -5,7 +5,8 @@ import Quickshell.Io
 import qs
 import qs.Services
 
-// Anki mining tracker. Talks to AnkiConnect (127.0.0.1:8765, only there while Anki runs) and turns the
+// Anki mining tracker. Talks to AnkiConnect (127.0.0.1:8765, served by Services/AnkiReview's worker, or Anki
+// desktop when the worker is off; QS_ANKI_PORT moves it) and turns the
 // mining deck into cards mined per day, a streak and a daily goal. Only notes of the mining note type in
 // the mining deck count; the suspended Kaishi deck is ignored. A note's id is its creation time in epoch
 // milliseconds, so the day it was mined comes from the id alone. Anki starts its day at `rollover`
@@ -19,7 +20,7 @@ Singleton {
     signal goalReached()
 
     readonly property string stateDir: Paths.state
-    readonly property string url: "http://127.0.0.1:8765"
+    readonly property string url: "http://127.0.0.1:" + (Quickshell.env("QS_ANKI_PORT") || "8765")
     readonly property string deck: "Japanese"
     readonly property string noteType: "Kiku"
     readonly property string query: "deck:\"" + deck + "\" note:" + noteType
@@ -68,6 +69,22 @@ Singleton {
     }
     function strip(html) {
         return String(html || "").replace(/<[^>]*>/g, "").replace(/&nbsp;/g, " ").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").trim();
+    }
+
+    // the first meaning of a Yomitan glossary field: its glosses sit in one list, joined by a faint " | " span, behind
+    // an italic "(n, uk, JMdict)" header; when the dictionary gave several senses as list items, the first one
+    function firstMeaning(html) {
+        let h = String(html || "");
+        const li = h.match(/<li[^>]*>([\s\S]*?)<\/li>/);
+        if (li)
+            h = li[1];
+        const mark = h.indexOf('data-sc-content="glossary">');
+        if (mark >= 0)
+            h = h.slice(mark + 27);
+        else
+            h = h.replace(/<i>[\s\S]*?<\/i>/g, "");
+        h = h.split(/<span[^>]*opacity:\s*0?\.4[^>]*>\s*\|\s*<\/span>/)[0];
+        return strip(h).split(/\s+\|\s+|\s*\n\s*/)[0].trim();
     }
 
     // ---- AnkiConnect ----
@@ -137,14 +154,25 @@ Singleton {
         }, anki._offline);
     }
     function _gotWords(infos) {
-        const out = infos.map(n => ({
-                    id: n.noteId,
-                    expression: strip(n.fields.Expression ? n.fields.Expression.value : ""),
-                    reading: strip(n.fields.ExpressionReading ? n.fields.ExpressionReading.value : ""),
-                    sentence: strip(n.fields.Sentence ? n.fields.Sentence.value : ""),
-                    day: dayKey(n.noteId),
-                    time: n.noteId
-                }));
+        const field = (n, name) => n.fields[name] ? n.fields[name].value : "";
+        const out = infos.map(n => {
+            const pitch = parseInt(strip(field(n, "PitchPosition")));
+            const freq = parseInt(strip(field(n, "FreqSort")));
+            return {
+                id: n.noteId,
+                expression: strip(field(n, "Expression")),
+                reading: strip(field(n, "ExpressionReading")),
+                sentence: strip(field(n, "Sentence")),
+                // the sentence with its target word kept in <b>, for rich text
+                sentenceHtml: field(n, "Sentence").replace(/<(?!\/?b>)[^>]*>/g, ""),
+                translation: strip(field(n, "SentenceTranslation")),
+                meaning: firstMeaning(field(n, "MainDefinition") || field(n, "Glossary")),
+                pitch: isNaN(pitch) ? -1 : pitch,
+                freq: isNaN(freq) ? 0 : freq,
+                day: dayKey(n.noteId),
+                time: n.noteId
+            };
+        });
         out.sort((a, b) => b.id - a.id);
         words = out;
         call("getDeckStats", {
@@ -261,7 +289,7 @@ Singleton {
 
     // Mining adds a card and its audio/picture together, so a file landing in the media folder means a card
     // was just made: refresh at once (debounced) instead of waiting for the next poll.
-    readonly property string mediaDir: Quickshell.env("HOME") + "/.local/share/Anki2/User 1/collection.media"
+    readonly property string mediaDir: (Quickshell.env("QS_ANKI_PROFILE") || Quickshell.env("HOME") + "/.local/share/Anki2/User 1") + "/collection.media"
     Timer {
         id: mediaDebounce
         interval: 900
@@ -270,7 +298,10 @@ Singleton {
     Process {
         id: mediaWatch
         running: true
-        command: ["inotifywait", "-m", "-q", "-e", "close_write,moved_to", "--format", "%f", anki.mediaDir]
+        // Quickshell doesn't kill this on reload/exit and an idle inotifywait never notices its stdout is gone,
+        // so it orphaned one watcher per restart: the wrapper kills it once our stdin pipe closes
+        stdinEnabled: true
+        command: ["sh", "-c", "exec 3<&0; inotifywait -m -q -e close_write,moved_to --format %f \"$1\" <&- & w=$!; (cat <&3 >/dev/null; kill $w 2>/dev/null) & wait $w", "sh", anki.mediaDir]
         stdout: SplitParser {
             onRead: line => {
                 if (!line.startsWith("_"))
@@ -287,9 +318,13 @@ Singleton {
     }
 
     // ---- acting on Anki ----
-    // opens the review screen for the mining deck, starting Anki first if it isn't running
+    // opens the review screen for the mining deck: the shell's own overlay, or Anki desktop when the worker is
+    // off (QS_ANKI_WORKER=0, desktop started first if it isn't running) or waiting because desktop is open
     function review() {
-        if (online) {
+        if (AnkiReview.enabled && !(AnkiReview.status === "waiting" && AnkiReview.waitReason === "desktop")) {
+            AnkiReview.setDeck(deck);
+            AnkiReview.show("review");
+        } else if (online) {
             call("guiDeckReview", {
                 name: deck
             });

@@ -8,12 +8,16 @@ Item {
     id: root
 
     property string text
-    property int pixelSize: 24
-    property int weight: Font.Bold
-    property real letterSpacing: 0
+    // an M3 type-scale role, like StyledText; it sets size, weight and tracking. Empty = the raw values below
+    property string role: ""
+    property bool emphasized: true
+    property int pixelSize: role ? Typography.size(role) : 24
+    property int weight: role ? Typography.weight(role, emphasized) : Font.Bold
+    property real letterSpacing: role ? Typography.tracking(role, emphasized) : 0
     property color color: Colors.on_surface
 
     property real digitWidth: 0
+    readonly property real overhang: 2
     property real colonWidth: 0
 
     Behavior on color { ColorFade {} }
@@ -27,6 +31,7 @@ Item {
         text: "8"
         font.family: Typography.family
         font.pixelSize: root.pixelSize
+        font.variableAxes: Typography.axes(root.pixelSize)
         font.weight: root.weight
         font.letterSpacing: root.letterSpacing
     }
@@ -41,7 +46,11 @@ Item {
         colonWidth = metrics.advanceWidth;
     }
     Component.onCompleted: Qt.callLater(measure)
-    onPixelSizeChanged: Qt.callLater(measure)
+    // size, weight or `font toggle` all change the cell widths
+    Connections {
+        target: probe
+        function onFontChanged() { Qt.callLater(root.measure); }
+    }
 
     Row {
         id: row
@@ -55,7 +64,6 @@ Item {
                 // natural width until the cell size has been measured
                 width: (target === ":" ? root.colonWidth : /\d/.test(target) ? root.digitWidth : letter.implicitWidth) || current.implicitWidth
                 height: root.implicitHeight
-                clip: true
 
                 onTargetChanged: {
                     if (target === shown) {
@@ -78,19 +86,28 @@ Item {
                     text: digit.target === " " ? "\u00a0" : digit.target
                     font: probe.font
                 }
-                Text {
-                    id: current
-                    x: (digit.width - width) / 2
-                    text: digit.shown
-                    color: root.color
-                    font: probe.font
-                }
-                Text {
-                    id: incoming
-                    x: (digit.width - width) / 2
-                    y: -digit.height
-                    color: root.color
-                    font: probe.font
+                // the roll is clipped top and bottom only: bold glyphs draw a little past their
+                // advance (Google Sans Flex), so the window reaches past the cell on both sides
+                Item {
+                    x: -root.overhang
+                    width: digit.width + 2 * root.overhang
+                    height: digit.height
+                    clip: true
+
+                    Text {
+                        id: current
+                        x: root.overhang + (digit.width - width) / 2
+                        text: digit.shown
+                        color: root.color
+                        font: probe.font
+                    }
+                    Text {
+                        id: incoming
+                        x: root.overhang + (digit.width - width) / 2
+                        y: -digit.height
+                        color: root.color
+                        font: probe.font
+                    }
                 }
                 ParallelAnimation {
                     id: roll

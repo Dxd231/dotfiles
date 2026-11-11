@@ -14,20 +14,53 @@ Singleton {
     readonly property var checks: [
         { id: "mpv", label: "Player", ok: Mpv.connected, idle: !Mpv.connected, detail: Mpv.connected ? "Linked to " + Mpv.app : "No player open" },
         { id: "anki", label: "AnkiConnect", ok: Anki.online, idle: false, detail: Anki.online ? "Online" : "Anki is closed or AnkiConnect is off" },
+        { id: "ankiworker", label: "Anki worker", ok: AnkiReview.ready, idle: !AnkiReview.enabled,
+          detail: !AnkiReview.enabled ? "Off (Anki desktop in use)" : AnkiReview.ready ? "Collection open"
+                : AnkiReview.status === "waiting" ? (AnkiReview.handedOver ? "Lent to Anki desktop until it closes" : AnkiReview.waitReason === "desktop" ? "Waiting for Anki desktop to close"
+                : AnkiReview.waitReason === "port" ? "Waiting for port 8765" : "Waiting for the collection lock") : "Starting" },
+        { id: "ankilib", label: "Anki library", ok: !AnkiReview.libStale, idle: !AnkiReview.enabled || AnkiReview.libRunning === "",
+          detail: AnkiReview.libRunning === "" ? "Not loaded" : !AnkiReview.libStale ? AnkiReview.libRunning
+                : (AnkiReview.libInstalled === "" ? "The anki package moved" : AnkiReview.libInstalled + " installed")
+                  + ", " + AnkiReview.libRunning + " running: restarts once the review closes" },
+        { id: "ajt", label: "AJT furigana", ok: AnkiReview.ajtOk === true, idle: !AnkiReview.enabled || AnkiReview.ajtOk === null,
+          detail: AnkiReview.ajtOk === true ? "Loaded" : AnkiReview.ajtOk === false ? AnkiReview.ajtError : "Not checked yet" },
         { id: "yomitan", label: "Yomitan API", ok: Lexicon.yomitanUp, idle: false, detail: Lexicon.yomitanUp ? "Online" : "LibreWolf is closed or the API is off" },
         { id: "lexicon", label: "Lexicon worker", ok: Lexicon.ready, idle: false, detail: Lexicon.ready ? "Ready" : "Not started" },
         { id: "ocr", label: "OCR engines", ok: Ocr.mangaReady || Ocr.paddleReady, idle: !(Ocr.mangaReady || Ocr.paddleReady),
           detail: Ocr.mangaReady && Ocr.paddleReady ? "Manga and Paddle loaded" : Ocr.mangaReady ? "Manga loaded" : Ocr.paddleReady ? "Paddle loaded" : "Unloaded until used" },
         { id: "relay", label: "Texthooker relay", ok: Ocr.relayUp, idle: false, detail: Ocr.relayUp ? "Connected" : "Relay is not answering" },
         { id: "anilist", label: "AniList", ok: AniList.connected, idle: !AniList.connected, detail: AniList.connected ? "Signed in" : "Not signed in" },
+        { id: "soloist", label: "Spotify (Soloist)", ok: Soloist.connected && Soloist.loggedIn, idle: !Soloist.connected, detail: Soloist.connected ? (Soloist.loggedIn ? "Signed in" : "Not signed in") : "Soloist is not running" },
+        { id: "spotify", label: "Spotify (Web API)", ok: Spotify.status === "ready", idle: Spotify.authState !== "signed_in",
+          detail: Spotify.status === "ready" ? "Signed in" : Spotify.status === "offline" ? "Spotify is unreachable" : Spotify.authState === "unknown" ? "Not started until the Spotify view opens" : "Not signed in" },
+        { id: "weather", label: "Weather", ok: Weather.status === "ok", idle: false,
+          detail: !Weather.ready ? (Weather.error !== "" ? Weather.error : "No forecast yet")
+                : Weather.accuracyLabel + (Weather.placeName ? " · " + Weather.placeName : "") + " · updated " + Weather.ageMin + " min ago"
+                  + (Weather.error !== "" ? " · " + Weather.error : "") },
+        { id: "localsend", label: "LocalSend", ok: LocalSend.listening, idle: !LocalSend.enabled,
+          detail: !LocalSend.enabled ? "Off (QS_LOCALSEND=0)" : LocalSend.listening ? "Receiving as “" + LocalSend.alias + "” · " + LocalSend.devices.length + " nearby"
+                : LocalSend.error === "busy" ? "Port " + LocalSend.port + " is taken (the LocalSend app is running?)" : LocalSend.running ? "Starting" : "Worker stopped" },
+        { id: "files", label: "Finder helper", ok: health.filesHelper, idle: false,
+          detail: health.filesHelper ? "qs-files is installed" : "Not installed: run files/install.sh" },
         { id: "jimaku", label: "Jimaku key", ok: Jimaku.hasKey && Jimaku.keyError === "", idle: false,
           detail: !Jimaku.hasKey ? "No key saved" : Jimaku.keyError !== "" ? Jimaku.keyError : "Key saved" }
     ]
+
+    // the Files app's helper binary (its own instance runs it; this only says whether it can start)
+    property bool filesHelper: true
+    readonly property string filesBin: Quickshell.env("QS_FILES_BIN") || Quickshell.env("HOME") + "/.local/bin/qs-files"
+    Process {
+        id: filesProbe
+        command: ["test", "-x", health.filesBin]
+        running: true
+        onExited: code => health.filesHelper = code === 0
+    }
 
     // checks that are neither fine nor merely unused
     readonly property int problems: checks.filter(c => !c.ok && !c.idle).length
 
     function refresh() {
+        filesProbe.running = true;
         Lexicon.request({ op: "status" }, r => { Lexicon.yomitanUp = r.yomitan === true; Lexicon.knownWords = r.words || 0; });
         Anki.refresh();
     }

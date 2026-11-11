@@ -37,6 +37,10 @@ Item {
             fillColor: root.color
             PathPolyline {
                 path: {
+                    // a hidden shape keeps no outline: 241 points plus the curve geometry are ~200 KB each,
+                    // and the heatmaps alone hold hundreds of hidden ones
+                    if (!root.visible)
+                        return [];
                     const cx = root.width / 2, cy = root.height / 2, R = Math.min(cx, cy);
                     const m = root.morph;
                     const pts = [];
@@ -44,10 +48,15 @@ Item {
                     const a = Shapes.forSize(root.fromShape, size, root.allowThin), b = Shapes.forSize(root.shape, size, root.allowThin);
                     const a2 = root.fromShape2 === null ? null : Shapes.forSize(root.fromShape2, size, root.allowThin);
                     const k = root.fromMix;
-                    for (let i = 0; i <= 240; i++) {
-                        const t = i / 240 * Math.PI * 2;
-                        const ra = a2 ? (1 - k) * Shapes.radius(a, t) + k * Shapes.radius(a2, t) : Shapes.radius(a, t);
-                        const r = R * ((1 - m) * ra + m * Shapes.radius(b, t));
+                    // the radius functions, looked up once (not per point)
+                    const fa = Shapes.table[Shapes.resolve(a)].r, fb = Shapes.table[Shapes.resolve(b)].r;
+                    const fa2 = a2 ? Shapes.table[Shapes.resolve(a2)].r : null;
+                    // badge-sized shapes look the same with half the points (this runs every frame of a morph)
+                    const n = size <= 96 ? 120 : 240;
+                    for (let i = 0; i <= n; i++) {
+                        const t = i / n * Math.PI * 2;
+                        const ra = fa2 ? (1 - k) * fa(t) + k * fa2(t) : fa(t);
+                        const r = R * ((1 - m) * ra + m * fb(t));
                         pts.push(Qt.point(cx + r * Math.cos(t), cy + r * Math.sin(t)));
                     }
                     return pts;

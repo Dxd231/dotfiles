@@ -4,6 +4,7 @@ import Quickshell
 import Quickshell.Io
 import Quickshell.Hyprland
 import qs
+import qs.Services
 
 // Remembers which apps were open where, and offers to bring them back in a new Hyprland session.
 // The snapshot (class, desktop entry, workspace, floating geometry) is rewritten whenever the window
@@ -56,6 +57,8 @@ Singleton {
     property double carriedAt: 0
 
     function _isPlayer(cls) { return cls === "mpv" || cls === "m3e-mpv"; }
+    // Anki desktop is never brought back: the shell's worker (Services/AnkiReview) holds the collection now
+    function _skip(cls) { return cls === "anki" && AnkiReview.enabled; }
     // the file the shell knows mpv is playing, for the player window with this pid (m3e-mpv or plain mpv;
     // both restore into m3e-mpv through Mpv.resume)
     function _mediaFor(o, first) {
@@ -92,7 +95,7 @@ Singleton {
             const ws = o.workspace ? o.workspace.id : -1;
             const wsName = o.workspace ? String(o.workspace.name || "") : "";
             const special = wsName.startsWith("special:");
-            if (!o.mapped || !o.class || (ws < 1 && !special))
+            if (!o.mapped || !o.class || (ws < 1 && !special) || _skip(o.class))
                 continue;
             const de = _entryFor(o.class);
             if (!de)
@@ -204,7 +207,7 @@ Singleton {
             if (c)
                 running[c] = (running[c] || 0) + 1;
         }
-        return _unmatched(last.apps, running);
+        return _unmatched(last.apps.filter(a => !_skip(a.cls)), running);
     }
 
     // one running window cancels one saved window of the same class (autostart apps, restarted shell)

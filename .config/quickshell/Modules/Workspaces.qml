@@ -3,6 +3,7 @@ import QtQuick
 import Quickshell.Hyprland
 import qs
 import qs.Components
+import qs.Services
 
 // Workspace track with an M3 Expressive active indicator.
 Rectangle {
@@ -22,13 +23,21 @@ Rectangle {
             map[w.id] = w;
         return map;
     }
-    readonly property int count: {
-        let max = 10;
-        for (const id in byId)
-            if (id > max && id <= 15)
-                max = Number(id);
+    function isOccupied(w) {
+        return !!w && ((w.toplevels && w.toplevels.values.length > 0) || (w.lastIpcObject && w.lastIpcObject.windows > 0));
+    }
+    // the track ends one slot past the highest open or focused workspace (a free one to move into)
+    readonly property int lastUsed: {
+        const f = Hyprland.focusedWorkspace;
+        let max = f && f.id >= 1 && f.id <= 15 ? f.id : 1;
+        for (const id in byId) {
+            const n = Number(id);
+            if (n > max && n <= 15 && isOccupied(byId[id]))
+                max = n;
+        }
         return max;
     }
+    readonly property int count: Math.min(15, lastUsed + 1)
     readonly property int activeIndex: Hyprland.focusedWorkspace && Hyprland.focusedWorkspace.id >= 1 && Hyprland.focusedWorkspace.id <= count ? Hyprland.focusedWorkspace.id - 1 : -1
 
     function mix(a, b, t) {
@@ -45,50 +54,79 @@ Rectangle {
     }
 
     implicitHeight: 32
-    property real _w: pad * 2 + count * slot + (count - 1) * spacing
-    Behavior on _w { Spring {} }
-    implicitWidth: Math.max(0, _w)
+    // slots past the end stay built and are clipped as the track springs shut over them
+    SpringValue {
+        id: trackW
+        target: ws.pad * 2 + ws.count * ws.slot + (ws.count - 1) * ws.spacing
+        stiffness: 380
+        ratio: 0.8
+    }
+    implicitWidth: Math.max(0, trackW.value)
+    clip: true
+    // the focused workspace's mode picks the indicator's shape family; each slot shows its own mode below
+    readonly property bool desktopMode: Desktop.active
     radius: Motion.shapeLarge
     color: Colors.surface_container_high
 
     // ---- active indicator: edges on different springs so it stretches toward the target ----
     readonly property real targetX: pad + Math.max(0, activeIndex) * (slot + spacing)
-    property real leftEdge: targetX
-    property real rightEdge: targetX + slot
+    readonly property real leftEdge: leftSpring.value
+    readonly property real rightEdge: rightSpring.value
     property bool movingRight: true
     onTargetXChanged: movingRight = targetX > leftEdge
-    Behavior on leftEdge { Spring { speed: ws.movingRight ? "default" : "fast" } }
-    Behavior on rightEdge { Spring { speed: ws.movingRight ? "fast" : "default" } }
+    SpringValue {
+        id: leftSpring
+        target: ws.targetX
+        stiffness: ws.movingRight ? 380 : 800
+        ratio: ws.movingRight ? 0.8 : 0.6
+    }
+    SpringValue {
+        id: rightSpring
+        target: ws.targetX + ws.slot
+        stiffness: ws.movingRight ? 800 : 380
+        ratio: ws.movingRight ? 0.6 : 0.8
+    }
 
     // the indicator is a turning cookie that takes a new shape (with overshoot) on every switch;
     // the stretch sits outside the shape's own turning so the outline never shears
     property int shapeCount: 0
     property var shapeNow: "cookie9"
     property var shapeFrom: "cookie9"
-    property real shapeMorph: 1
-    property bool shapeSpring: true
-    property real shapeSpin: 0
+    readonly property real shapeMorph: morphSpring.value
+    readonly property real shapeSpin: spinSpring.value
     // only shapes whose inner radius clears the scaled kanji while spinning (clover4, cookie4 and flower let its
     // corners poke out through the valleys)
-    readonly property var shapes: ["cookie4", "sunny", "cookie9", "pentagon", "softBurst"]
-    onActiveIndexChanged: {
+    readonly property var tilingShapes: ["cookie4", "sunny", "cookie9", "pentagon", "softBurst"]
+    // desktop mode keeps to the calmer, blockier ones
+    readonly property var desktopShapes: ["cookie4", "pentagon", "cookie4", "cookie9"]
+    readonly property var shapes: desktopMode ? desktopShapes : tilingShapes
+    onActiveIndexChanged: kick()
+    // the mode change turns the indicator over into the other family too
+    onDesktopModeChanged: kick()
+    function kick() {
         if (activeIndex < 0)
             return;
         shapeCount += 1;
         shapeFrom = shapeNow;
         shapeNow = shapes[shapeCount % shapes.length];
-        shapeSpring = false;
-        shapeMorph = 0;
-        shapeSpring = true;
-        shapeMorph = 1;
-        shapeSpin += 100;
+        morphSpring.jump(0);
+        morphSpring.target = 1;
+        spinSpring.target += 100;
     }
-    Behavior on shapeMorph {
-        enabled: ws.shapeSpring
-        SpringAnimation { spring: 3.4; damping: 0.17; epsilon: 0.001 }
+    // the new shape lands with a bouncy overshoot (the old SpringAnimation's 3.4 / 0.17 in MDC terms)
+    SpringValue {
+        id: morphSpring
+        target: 1
+        stiffness: 212
+        ratio: 0.36
+        epsilon: 0.001
     }
     // turns a bit on every switch and then rests, so an idle bar doesn't repaint every frame
-    Behavior on shapeSpin { Spring { speed: "default" } }
+    SpringValue {
+        id: spinSpring
+        stiffness: 380
+        ratio: 0.8
+    }
 
     Item {
         id: indicator
@@ -131,7 +169,7 @@ Rectangle {
         spacing: ws.spacing
 
         Repeater {
-            model: ws.count
+            model: 15
             delegate: Clickable {
                 id: slot
                 required property int index
@@ -141,13 +179,37 @@ Rectangle {
                 readonly property real slotX: ws.pad + index * (ws.slot + ws.spacing)
                 // share of this slot under the indicator, so the glyph colour rides the same springs as the pill
                 readonly property real covered: ws.activeIndex < 0 ? 0 : Math.max(0, Math.min(ws.rightEdge, slotX + ws.slot) - Math.max(ws.leftEdge, slotX)) / ws.slot
-                readonly property bool occupied: !!wsObj && ((wsObj.toplevels && wsObj.toplevels.values.length > 0) || (wsObj.lastIpcObject && wsObj.lastIpcObject.windows > 0))
+                readonly property bool occupied: ws.isOccupied(wsObj)
+                readonly property bool inTrack: index < ws.count
 
                 width: ws.slot
                 height: ws.slot
                 pressedRadius: Motion.shapeSmall
                 contentColor: current ? Colors.on_primary : Colors.on_surface
                 onClicked: ws.activate(wsId)
+
+                // desktop-mode workspace: a round plate. It pops in and out on a spring when
+                // the mode changes and fades under the indicator, which carries the mode itself.
+                Rectangle {
+                    id: plate
+                    readonly property bool shown: Desktop.isDesktop(slot.wsId)
+                    anchors.centerIn: parent
+                    width: ws.slot - 4
+                    height: ws.slot - 4
+                    radius: Motion.shapeFull
+                    color: Colors.surface_container_highest
+                    // the fade rides its own spring; the indicator's cover follows the indicator frame by frame
+                    readonly property real show: showSpring.value
+                    SpringValue {
+                        id: showSpring
+                        target: plate.shown ? 1 : 0
+                        stiffness: 800
+                        ratio: 0.6
+                    }
+                    scale: 0.4 + 0.6 * show
+                    opacity: Math.max(0, Math.min(1, show)) * (1 - slot.covered)
+                    visible: opacity > 0
+                }
 
                 // empty workspace: small dot
                 Rectangle {
@@ -156,24 +218,37 @@ Rectangle {
                     height: 6
                     radius: 3
                     color: Colors.outline
-                    scale: !slot.current && !slot.occupied ? 1 : 0
-                    Behavior on scale { Spring { speed: "fast" } }
+                    scale: dotSpring.value
+                    visible: scale > 0.01
+                    SpringValue {
+                        id: dotSpring
+                        target: slot.inTrack && !slot.current && !slot.occupied ? 1 : 0
+                        stiffness: 800
+                        ratio: 0.6
+                    }
                 }
 
-                Text {
+                StyledText {
                     anchors.centerIn: parent
                     // the font's line box is taller below the ink, so the glyph sits ~1 px low otherwise
                     anchors.verticalCenterOffset: -1
                     text: ws.kanji[slot.index] || slot.wsId
-                    font.family: Typography.familyJp
-                    font.pixelSize: slot.index >= 10 ? 11 : 15
-                    font.weight: Font.Bold
+                    jp: true
+                    role: slot.index >= 10 ? "labelSmall" : "labelLarge"
+                    // only the current workspace is emphasized
+                    emphasized: slot.current
+                    fadeColor: false
                     // follows the indicator's own springs, so it turns as the pill arrives and leaves
                     color: ws.mix(Colors.on_surface, Colors.on_primary, slot.covered)
                     opacity: slot.current || slot.occupied ? 1 : 0
                     // the newly active number bounces in on an overshooting spring
-                    scale: slot.current ? 1.15 : slot.occupied ? 1 : 0.5
-                    Behavior on scale { Spring { speed: "fast" } }
+                    scale: glyphSpring.value
+                    SpringValue {
+                        id: glyphSpring
+                        target: slot.current ? 1.15 : slot.occupied ? 1 : 0.5
+                        stiffness: 800
+                        ratio: 0.6
+                    }
                     Behavior on opacity { Fade {} }
                 }
             }

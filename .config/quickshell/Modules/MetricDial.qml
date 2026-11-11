@@ -99,9 +99,8 @@ Rectangle {
                 StyledText {
                     anchors.verticalCenter: parent.verticalCenter
                     text: String(Math.round(card.percent))
-                    font.pixelSize: 38
-                    font.weight: Font.Bold
-                    font.letterSpacing: 0
+                    role: "displaySmall"
+                    emphasized: true
                     color: card.level ? card.tone[2] : Colors.on_surface
                 }
                 StyledText {

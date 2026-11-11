@@ -113,7 +113,7 @@ Item {
                 jp: true
                 text: modelData
                 font.pixelSize: graph.textSize
-                font.weight: Font.Bold
+                emphasized: true
                 color: Colors.on_surface
             }
         }

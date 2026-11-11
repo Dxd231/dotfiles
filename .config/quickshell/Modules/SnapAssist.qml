@@ -1,0 +1,289 @@
+pragma ComponentBehavior: Bound
+import Quickshell
+import Quickshell.Hyprland
+import Quickshell.Wayland
+import Quickshell.Widgets
+import QtQuick
+import qs
+import qs.Components
+import qs.Services
+
+// Windows 11 Snap Assist: after a window snaps into a cell, the layout's empty cell shows the workspace's
+// other windows as live pictures; clicking one snaps it there. Desktop decides when it shows and where; one
+// window per screen, fixed to the screen and masked to the card, so the windows around it keep the pointer.
+Variants {
+    id: root
+    model: Quickshell.screens
+    property var dock: null
+
+    PanelWindow {
+        id: win
+        required property var modelData
+        screen: modelData
+
+        WlrLayershell.namespace: "quickshell:snapassist"
+        WlrLayershell.layer: WlrLayer.Top
+        WlrLayershell.keyboardFocus: shown ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
+        exclusionMode: ExclusionMode.Ignore
+        anchors { top: true; bottom: true; left: true; right: true }
+        color: "transparent"
+        mask: Region { item: card }
+
+        readonly property bool shown: Desktop.assistOpen && Desktop.assistRect.mon === modelData.name
+        visible: shown || card.opacity > 0.01
+
+        // the windows on offer, kept while the card fades out
+        property var items: []
+        function _read() {
+            const out = [];
+            for (const a of Desktop.assistAddrs) {
+                const t = Hyprland.toplevels.values.find(t => t && Desktop._norm(t.address) === a);
+                const o = t ? (t.lastIpcObject || {}) : null;
+                if (!o || !o.size)
+                    continue;
+                const cls = o.class || o.initialClass || "";
+                out.push({ addr: a, handle: t, title: o.title || cls, rw: Math.max(1, o.size[0]), rh: Math.max(1, o.size[1]),
+                           icon: root.dock ? root.dock.iconForApp(cls, t, o.title) : "" });
+            }
+            items = out;
+            layout();
+        }
+        Connections {
+            target: Desktop
+            function onAssistAddrsChanged() { if (win.shown) win._read(); }
+        }
+        onShownChanged: {
+            if (!shown)
+                return;
+            // a fresh card appears where it is; a chained one (next empty cell) springs over from the last
+            if (card.opacity < 0.01) {
+                sx.jump(Desktop.assistRect.x - (modelData.x ?? 0));
+                sy.jump(Desktop.assistRect.y - (modelData.y ?? 0));
+                sw.jump(Desktop.assistRect.w);
+                sh.jump(Desktop.assistRect.h);
+            }
+            _read();
+        }
+
+        SpringValue { id: sx; target: Desktop.assistRect.x - (win.modelData.x ?? 0); stiffness: 380; ratio: 0.8 }
+        SpringValue { id: sy; target: Desktop.assistRect.y - (win.modelData.y ?? 0); stiffness: 380; ratio: 0.8 }
+        SpringValue { id: sw; target: Desktop.assistRect.w; stiffness: 380; ratio: 0.8 }
+        SpringValue { id: sh; target: Desktop.assistRect.h; stiffness: 380; ratio: 0.8 }
+        SpringValue {
+            id: pop
+            target: win.shown ? 1 : 0
+            stiffness: 380
+            ratio: 0.8
+            epsilon: 0.002
+        }
+
+        // ---- the grid: rows of equal height, as large as fits (Mission Control's math), a title under each ----
+        readonly property int pad: 20
+        readonly property int gap: 16
+        readonly property int labelH: 36
+        property var slots: ({})
+        function layout() {
+            const out = {};
+            const n = items.length;
+            const W = Desktop.assistRect.w - 2 * pad;
+            const H = Desktop.assistRect.h - 2 * pad;
+            if (n === 0 || W <= 0 || H <= 0) {
+                slots = out;
+                return;
+            }
+            const asp = items.map(w => w.rw / w.rh);
+            const total = asp.reduce((a, b) => a + b, 0);
+            let best = null;
+            for (let r = 1; r <= n; r++) {
+                const rows = [];
+                let cur = [];
+                let acc = 0;
+                for (let i = 0; i < n; i++) {
+                    const rowsLeft = r - rows.length;
+                    if (cur.length > 0 && rowsLeft > 1 && (acc + asp[i] / 2 > total * (rows.length + 1) / r || n - i < rowsLeft)) {
+                        rows.push(cur);
+                        cur = [];
+                    }
+                    cur.push(i);
+                    acc += asp[i];
+                }
+                rows.push(cur);
+                let h = (H - (gap + labelH) * rows.length + gap) / rows.length;
+                for (const row of rows) {
+                    const sum = row.reduce((a, i) => a + asp[i], 0);
+                    h = Math.min(h, (W - gap * (row.length - 1)) / sum);
+                }
+                if (h <= 0)
+                    continue;
+                const score = h * h * total;
+                if (!best || score > best.score * 1.0001)
+                    best = { rows: rows, h: h, score: score };
+            }
+            if (!best) {
+                slots = out;
+                return;
+            }
+            const h = best.h;
+            const blockH = best.rows.length * (h + labelH) + (best.rows.length - 1) * gap;
+            let y = pad + (H - blockH) / 2;
+            for (const row of best.rows) {
+                const rowW = row.reduce((a, i) => a + asp[i] * h, 0) + gap * (row.length - 1);
+                let x = pad + (W - rowW) / 2;
+                for (const i of row) {
+                    out[items[i].addr] = { x: x, y: y, w: asp[i] * h, h: h };
+                    x += asp[i] * h + gap;
+                }
+                y += h + labelH + gap;
+            }
+            slots = out;
+        }
+        Connections {
+            target: Desktop
+            function onAssistRectChanged() { if (win.shown) win.layout(); }
+        }
+
+        Elevation {
+            x: card.x
+            y: card.y
+            width: card.width
+            height: card.height
+            radius: card.radius
+            level: 2
+            opacity: card.opacity
+            scale: card.scale
+        }
+        Rectangle {
+            id: card
+            x: sx.value
+            y: sy.value
+            width: sw.value
+            height: sh.value
+            // the snapped windows' own corners, so the card reads as the window that will land here
+            radius: Motion.shapeLargeIncreased
+            color: Colors.surface_container
+            opacity: win.shown ? 1 : 0
+            Behavior on opacity { Fade {} }
+            scale: 0.96 + 0.04 * pop.value
+
+            focus: win.shown
+            Keys.onEscapePressed: Desktop.closeAssist()
+
+            // a handler, so it still sees the pointer over the pictures' own MouseAreas
+            HoverHandler {
+                onHoveredChanged: Desktop.assistHovered = hovered && win.shown
+            }
+
+            // swallows the pointer so nothing under the card sees it; any movement keeps the card up
+            MouseArea {
+                anchors.fill: parent
+                hoverEnabled: true
+                onPositionChanged: Desktop.assistPoke()
+                onClicked: card.forceActiveFocus()
+            }
+
+            Repeater {
+                model: win.items
+
+                Item {
+                    id: thumb
+                    required property var modelData
+                    required property int index
+                    readonly property var slot: win.slots[modelData.addr] ?? { x: 0, y: 0, w: 0, h: 0 }
+                    x: slot.x
+                    y: slot.y
+                    width: slot.w
+                    height: slot.h + win.labelH
+
+                    Appear {
+                        shown: win.shown
+                        delay: 40 * thumb.index
+                        frameSpring: true
+                    }
+
+                    SpringValue {
+                        id: lift
+                        target: hover.containsMouse ? 1 : 0
+                        stiffness: 800
+                        ratio: 0.6
+                        epsilon: 0.002
+                    }
+                    Elevation {
+                        anchors.fill: frame
+                        radius: frame.radius
+                        level: hover.containsMouse ? 3 : 0
+                        scale: frame.scale
+                    }
+                    ClippingRectangle {
+                        id: frame
+                        width: parent.width
+                        height: thumb.slot.h
+                        radius: Motion.shapeLarge
+                        color: Colors.surface_container_highest
+                        scale: 1 + 0.03 * lift.value
+
+                        ScreencopyView {
+                            id: view
+                            anchors.fill: parent
+                            captureSource: thumb.modelData.handle ? thumb.modelData.handle.wayland : null
+                            live: win.shown
+                            paintCursor: false
+                        }
+                        // no picture yet: the app's icon stands in
+                        Image {
+                            anchors.centerIn: parent
+                            width: Math.min(64, parent.width * 0.4, parent.height * 0.4)
+                            height: width
+                            sourceSize: Qt.size(128, 128)
+                            source: thumb.modelData.icon || ""
+                            smooth: true
+                            opacity: view.hasContent ? 0 : 1
+                            visible: opacity > 0
+                            Behavior on opacity { Fade {} }
+                        }
+                        StateLayer {
+                            hovered: hover.containsMouse
+                            pressed: hover.pressed
+                        }
+                    }
+
+                    Row {
+                        id: label
+                        x: 4
+                        anchors.top: frame.bottom
+                        anchors.topMargin: 8
+                        width: parent.width - 8
+                        spacing: 8
+                        Image {
+                            id: labelIcon
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 20
+                            height: 20
+                            sourceSize: Qt.size(40, 40)
+                            source: thumb.modelData.icon || ""
+                            smooth: true
+                        }
+                        StyledText {
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: Math.min(implicitWidth, label.width - labelIcon.width - label.spacing)
+                            role: "labelLarge"
+                            emphasized: true
+                            elide: Text.ElideRight
+                            color: hover.containsMouse ? Colors.primary : Colors.on_surface
+                            Behavior on color { ColorFade {} }
+                            text: thumb.modelData.title
+                        }
+                    }
+
+                    MouseArea {
+                        id: hover
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onEntered: Desktop.assistPoke()
+                        onClicked: Desktop.assistPick(thumb.modelData.addr)
+                    }
+                }
+            }
+        }
+    }
+}

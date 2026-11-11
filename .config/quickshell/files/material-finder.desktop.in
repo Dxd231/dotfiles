@@ -1,0 +1,17 @@
+[Desktop Entry]
+Type=Application
+Name=Material Finder
+GenericName=File Manager
+Comment=Browse folders, search, preview and tidy files
+Exec=@RUN@ %U
+Icon=material-finder
+Terminal=false
+Categories=Utility;FileManager;
+Keywords=files;folders;explorer;finder;file manager;
+MimeType=inode/directory;
+StartupWMClass=qs-files
+Actions=new-window;
+
+[Desktop Action new-window]
+Name=New Window
+Exec=@RUN@ --new-window

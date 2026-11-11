@@ -32,6 +32,7 @@ Scope {
     onCenterOpenChanged: {
         if (centerOpen) {
             unread = 0;
+            AppBadges.clearAllNotes();
             nowMs = Date.now();
         } else {
             _closedAt = Date.now();
@@ -93,7 +94,7 @@ Scope {
 
     // task reminders carry their task id in the action id; the shell answers those itself
     function invokeAction(action) {
-        if (!Alarm.handleAction(action.identifier))
+        if (!Alarm.handleAction(action.identifier) && !Spotify.handleAction(action.identifier))
             Tasks.handleAction(action.identifier);
         action.invoke();
     }
@@ -406,11 +407,15 @@ Scope {
             if (carried)
                 return;
 
-            if (!notify_root.centerOpen)
+            if (!notify_root.centerOpen) {
                 notify_root.unread++;
+                // the sending app's dock icon counts it too
+                AppBadges.note(n.desktopEntry, n.appName);
+            }
 
             const muted = notify_root.mutedApps.indexOf(n.appName) !== -1;
             const critical = n.urgency === NotificationUrgency.Critical;
+            MemWatch.note("notif:" + (n.appName || "?") + (critical ? "!" : ""));
             if (muted || (notify_root.dnd && !critical))
                 return;   // kept in history & tracked on D-Bus, but no popup and no sound
 
@@ -430,6 +435,20 @@ Scope {
                 if (tracked.indexOf(item.trackedRef) === -1) {
                     activePopupsModel.remove(i);
                 }
+            }
+        }
+    }
+
+    // an alarm stopped or snoozed anywhere (panel, time pill) takes its ring's notification with it; it stays in
+    // the history
+    Connections {
+        target: Alarm
+        function onAnswered() {
+            for (const t of server.trackedNotifications.values.slice()) {
+                if (t.appName !== "Alarm")
+                    continue;
+                notify_root.removePopup(t.id);
+                t.dismiss();
             }
         }
     }
@@ -484,7 +503,16 @@ Scope {
         margins.bottom: 8
         implicitWidth: 400 + 8 + 24
         color: "transparent"
-        visible: notify_root.centerOpen || column.x > -column.width
+        visible: warming || notify_root.centerOpen || column.x > -column.width
+        // the first map after a restart builds the scene graph and compiles shaders, which ate the first
+        // slide-in: map once offscreen at startup (empty input mask), then unmap after a few frames
+        property bool warming: true
+        property int warmFrames: 0
+        Connections {
+            target: centerPanel.warming ? column.Window.window : null
+            function onFrameSwapped() { if (++centerPanel.warmFrames >= 3) centerPanel.warming = false; }
+        }
+        Timer { running: centerPanel.warming; interval: 3000; onTriggered: centerPanel.warming = false }
         mask: Region { item: column }
 
         // entrance: the quick-settings tiles and then the history cards pop in one after another;
@@ -573,7 +601,7 @@ Scope {
                                         RollingDigits {
                                             id: countDigits
                                             anchors.centerIn: parent
-                                            pixelSize: 13
+                                            role: "labelMedium"
                                             color: Colors.on_primary
                                             text: String(history.count)
                                         }
@@ -712,55 +740,59 @@ Scope {
         visible: !notify_root.centerOpen && activePopupsModel.count > 0
         mask: Region { item: popupList }
 
-        ListView {
+        // a Column, not a ListView: the mask follows its height, and ListView's contentHeight is an
+        // estimate that lagged a removal behind (an unclickable strip under the last card) or fell
+        // short of a fresh stack
+        Column {
             id: popupList
             x: 8
             y: 4
             width: 360
-            height: contentHeight
-            interactive: false
             spacing: 8
-            model: activePopupsModel
             // standard (non-overshooting) spring so the stack glides instead of wobbling
-            displaced: Transition {
+            move: Transition {
                 Spring { property: "y"; speed: "default"; expressive: false }
             }
 
-            delegate: NotifCard {
-                id: pcard
-                required property var model
-                required property int index
+            Repeater {
+                model: activePopupsModel
 
-                width: 360
-                isPopup: true
-                slideIn: true
-                summary: model.summary
-                body: model.body
-                appName: model.appName
-                desktopEntry: model.desktopEntry ?? ""
-                appIcon: model.appIcon ?? ""
-                iconSource: model.image
-                iconIsImage: model.hasImage ?? false
-                urgency: model.urgency
-                actions: {
-                    const tracked = server.trackedNotifications.values.find(t => t.id === pcard.model.notifId);
-                    return tracked ? tracked.actions : (pcard.model.trackedRef ? pcard.model.trackedRef.actions : []);
+                delegate: NotifCard {
+                    id: pcard
+                    required property var model
+                    required property int index
+
+                    width: 360
+                    isPopup: true
+                    slideIn: true
+                    summary: model.summary
+                    body: model.body
+                    appName: model.appName
+                    desktopEntry: model.desktopEntry ?? ""
+                    appIcon: model.appIcon ?? ""
+                    iconSource: model.image
+                    iconIsImage: model.hasImage ?? false
+                    urgency: model.urgency
+                    actions: {
+                        const tracked = server.trackedNotifications.values.find(t => t.id === pcard.model.notifId);
+                        return tracked ? tracked.actions : (pcard.model.trackedRef ? pcard.model.trackedRef.actions : []);
+                    }
+                    // critical notifications stay until dismissed; others use the app's timeout (seconds) or 5s
+                    timeoutMs: model.urgency === NotificationUrgency.Critical ? 0 : (model.expireTimeout > 0 ? Math.min(30000, model.expireTimeout * 1000) : 5000)
+
+                    onExpired: notify_root.removePopup(pcard.model.notifId)
+                    onActionInvoked: action => notify_root.invokeAction(action)
+                    onCloseRequested: notify_root.removePopup(pcard.model.notifId)
+                    onActivated: notify_root.openNotification({
+                        notifId: pcard.model.notifId,
+                        appName: pcard.model.appName,
+                        desktopEntry: pcard.model.desktopEntry,
+                        appIcon: pcard.model.appIcon,
+                        url: pcard.model.url,
+                        body: pcard.model.body,
+                        summary: pcard.model.summary
+                    })
                 }
-                // critical notifications stay until dismissed; others use the app's timeout (seconds) or 5s
-                timeoutMs: model.urgency === NotificationUrgency.Critical ? 0 : (model.expireTimeout > 0 ? Math.min(30000, model.expireTimeout * 1000) : 5000)
-
-                onExpired: notify_root.removePopup(pcard.model.notifId)
-                onActionInvoked: action => notify_root.invokeAction(action)
-                onCloseRequested: notify_root.removePopup(pcard.model.notifId)
-                onActivated: notify_root.openNotification({
-                    notifId: pcard.model.notifId,
-                    appName: pcard.model.appName,
-                    desktopEntry: pcard.model.desktopEntry,
-                    appIcon: pcard.model.appIcon,
-                    url: pcard.model.url,
-                    body: pcard.model.body,
-                    summary: pcard.model.summary
-                })
             }
         }
     }

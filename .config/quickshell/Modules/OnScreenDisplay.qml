@@ -200,8 +200,7 @@ Scope {
 
                         RollingDigits {
                             id: pct
-                            pixelSize: 22
-                            weight: Font.Bold
+                            role: "titleLarge"
                             color: osd.volume > 1 ? Colors.tertiary : Colors.on_surface
                             text: String(Math.round(osd.volume * 100))
                         }

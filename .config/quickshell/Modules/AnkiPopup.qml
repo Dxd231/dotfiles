@@ -43,7 +43,7 @@ BarPopup {
     readonly property real frac: Anki.minedToday / Math.max(1, Anki.todayGoal)
     readonly property string caption: {
         if (!Anki.fresh && !Anki.online)
-            return "Open Anki to count your cards";
+            return AnkiReview.enabled ? "Anki is starting" : "Open Anki to count your cards";
         if (Anki.overGoal)
             return "+" + (Anki.minedToday - Anki.todayGoal) + " over, keep going";
         if (Anki.goalMet)
@@ -122,7 +122,7 @@ BarPopup {
                 spacing: 2
                 RollingDigits {
                     Layout.alignment: Qt.AlignBottom
-                    pixelSize: 56
+                    role: "displayLarge"
                     color: Colors.on_surface
                     text: String(Anki.minedToday)
                 }
@@ -195,7 +195,7 @@ BarPopup {
                     ColumnLayout {
                         spacing: 0
                         RollingDigits {
-                            pixelSize: 22
+                            role: "titleLarge"
                             color: Colors.on_surface
                             text: String(tile.modelData.value)
                         }
@@ -309,13 +309,28 @@ BarPopup {
             icon: "play_arrow"
             style: Anki.online ? "tonal" : "filled"
             size: "m"
-            text: !Anki.online ? "Open Anki" : Anki.due > 0 ? "Review " + Anki.due + " due" : "Nothing due"
+            // kept short: the row also holds three icon buttons in 328 px (the play icon says "review")
+            text: !Anki.online ? (AnkiReview.enabled ? "Review" : "Open Anki") : Anki.due > 0 ? Anki.due + " due" : "All done"
             onClicked: Anki.review()
+        }
+        // the shell's card browser (only with the shell's own Anki worker)
+        Collapse {
+            horizontal: true
+            frameSpring: true
+            open: AnkiReview.enabled
+            IconButton {
+                icon: "search"
+                style: "tonal"
+                size: "m"
+                widthMode: "narrow"
+                onClicked: AnkiReview.show("browse")
+            }
         }
         IconButton {
             icon: "remove"
             style: "tonal"
             size: "m"
+            widthMode: "narrow"
             enabled: Anki.goal > 1
             onClicked: Anki.setGoal(Anki.goal - 1)
         }
@@ -323,6 +338,7 @@ BarPopup {
             icon: "add"
             style: "tonal"
             size: "m"
+            widthMode: "narrow"
             onClicked: Anki.setGoal(Anki.goal + 1)
         }
     }

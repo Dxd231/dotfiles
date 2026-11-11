@@ -18,7 +18,10 @@ Item {
     // a new glyph pops in from small instead of swapping in place; off for callers that run their own kick
     property bool kick: true
 
-    readonly property string _path: (filled ? IconPaths.filled[name] : IconPaths.outlined[name]) || ""
+    // at 20 px or less use the font's opsz-20 drawing: its strokes hold up at 1x instead of aliasing
+    readonly property bool _small: size <= 20
+    readonly property string _path: (_small ? (filled ? IconPaths.filledSmall[name] : IconPaths.outlinedSmall[name]) : "")
+        || (filled ? IconPaths.filled[name] : IconPaths.outlined[name]) || ""
 
     implicitWidth: size
     implicitHeight: size
@@ -51,6 +54,9 @@ Item {
         preferredRendererType: Shape.CurveRenderer
 
         ShapePath {
+            // glyphs are font outlines, drawn non-zero like a font: crossing strokes (the slash of
+            // link_off, the middle of x) are separate contours, and the default OddEvenFill cut holes there
+            fillRule: ShapePath.WindingFill
             strokeWidth: -1
             strokeColor: "transparent"
             fillColor: icon.color

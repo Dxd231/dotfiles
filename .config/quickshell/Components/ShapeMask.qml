@@ -135,7 +135,9 @@ Item {
             to: 1.2
             duration: 1800
             loops: Animation.Infinite
-            running: !root.loaded && root.visible && root.width > 0
+            // only while the skeleton shows (Loading): a failed or empty picture left it running forever, and any
+            // running animation keeps its whole window rendering every frame
+            running: img.status === Image.Loading && root.visible && root.width > 0
         }
     }
 }

@@ -172,7 +172,7 @@ Item {
                             Layout.alignment: Qt.AlignTop
                             jp: true
                             emphasized: true
-                            font.pixelSize: 64
+                            role: "displayLarge"
                             text: pop.ch
                         }
                         ColumnLayout {

@@ -3,7 +3,8 @@ import QtQuick.Shapes
 import qs
 
 // M3 Expressive wavy linear progress: a rounded wavy active indicator, a 4px gap, a flat track and a
-// stop dot. With `waving` the wave drifts along the bar; its height stays steady. `indeterminate` (a job of
+// stop dot. With `handle` a vertical knob stands at the value, with a gap on both sides (the M3E media player
+// seek bar); `handlePressed` narrows it while dragging. With `waving` the wave drifts along the bar; its height stays steady. `indeterminate` (a job of
 // unknown length) sends a wave segment of steady height travelling along the track.
 Item {
     id: bar
@@ -17,6 +18,9 @@ Item {
     property color activeColor: Colors.primary
     property color trackColor: Colors.secondary_container
     property bool showStop: true
+    property bool handle: false
+    property bool handlePressed: false
+    property real handleHeight: thickness + amplitude * 2 + 10
 
     property real _visual: Math.max(0, Math.min(1, value))
     Behavior on _visual { Spring { expressive: false } }
@@ -33,7 +37,12 @@ Item {
     }
 
     implicitWidth: 200
-    implicitHeight: thickness + amplitude * 2 + 2
+    implicitHeight: Math.max(thickness + amplitude * 2 + 2, handle ? handleHeight : 0)
+
+    property real _hw: handlePressed ? 2 : 4
+    Behavior on _hw { Spring {} }
+    // room the knob takes out of the bar on each side of the value
+    readonly property real _gap: handle && !indeterminate ? _hw / 2 + 4 : 0
 
     readonly property real _cap: thickness / 2
     // the travelling segment of an indeterminate bar, as a share of the width
@@ -48,12 +57,12 @@ Item {
     }
     readonly property real _start: indeterminate ? Math.max(0, (_ind * (1 + _seg) - _seg) * width) : 0
     readonly property real _end: indeterminate ? Math.min(width, _ind * (1 + _seg) * width) : _visual * width
-    readonly property bool _hasActive: _end - _start > _cap * 2
-    readonly property real _trackStart: indeterminate ? _cap : _hasActive ? _end + 4 + _cap : _cap
+    readonly property bool _hasActive: _end - _gap - _start > _cap * 2
+    readonly property real _trackStart: indeterminate ? _cap : handle ? _end + _gap + _cap : _hasActive ? _end + 4 + _cap : _cap
 
     function wave() {
         const pts = [];
-        const x0 = _start + _cap, x1 = Math.max(_cap, _end - _cap);
+        const x0 = _start + _cap, x1 = Math.max(_cap, _end - _gap - _cap);
         const n = Math.max(2, Math.ceil((x1 - x0) / 3));
         const k = Math.PI * 2 / wavelength;
         for (let i = 0; i <= n; i++) {
@@ -93,6 +102,17 @@ Item {
         width: 4
         height: 4
         radius: 2
+        color: bar.activeColor
+    }
+    Rectangle {
+        id: knob
+        visible: bar.handle && !bar.indeterminate
+        // only bars with a knob place it (a delegate being torn down has no bar left)
+        x: bar && bar.handle ? Math.max(0, Math.min(bar.width - bar._hw, bar._end - bar._hw / 2)) : 0
+        anchors.verticalCenter: parent.verticalCenter
+        width: bar._hw
+        height: bar.handleHeight
+        radius: width / 2
         color: bar.activeColor
     }
 }

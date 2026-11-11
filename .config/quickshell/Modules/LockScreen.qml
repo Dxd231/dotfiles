@@ -13,7 +13,7 @@ import qs.Services
 
 // Session lock. Lock with `qs ipc call lockscreen lock` (or the power menu).
 // The screen is captured with grim before locking (once locked, screencopy only sees the
-// lock surface), then shown blurred behind the clock / password card.
+// lock surface); the blurred wallpaper fades in over it, and back out to it on unlock.
 Scope {
     id: root
 
@@ -127,6 +127,16 @@ Scope {
         captureProc.running = true;
     }
 
+    // the wallpaper path the wallpaper picker keeps in the state dir
+    property string wallpaper: ""
+    FileView {
+        path: Paths.state + "/current-wallpaper"
+        watchChanges: true
+        printErrors: false
+        onFileChanged: reload()
+        onLoaded: root.wallpaper = text().trim()
+    }
+
     function cleanup() {
         Quickshell.execDetached(["sh", "-c", "rm -f '" + root.shotDir + "'/qs-lock-*.png"]);
     }
@@ -195,23 +205,42 @@ Scope {
                 }
             }
 
-            // frozen, blurred screenshot taken just before locking
+            // frozen screenshot taken just before locking: only seen while the wallpaper blurs in over it
+            // and out again on unlock, so the desktop hands over to the lock and back without a cut
             Image {
                 anchors.fill: parent
                 source: surface.screen && surface.screen.name ? "file://" + root.shotPath(surface.screen.name) : ""
                 cache: false
                 fillMode: Image.PreserveAspectCrop
-                layer.enabled: true
+                visible: surface.blurLevel < 1
+            }
+            // the blurred wallpaper (Backdrop, flat surface, until it has loaded)
+            Backdrop {
+                anchors.fill: parent
+                opacity: surface.blurLevel
+            }
+            Image {
+                id: wall
+                anchors.fill: parent
+                source: root.wallpaper !== "" ? "file://" + root.wallpaper : ""
+                fillMode: Image.PreserveAspectCrop
+                asynchronous: true
+                sourceSize: Qt.size(surface.width, surface.height)
+                opacity: surface.blurLevel
+                visible: status === Image.Ready
+                layer.enabled: visible
                 layer.effect: MultiEffect {
                     blurEnabled: true
-                    blur: surface.blurLevel
-                    blurMax: 32
+                    blur: 1
+                    blurMax: 64
+                    autoPaddingEnabled: false
                 }
             }
             Rectangle {
                 anchors.fill: parent
-                color: Qt.alpha(Colors.scrim, 0.32)
+                color: Qt.alpha(Colors.surface, 0.55)
                 opacity: surface.blurLevel
+                visible: wall.visible
             }
 
             FocusScope {

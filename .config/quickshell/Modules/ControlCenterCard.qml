@@ -3,6 +3,7 @@ import QtQuick
 import QtQuick.Layouts
 import qs
 import qs.Components
+import qs.Services
 
 // Quick settings: header, 2-column M3 Expressive tiles and a night-light slider. The Internet
 // and Bluetooth tiles replace this whole card with a detail page (and back), Android style.
@@ -156,6 +157,20 @@ Rectangle {
                 on: !!ccCard.cc && ccCard.cc.currentProfile !== "balanced"
                 onToggled: ccCard.cc.cyclePowerProfile()
             }
+            QuickTile {
+                id: desktopTile
+                Layout.fillWidth: true
+                Layout.columnSpan: 2
+                appear: ccCard.stage >= 8 ? 1 : 0
+                live: ccCard.live
+                shapeOn: "star4"
+                title: "Desktop mode"
+                subtitle: Desktop.busy ? "Switching…" : (Desktop.focusedWs >= 1 ? "Workspace " + Desktop.focusedWs + " · " : "")
+                    + (Desktop.active ? "Floating windows" : "Tiling")
+                icon: Desktop.active ? "desktop_windows" : "view_carousel"
+                on: Desktop.active
+                onToggled: Desktop.toggle()
+            }
         }
 
         // ---- night light strength ----
@@ -164,7 +179,7 @@ Rectangle {
             Layout.fillWidth: true
             Layout.topMargin: 4
             spacing: 4
-            property real appear: ccCard.stage >= 8 ? 1 : 0
+            property real appear: ccCard.stage >= 9 ? 1 : 0
             Behavior on appear { Spring { speed: "default" } }
             opacity: Math.max(0, Math.min(1, appear * 1.6))
             transform: Translate { y: (1 - nightCol.appear) * 16 }

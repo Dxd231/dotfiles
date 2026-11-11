@@ -14,6 +14,8 @@ Wallpaper helper for the wallpaper picker. Every subcommand prints one JSON obje
            -> the whole state document as one line
   palette  (--image P | --url U) --mode dark|light --scheme TYPE --prefer lightness|darkness --cache DIR
            -> {"palette": {role: "#hex"}}
+  palettes --dir D --cache DIR (+ palette settings)
+           -> {"path": P, "palette": {...}} per local wallpaper, cached ones first
 """
 import argparse
 import fcntl
@@ -25,6 +27,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -334,18 +337,25 @@ def prune(directory, keep_n, protect):
                 pass
 
 
+LOCAL_EXTS = (".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif")
+
+
+def thumb_name(path, st):
+    return hashlib.sha1(f"{path}|{st.st_mtime_ns}|{st.st_size}".encode()).hexdigest() + ".jpg"
+
+
 def cmd_thumbs(args):
     """Cached 1600 px JPEGs of the local wallpapers: decoding a 15 MB original per card is what made previews slow."""
     from PIL import Image
     os.makedirs(args.cache, exist_ok=True)
-    exts = (".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif")
+    exts = LOCAL_EXTS
     keep = set()
     for name in sorted(os.listdir(args.dir)):
         path = os.path.join(args.dir, name)
         if not name.lower().endswith(exts) or not os.path.isfile(path):
             continue
         st = os.stat(path)
-        key = hashlib.sha1(f"{path}|{st.st_mtime_ns}|{st.st_size}".encode()).hexdigest() + ".jpg"
+        key = thumb_name(path, st)
         dest = os.path.join(args.cache, key)
         keep.add(key)
         if not os.path.exists(dest):
@@ -451,6 +461,36 @@ def cmd_state(args):
 
 # ---- palette ----
 
+def palette_of(src, args):
+    """The palette matugen would make of `src` with these settings, cached on disk by picture and settings.
+    Always the original: matugen's colours from the 1600 px thumbs differ visibly (a few by a whole hue).
+    Returns (palette, from_cache)."""
+    st = os.stat(src)
+    key = hashlib.sha1(f"{src}|{st.st_mtime}|{args.mode}|{args.scheme}|{args.prefer}|{args.contrast}".encode()).hexdigest()
+    cache = os.path.join(args.cache, "palettes", key + ".json")
+    try:
+        with open(cache) as f:
+            pal = json.load(f)
+        os.utime(cache)  # pruning goes by last use
+        return pal, True
+    except (OSError, ValueError):
+        pass
+    r = subprocess.run(
+        ["matugen", "image", src, "--dry-run", "-j", "hex", "-m", args.mode, "-t", args.scheme,
+         "--prefer", args.prefer, "--contrast", str(args.contrast)],
+        capture_output=True, text=True, timeout=20)
+    if r.returncode != 0:
+        raise RuntimeError("matugen failed")
+    colors = json.loads(r.stdout)["colors"]
+    pal = {role: colors[role][args.mode]["color"] for role in PALETTE_ROLES if role in colors}
+    os.makedirs(os.path.dirname(cache), exist_ok=True)
+    tmp = f"{cache}.{os.getpid()}.tmp"
+    with open(tmp, "w") as f:
+        json.dump(pal, f)
+    os.replace(tmp, cache)
+    return pal, False
+
+
 def cmd_palette(args):
     try:
         src = args.image
@@ -464,29 +504,62 @@ def cmd_palette(args):
                 os.replace(src + ".part", src)
         if not src or not os.path.exists(src):
             raise RuntimeError("no image")
-        key = hashlib.sha1(f"{src}|{os.path.getmtime(src)}|{args.mode}|{args.scheme}|{args.prefer}".encode()).hexdigest()
-        cache = os.path.join(args.cache, "palettes", key + ".json")
-        if os.path.exists(cache):
-            with open(cache) as f:
-                out({"palette": json.load(f)})
-            return 0
-        r = subprocess.run(
-            ["matugen", "image", src, "--dry-run", "-j", "hex", "-m", args.mode, "-t", args.scheme,
-             "--prefer", args.prefer, "--contrast", str(args.contrast)],
-            capture_output=True, text=True, timeout=20)
-        if r.returncode != 0:
-            raise RuntimeError("matugen failed")
-        colors = json.loads(r.stdout)["colors"]
-        pal = {role: colors[role][args.mode]["color"] for role in PALETTE_ROLES if role in colors}
-        os.makedirs(os.path.dirname(cache), exist_ok=True)
-        with open(cache + ".tmp", "w") as f:
-            json.dump(pal, f)
-        os.replace(cache + ".tmp", cache)
-        out({"palette": pal})
+        out({"palette": palette_of(src, args)[0]})
         return 0
     except Exception as e:
         out({"error": str(e) or e.__class__.__name__})
         return 1
+
+
+def cmd_palettes(args):
+    """Palettes of every local wallpaper for the current settings, one JSON line each: cached ones at once,
+    the rest worked out a few at a time. Old cache files (unused for 60 days) are pruned afterwards."""
+    paths = []
+    for name in sorted(os.listdir(args.dir)):
+        path = os.path.join(args.dir, name)
+        if name.lower().endswith(LOCAL_EXTS) and os.path.isfile(path):
+            paths.append(path)
+    todo = []
+    for path in paths:
+        try:
+            st = os.stat(path)
+            key = hashlib.sha1(f"{path}|{st.st_mtime}|{args.mode}|{args.scheme}|{args.prefer}|{args.contrast}".encode()).hexdigest()
+            cached = os.path.exists(os.path.join(args.cache, "palettes", key + ".json"))
+        except OSError:
+            continue
+        if cached:
+            try:
+                out({"path": path, "palette": palette_of(path, args)[0]})
+                continue
+            except Exception:
+                pass
+        todo.append(path)
+
+    def work(path):
+        try:
+            return path, palette_of(path, args)[0]
+        except Exception:
+            return path, None
+
+    with ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
+        for fut in as_completed([pool.submit(work, p) for p in todo]):
+            path, pal = fut.result()
+            if pal:
+                out({"path": path, "palette": pal})
+
+    pdir = os.path.join(args.cache, "palettes")
+    cutoff = time.time() - 60 * 86400
+    try:
+        for f in os.listdir(pdir):
+            fp = os.path.join(pdir, f)
+            try:
+                if os.path.getmtime(fp) < cutoff:
+                    os.remove(fp)
+            except OSError:
+                pass
+    except OSError:
+        pass
+    return 0
 
 
 def main():
@@ -548,8 +621,17 @@ def main():
     p.add_argument("--contrast", type=float, default=0.0)
     p.add_argument("--cache", required=True)
 
+    ps = sub.add_parser("palettes")
+    ps.add_argument("--dir", required=True)
+    ps.add_argument("--mode", default="dark")
+    ps.add_argument("--scheme", default="scheme-content")
+    ps.add_argument("--prefer", default="lightness")
+    ps.add_argument("--contrast", type=float, default=0.0)
+    ps.add_argument("--cache", required=True)
+    ps.add_argument("--jobs", type=int, default=3)
+
     args = ap.parse_args()
-    fn = {"search": cmd_search, "tags": cmd_tags, "thumbs": cmd_thumbs, "download": cmd_download, "keep": cmd_keep, "state": cmd_state, "palette": cmd_palette}[args.cmd]
+    fn = {"search": cmd_search, "tags": cmd_tags, "thumbs": cmd_thumbs, "download": cmd_download, "keep": cmd_keep, "state": cmd_state, "palette": cmd_palette, "palettes": cmd_palettes}[args.cmd]
     sys.exit(fn(args))
 
 

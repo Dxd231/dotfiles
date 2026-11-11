@@ -12,6 +12,7 @@ Item {
     // never tick for a hidden window (e.g. a closed popup whose loading state is still set)
     readonly property bool _active: running && visible && !!Window.window && Window.window.visible
     property bool contained: false
+    property color containerColor: Colors.primary_container
     property color color: contained ? Colors.on_primary_container : Colors.primary
 
     implicitWidth: 48
@@ -46,7 +47,7 @@ Item {
         visible: indicator.contained
         anchors.fill: parent
         radius: width / 2
-        color: Colors.primary_container
+        color: indicator.containerColor
     }
 
     Shape {

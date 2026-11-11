@@ -14,8 +14,13 @@ BarChip {
     checkable: false
     clip: true
     acceptedButtons: Qt.LeftButton | Qt.RightButton
-    implicitWidth: on ? row.implicitWidth + 24 : 0
-    Behavior on implicitWidth { Spring {} }
+    implicitWidth: Math.max(0, widthSpring.value)
+    SpringValue {
+        id: widthSpring
+        target: chip.on ? row.implicitWidth + 24 : 0
+        stiffness: 380
+        ratio: 0.8
+    }
     onClicked: mouse => {
         if (mouse.button === Qt.RightButton)
             Capture.stopReplay();

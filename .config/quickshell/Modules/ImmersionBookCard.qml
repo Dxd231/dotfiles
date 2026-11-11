@@ -228,8 +228,7 @@ ColumnLayout {
                     spacing: 0
                     RollingDigits {
                         Layout.alignment: Qt.AlignHCenter
-                        pixelSize: 16
-                        weight: Font.Bold
+                        role: "titleMedium"
                         text: tile.d.v
                     }
                     StyledText { Layout.alignment: Qt.AlignHCenter; role: "labelSmall"; color: Colors.on_surface_variant; text: tile.d.l }

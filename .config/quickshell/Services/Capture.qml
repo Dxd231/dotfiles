@@ -140,6 +140,9 @@ Singleton {
 
     // ---- the recording ----
     property bool recording: false
+    // a fresh recording / replay buffer has its first bytes (not one picked up again after a restart): the start toast
+    signal recordingBegan()
+    signal replayBegan()
     property bool starting: false       // launched, not yet adopted
     property bool recStopping: false
     property bool recPaused: false
@@ -259,6 +262,9 @@ Singleton {
     onPhaseChanged: {
         if (phase !== "idle")
             return;
+        // a picker that closes without shooting gives the fullscreen window back
+        if (_fsRestore !== "")
+            _restoreFs(null);
         if (_hook) {
             const c = _hookCancel;
             _hook = null;
@@ -418,7 +424,60 @@ Singleton {
             _fire();
             return;
         }
+        // Hyprland (0.57) leaves an overlay that maps over a fullscreen window at alpha 0: it takes the pointer and
+        // draws nothing. Take the window out of fullscreen while the picker is up (the frozen frame hides the change)
+        // and put it back before anything is shot or recorded.
+        const fsw = clients.find(c => c.mapped && !c.hidden && c.monitor === mm.id && c.workspace.id === info.visible && c.fullscreen >= 2);
+        if (fsw) {
+            _fsRestore = String(fsw.address).replace(/^0x/, "");
+            fsDrop.command = [hyprctl, "dispatch", _fsCall(_fsRestore, "unset")];
+            fsDrop.running = true;
+            return;
+        }
         phase = "selecting";
+    }
+
+    // ---- a fullscreen window set aside while the picker is up ----
+    property string _fsRestore: ""
+    property var _afterFs: null
+    function _fsCall(addr, action) {
+        return 'hl.dsp.window.fullscreen({ mode = "fullscreen", action = "' + action + '", window = "address:0x' + addr + '" })';
+    }
+    Process {
+        id: fsDrop
+        onExited: {
+            if (cap.phase === "capturing")
+                cap.phase = "selecting";
+            else
+                cap._restoreFs(null);
+        }
+    }
+    // puts the window back into fullscreen; `then` runs once it has settled (right away when there is nothing to restore)
+    function _restoreFs(then) {
+        if (_fsRestore === "") {
+            if (then)
+                then();
+            return;
+        }
+        fsSet.command = [hyprctl, "dispatch", _fsCall(_fsRestore, "set")];
+        _fsRestore = "";
+        _afterFs = then;
+        fsSet.running = true;
+    }
+    Process {
+        id: fsSet
+        onExited: fsSettle.restart()
+    }
+    // the app redraws at its fullscreen size before the shot or the recording starts
+    Timer {
+        id: fsSettle
+        interval: 300
+        onTriggered: {
+            const f = cap._afterFs;
+            cap._afterFs = null;
+            if (f)
+                f();
+        }
     }
     function _specFor(t, arg) {
         if (t === "window") {
@@ -448,6 +507,15 @@ Singleton {
         _saveStore();
         _spec = spec;
         shotMode = photoOnly ? "photo" : mode;
+        if (_fsRestore !== "") {
+            _restoreFs(() => cap._go());
+            return;
+        }
+        _go();
+    }
+    function _go() {
+        if (phase !== "selecting")
+            return;
         if (delay > 0) {
             count = delay;
             phase = "counting";
@@ -909,8 +977,10 @@ Singleton {
                 if ((Number(text.trim()) || 0) > 0) {
                     cap.recReady = true;
                     // the clock starts with the first bytes, not with the launch (unless this is a recording picked up again)
-                    if (Date.now() - cap.recStart < 60000)
+                    if (Date.now() - cap.recStart < 60000) {
                         cap.recStart = Date.now();
+                        cap.recordingBegan();
+                    }
                     cap._tick();
                 } else if (Date.now() - cap._recAdopted > 12000) {
                     cap._killStuck();
@@ -1185,9 +1255,12 @@ Singleton {
         property int pid: 0
         onExited: code => {
             if (code === 0 && !cap.replaying) {
+                const fresh = cap.replayStarting;
                 cap.replayPid = pid;
                 cap.replaying = true;
                 cap.replayStarting = false;
+                if (fresh)
+                    cap.replayBegan();
             } else if (code !== 0 && !cap.replaying && !cap.replayStarting) {
                 Quickshell.execDetached(["rm", "-f", cap.replayState]);
             }
@@ -1389,7 +1462,7 @@ Singleton {
     function openLast() { if (last && last.path) Quickshell.execDetached(["xdg-open", last.path]); }
     function folderLast() {
         if (last && last.path)
-            Quickshell.execDetached(["xdg-open", last.path.replace(/\/[^\/]*$/, "")]);
+            Paths.showInFiles(last.path);
     }
     function editLast() {
         if (last && last.kind === "photo")

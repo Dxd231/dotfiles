@@ -11,7 +11,8 @@ Rectangle {
     property color tint: Colors.on_surface
 
     anchors.fill: parent
-    radius: parent ? parent.radius : 0
+    // a ClippingRectangle's children sit in its plain contentItem (no radius); its clip rounds the layer anyway
+    radius: parent && parent.radius !== undefined ? parent.radius : 0
     topLeftRadius: parent && parent.topLeftRadius !== undefined ? parent.topLeftRadius : radius
     topRightRadius: parent && parent.topRightRadius !== undefined ? parent.topRightRadius : radius
     bottomLeftRadius: parent && parent.bottomLeftRadius !== undefined ? parent.bottomLeftRadius : radius

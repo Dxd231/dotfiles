@@ -15,8 +15,13 @@ Clickable {
     readonly property bool grouped: position !== ""
 
     readonly property real _outer: height / 2
-    property real _inner: checked ? height / 2 : pressed ? Motion.shapeExtraSmall : Motion.shapeSmall
-    Behavior on _inner { Spring {} }
+    readonly property real _inner: innerSpring.value
+    SpringValue {
+        id: innerSpring
+        target: chip.checked ? chip.height / 2 : chip.pressed ? Motion.shapeExtraSmall : Motion.shapeSmall
+        stiffness: 380
+        ratio: 0.8
+    }
     topLeftRadius: !grouped ? radius : position === "first" ? _outer : _inner
     bottomLeftRadius: topLeftRadius
     topRightRadius: !grouped ? radius : position === "last" ? _outer : _inner
@@ -33,6 +38,11 @@ Clickable {
 
     // squishes on press and swells on hover; the fast spring overshoots, so releasing bounces
     // segments only squish: swelling would push into their neighbours
-    scale: pressed ? (grouped ? 0.96 : 0.93) : hovered && !grouped ? 1.05 : 1
-    Behavior on scale { Spring { speed: "fast" } }
+    scale: scaleSpring.value
+    SpringValue {
+        id: scaleSpring
+        target: chip.pressed ? (chip.grouped ? 0.96 : 0.93) : chip.hovered && !chip.grouped ? 1.05 : 1
+        stiffness: 800
+        ratio: 0.6
+    }
 }

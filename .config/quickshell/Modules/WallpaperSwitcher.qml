@@ -9,22 +9,52 @@ import Quickshell.Widgets
 import qs
 import qs.Components
 
-// Wallpaper picker: a full-screen hero carousel over ~/Pictures/Wallpapers plus a random
-// online slot, with matugen color mode / preference controls. Applying a wallpaper re-themes
+// Wallpaper picker: a full-screen hero carousel over ~/Pictures/Wallpapers (or online posts),
+// with matugen color mode / preference controls. Applying a wallpaper re-themes
 // the whole shell (matugen writes colors.json, which Colors.qml watches).
 Item {
     id: root
 
 
     property string wallpaperDir: "$HOME/Pictures/Wallpapers"
-    property int cardWidth: 500
-    property int cardHeight: 281
+    property int cardWidth: 760          // the hero item; every item has cardHeight and only its mask width changes
+    property int cardHeight: 428
 
     // ---- look & feel knobs ----
     property real scrimOpacity: 0.5      // dimming behind the carousel (0 = none)
-    property real centerScale: 1.05      // size of the selected card
-    property real sideScale: 0.8         // size of every other card
+    property int carouselGap: 8          // M3 carousel item gap
     property real navRepeatMs: 90        // min time between steps while a key / the wheel is held
+
+    // ---- M3 hero carousel keylines (docs/m3e.md): item widths at 0, ±1, ±2, ±3 and "gone" past the edge ----
+    // the hero is cardWidth, the edge sliver is 56 (m3_carousel_small_item_size_max); the medium and small items
+    // share what is left of the half screen 72:28
+    readonly property int slotStride: 120 // ListView slot pitch; cards draw at their keyline instead of their slot
+    readonly property var keyW: {
+        const half = Math.max(0, (coverflow.width - root.cardWidth) / 2);
+        const rest = Math.max(80, half - 4 * root.carouselGap - 56);
+        return [root.cardWidth, Math.round(rest * 0.72), Math.round(rest * 0.28), 56, 1];
+    }
+    readonly property var keyC: {
+        const w = root.keyW, c = [0];
+        for (let k = 1; k < w.length; k++)
+            c.push(c[k - 1] + w[k - 1] / 2 + root.carouselGap + w[k] / 2);
+        return c;
+    }
+    // width and centre offset of an item `a` items from the middle, interpolated between keylines
+    function keyWidth(a) {
+        const w = root.keyW, n = w.length - 1;
+        if (a >= n)
+            return w[n];
+        const k = Math.floor(a), f = a - k;
+        return w[k] + (w[k + 1] - w[k]) * f;
+    }
+    function keyCenter(a) {
+        const c = root.keyC, n = c.length - 1;
+        if (a >= n)
+            return c[n] + (a - n) * (root.carouselGap + 1);
+        const k = Math.floor(a), f = a - k;
+        return c[k] + (c[k + 1] - c[k]) * f;
+    }
 
     // ---- shape and motion state shared by the header, the counter and the backdrop ----
     readonly property var shapeCycle: [1, 5, 4, 2, 0]
@@ -32,12 +62,11 @@ Item {
     property int selFrom: 1
     property real selMorph: 1
     property bool selSpring: true
-    property real spin: 0
     // the blurred backdrop cross-fades between two layers
     property string ambA: ""
     property string ambB: ""
     property bool ambFront: true         // true: layer A is the visible one
-    readonly property string backdropSource: isSelectedFetch ? previewThumbUrl : isSelectedOnline ? curEntry.thumb : localSrc(selectedPath)
+    readonly property string backdropSource: isSelectedOnline ? curEntry.thumb : localSrc(selectedPath)
 
     // a new selection: next shape, snap the morph to 0 and let it spring (and overshoot) to 1
     onCurrentIndexChanged: {
@@ -61,10 +90,6 @@ Item {
         else
             ambA = backdropSource;
         ambFront = !ambFront;
-    }
-    FrameAnimation {
-        running: root.isOpen
-        onTriggered: root.spin = (root.spin + frameTime * 12) % 360
     }
 
     property bool isOpen: false
@@ -106,8 +131,6 @@ Item {
     property string armedPath: ""         // a card waiting for the second Delete press
     property string pendingFocusPath: ""  // the file the carousel should land on after the next listing
     property bool _sortSwap: false
-    property bool gridOpen: false
-    readonly property real gridT: grid.t
     property bool styleOpen: false
     readonly property var schemes: [
         { "id": "scheme-content", "label": "Content" }, { "id": "scheme-expressive", "label": "Expressive" },
@@ -169,6 +192,10 @@ Item {
             root.dismissOnline(root.currentIndex);
             return;
         }
+        if (root.selectedIsTrial) {
+            root.removeTrial();
+            return;
+        }
         const p = root.selectedPath;
         if (p === "")
             return;
@@ -184,7 +211,12 @@ Item {
         }
         armTimer.stop();
         root.armedPath = "";
+        root._trash(p, false);
+    }
+    // `trial`: a removed trial, whose undo puts it back on the screen too
+    function _trash(p, trial) {
         trashProc.src = p;
+        trashProc.trial = trial;
         trashProc.command = ["sh", "-c", 'mkdir -p "$2" && dest="$2/$(date +%s)-$(basename "$1")" && mv -- "$1" "$dest" && touch -- "$dest" && echo "$dest"', "sh", p, root._trashDir];
         trashProc.running = false;
         trashProc.running = true;
@@ -197,34 +229,43 @@ Item {
     Process {
         id: trashProc
         property string src: ""
+        property bool trial: false
         stdout: StdioCollector {
             onStreamFinished: {
                 const dest = text.trim();
                 if (dest === "") {
                     if (root.toast)
-                        root.toast.showToast("Couldn't delete it");
+                        root.toast.showToast(trashProc.trial ? "Couldn't remove it" : "Couldn't delete it");
                     return;
                 }
                 const from = trashProc.src;
+                const trial = trashProc.trial;
                 const i = root.indexOfPath(from);
                 if (i >= 0)
                     wallpaperModel.remove(i);
                 root._listing = root._listing.split("\n").filter(l => l !== from).join("\n");
                 if (root.toast)
-                    root.toast.showToast("Deleted " + root.baseName(from), "Undo", () => root.undoDelete(from, dest), 8000);
+                    root.toast.showToast((trial ? "Removed " : "Deleted ") + root.baseName(from), "Undo", () => root.undoDelete(from, dest, trial), 8000);
             }
         }
     }
-    function undoDelete(from, dest) {
+    function undoDelete(from, dest, trial) {
         undoProc.command = ["sh", "-c", 'mv -n -- "$1" "$2"', "sh", dest, from];
         undoProc.src = from;
+        undoProc.trial = trial === true;
         undoProc.running = false;
         undoProc.running = true;
     }
     Process {
         id: undoProc
         property string src: ""
+        property bool trial: false
         onExited: {
+            // a trial comes back as the wallpaper (and so as the first card again)
+            if (undoProc.trial) {
+                root.applyWallpaper(undoProc.src, 0);
+                return;
+            }
             root.pendingFocusPath = undoProc.src;
             root._listing = "";
             root.refreshWallpapers();
@@ -400,6 +441,8 @@ Item {
                 "source": ["local", "starred", "online"].indexOf(p.rotation.source) >= 0 ? p.rotation.source : "local" };
         if (Array.isArray(d.favorites))
             root.favorites = d.favorites;
+        if (d.files && typeof d.files === "object")
+            root.fileMeta = d.files;
         if (Array.isArray(d.history))
             root.history = d.history;
         root._stateLoaded = true;
@@ -431,111 +474,35 @@ Item {
     }
 
     // back to the wallpaper before this one (the newest earlier entry whose file still exists)
-    function previousWallpaper() {
-        if (root.history.length < 2)
+    // `removing`: the trial being removed, moved out once the wallpaper before it is back
+    function previousWallpaper(removing) {
+        if (root.history.length < 2 || prevProc.running)
             return;
+        prevProc.removing = removing || "";
         prevProc.command = ["sh", "-c", 'for p in "$@"; do [ -f "$p" ] && { echo "$p"; break; }; done', "sh"].concat(root.history.slice(0, -1).reverse());
         prevProc.running = false;
         prevProc.running = true;
     }
     Process {
         id: prevProc
+        property string removing: ""
         stdout: StdioCollector {
             onStreamFinished: {
                 const p = text.trim();
-                if (p === "")
+                const removing = prevProc.removing;
+                prevProc.removing = "";
+                if (p === "") {
+                    if (removing !== "" && root.toast)
+                        root.toast.showToast("No earlier wallpaper to go back to");
                     return;
+                }
                 const i = root.history.lastIndexOf(p);
                 root.history = root.history.slice(0, i + 1);
                 root.stateRun(["--set", "history", "--json", JSON.stringify(root.history)]);
                 root.applyWallpaper(p, 0, true);
+                if (removing !== "")
+                    root._trash(removing, true);
             }
-        }
-    }
-
-    // ---- the random slot (local mode): a queue of posts that passed the quality filters ----
-    property bool previewFetching: false  // a search is running
-    property string previewThumbUrl: ""   // remote URL shown directly in the card, nothing downloaded yet
-    property string previewFileUrl: ""    // the full-res URL confirmDownload() will save -- same post as the thumb
-    property string previewId: ""
-    property string previewPage: ""       // post page, opened by the credit chip
-    property var previewMeta: ({})        // what gets saved next to the file
-    property var previewQueue: []         // posts waiting behind the one on show
-    property var _shown: ({})             // ids already queued this session, so a reroll never repeats one
-    property bool queueDry: false         // the last search found nothing
-
-    function _showPost(post) {
-        root.previewThumbUrl = post.thumb;
-        root.previewFileUrl = post.full;
-        root.previewId = post.id;
-        root.previewPage = post.page;
-        root.previewMeta = { "source": post.source, "id": post.id, "page": post.page, "tags": post.tags, "score": post.score, "w": post.w, "h": post.h };
-    }
-
-    function _clearPreview() {
-        root.previewThumbUrl = "";
-        root.previewFileUrl = "";
-        root.previewId = "";
-        root.previewPage = "";
-        root.previewMeta = ({});
-    }
-
-    // Shows the next queued post, or searches for more. Called whenever the panel opens and on
-    // demand (right-click the card, or Down) to reroll without committing to a download.
-    function fetchPreview() {
-        if (root.fetchInProgress)
-            return;
-        if (root.previewQueue.length > 0) {
-            const q = root.previewQueue.slice();
-            root._showPost(q.shift());
-            root.previewQueue = q;
-            root.downloadError = "";
-        }
-        if (root.previewQueue.length <= 3)
-            root.searchMore();
-    }
-
-    function searchMore() {
-        if (root.previewFetching)
-            return;
-        root.previewFetching = true;
-        root.queueDry = false;
-        searchProc.found = [];
-        searchProc.command = ["python3", "-I", root._scripts, "search", "--source", "konachan",
-            "--min", root.monW + "x" + root.monH, "--ratio", root.monW + ":" + root.monH,
-            "--sort", "score", "--state", root._stateFile, "--have", root._dir];
-        searchProc.running = false;
-        searchProc.running = true;
-    }
-
-    Process {
-        id: searchProc
-        property var found: []
-        stdout: SplitParser {
-            onRead: line => {
-                let o;
-                try { o = JSON.parse(line); } catch (e) { return; }
-                if (o.id && !root._shown[o.id]) {
-                    root._shown[o.id] = true;
-                    searchProc.found.push(o);
-                }
-            }
-        }
-        onExited: {
-            root.previewFetching = false;
-            const f = searchProc.found;
-            root.queueDry = f.length === 0;
-            if (f.length === 0)
-                return;   // keep whatever is showing rather than blanking it on a transient failure
-            // shuffle: score order means page 1 of a run is all near the top
-            for (let i = f.length - 1; i > 0; i--) {
-                const j = Math.floor(Math.random() * (i + 1));
-                const t = f[i]; f[i] = f[j]; f[j] = t;
-            }
-            const q = root.previewQueue.concat(f);
-            if (root.previewThumbUrl === "")
-                root._showPost(q.shift());
-            root.previewQueue = q;
         }
     }
 
@@ -557,15 +524,6 @@ Item {
     property var _onlineSeen: ({})
     property int _onlineGen: 0
     property bool _onlineRestart: false
-
-    function openGrid() {
-        if (root.activeModel.count > 0)
-            root.gridOpen = !root.gridOpen;
-    }
-    onGridOpenChanged: {
-        if (!root.gridOpen)
-            Qt.callLater(() => coverflow.forceActiveFocus());
-    }
 
     function setOnline(v) {
         if (v === root.online && !modeAnim.running)
@@ -600,6 +558,7 @@ Item {
         snapTimer.restart();
         if (root.online) {
             coverflow.currentIndex = 0;
+            carouselSpring.jump(0);
             if (onlineModel.count === 0 && !root.onlineLoading)
                 root.onlineSearch(true);
         } else {
@@ -624,6 +583,7 @@ Item {
         if (reset) {
             root._onlineGen++;
             onlineModel.clear();
+            carouselSpring.jump(0);   // new results start at the front, no slide back from the old place
             root._onlineSeen = ({});
             root.onlinePage = 0;
             root.onlineLast = 1;
@@ -909,7 +869,7 @@ Item {
         root.downloadError = "";
         root.dlKey = key;
         fetchProc.label = root.sourceName(meta.source) + " #" + meta.id;
-        fetchProc.fromSlot = key === "slot";
+        fetchProc.meta = meta;
         fetchProc.fromRotation = key === "rot";
         const cmd = ["python3", "-I", root._scripts, "download", "--url", url, "--out", root._cacheDir,
             "--name", meta.source + "-" + meta.id + (meta.source === "pixiv" ? "_p0" : ""),
@@ -919,18 +879,6 @@ Item {
         fetchProc.command = cmd;
         fetchProc.running = false;
         fetchProc.running = true;
-    }
-
-    // Downloads the exact post currently shown in the random slot -- deliberately does not
-    // re-query the API, so what you confirm is what you saw.
-    function confirmDownload() {
-        if (root.fetchInProgress)
-            return;
-        if (root.previewFileUrl === "") {
-            root.fetchPreview();
-            return;
-        }
-        root._startDownload("slot", root.previewFileUrl, root.previewMeta);
     }
 
     function downloadOnline(i) {
@@ -944,8 +892,8 @@ Item {
     Process {
         id: fetchProc
         property string label: ""
-        property bool fromSlot: false
         property bool fromRotation: false
+        property var meta: ({})
         property string savedPath: ""
         stdout: SplitParser {
             onRead: line => {
@@ -969,12 +917,13 @@ Item {
                     notifyProc.run("Wallpaper download failed", root.downloadError);
                 return;
             }
-            if (fetchProc.fromSlot)
-                root._clearPreview();   // the next open rolls a fresh post instead of showing this one again
             if (fetchProc.fromRotation)
                 root._rotated();
             root.downloadError = "";
             root.dlKey = "";
+            const fm = Object.assign({}, root.fileMeta);
+            fm[root.baseName(fetchProc.savedPath)] = fetchProc.meta;
+            root.fileMeta = fm;
             root.applyWallpaper(fetchProc.savedPath, 0);
             if (root.toast)
                 root.toast.showToast("Trying " + fetchProc.label, "Keep", () => root.keepCurrent(), 10000);
@@ -984,6 +933,18 @@ Item {
     // a downloaded wallpaper lives in the cache until it is kept
     readonly property bool currentIsTrial: root.currentWallpaper !== "" && root.currentWallpaper.indexOf(root._cacheDir + "/") === 0
     property var toast: null
+    // what each download came from (source, id, page), by file name; the trial card shows its credit from it
+    property var fileMeta: ({})
+    // the trial the picker last opened on: a fresh one pulls the picker back to the Local tab once
+    property string _trialSeen: ""
+    readonly property bool selectedIsTrial: (!root.online && root.curEntry) ? root.curEntry.isTrial === true : false
+
+    // Remove: back to the wallpaper before the trial, then the trial file goes to the holding folder (undo-able)
+    function removeTrial() {
+        if (!root.currentIsTrial || root.history.length < 2)
+            return;
+        root.previousWallpaper(root.currentWallpaper);
+    }
 
     function keepCurrent() {
         if (!root.currentIsTrial || keepProc.running)
@@ -1030,7 +991,7 @@ Item {
     function palKey(src) {
         return src + "|" + root.colorMode + "|" + root.schemeType + "|" + root.colorPreference + "|" + root.contrast;
     }
-    readonly property string curPalSrc: root.isSelectedFetch ? root.previewThumbUrl : root.isSelectedOnline ? root.curEntry.thumb : root.selectedPath
+    readonly property string curPalSrc: root.isSelectedOnline ? root.curEntry.thumb : root.selectedPath
     readonly property string curPalKey: root.curPalSrc !== "" ? root.palKey(root.curPalSrc) : ""
     onCurPalKeyChanged: if (root.isOpen) palTimer.restart()
     Timer {
@@ -1065,6 +1026,49 @@ Item {
         }
     }
 
+    // every local wallpaper's palette for the current settings, worked out in the background after the
+    // thumbs (and again after a style change). Cached on disk per picture and settings, so after the first
+    // time they all arrive at once and the dots never wait.
+    readonly property string palSettings: root.colorMode + "|" + root.schemeType + "|" + root.colorPreference + "|" + root.contrast
+    onPalSettingsChanged: if (root.isOpen) palBatchTimer.restart()
+    Timer {
+        id: palBatchTimer
+        interval: Motion.long2
+        onTriggered: root.requestPalettes()
+    }
+    function requestPalettes() {
+        palettesProc.settings = root.palSettings;
+        palettesProc.command = ["python3", "-I", root._scripts, "palettes", "--dir", root._dir,
+            "--mode", root.colorMode, "--scheme", root.schemeType, "--prefer", root.colorPreference,
+            "--contrast", String(root.contrast), "--cache", root._cache];
+        palettesProc.running = false;
+        palettesProc.running = true;
+    }
+    // lines come in bursts (every cached one at once): gather them and publish once per tick
+    property var _palPending: ({})
+    Process {
+        id: palettesProc
+        property string settings: ""
+        stdout: SplitParser {
+            onRead: line => {
+                let o;
+                try { o = JSON.parse(line); } catch (e) { return; }
+                if (o.path && o.palette) {
+                    root._palPending[o.path + "|" + palettesProc.settings] = o.palette;
+                    palFlush.start();
+                }
+            }
+        }
+    }
+    Timer {
+        id: palFlush
+        interval: 100
+        onTriggered: {
+            root.palettes = Object.assign({}, root.palettes, root._palPending);
+            root._palPending = {};
+        }
+    }
+
     Timer {
         id: snapTimer
         interval: Motion.short3
@@ -1077,15 +1081,26 @@ Item {
     readonly property var curEntry: (root.activeModel.count > 0 && root.currentIndex >= 0 && root.currentIndex < root.activeModel.count) ? root.activeModel.get(root.currentIndex) : null
     readonly property string selectedPath: (!root.online && root.curEntry) ? root.curEntry.path : ""
     readonly property string selectedName: root.selectedPath.split("/").pop().replace(/\.[^.]+$/, "")
-    readonly property bool isSelectedFetch: (!root.online && root.curEntry) ? root.curEntry.isFetch === true : false
     readonly property bool isSelectedOnline: (root.online && root.curEntry) ? root.curEntry.isOnline === true : false
     readonly property var curTags: root.isSelectedOnline && root.curEntry.source !== "pixiv" ? JSON.parse(root.curEntry.tagsJson || "[]").filter(t => root.blocked.indexOf(t) < 0).slice(0, 8) : []
     readonly property real stageT: stage.openT
+    readonly property real carouselPos: carouselSpring.value
 
     // every list entry has the same fields, so one card component can draw them all
     function entry(o) {
-        return Object.assign({ "path": "", "isFetch": false, "isOnline": false, "thumb": "", "hires": "", "full": "",
+        return Object.assign({ "path": "", "isOnline": false, "isTrial": false, "thumb": "", "hires": "", "full": "",
             "postId": "", "source": "", "page": "", "tagsJson": "[]", "w": 0, "h": 0 }, o);
+    }
+
+    // a local file; the trial also carries where it was downloaded from, for its credit chip
+    function trialEntry(path, isTrial) {
+        if (!isTrial)
+            return root.entry({ "path": path });
+        const m = root.fileMeta[root.baseName(path)] || {};
+        const stem = root.baseName(path).replace(/\.[^.]+$/, "");
+        const dash = stem.indexOf("-");
+        return root.entry({ "path": path, "isTrial": true, "source": m.source || stem.slice(0, Math.max(0, dash)),
+            "postId": String(m.id || stem.slice(dash + 1).replace(/_p0$/, "")), "page": m.page || "" });
     }
 
     function toggleColorMode() {
@@ -1151,11 +1166,16 @@ Item {
             snapTimer.restart();
         }
         coverflow.currentIndex = i;
-        coverflow.positionViewAtIndex(i, ListView.Center);
+        if (instant)
+            carouselSpring.jump(i);
+        else
+            carouselSpring.target = i;
+        coverflow.syncContent();
     }
 
+    // online there is no active file in the list: just re-snap to the selected post
     function focusCurrent(instant) {
-        root.focusIndex(root.indexOfPath(root.currentWallpaper), instant);
+        root.focusIndex(root.online ? coverflow.currentIndex : root.indexOfPath(root.currentWallpaper), instant);
     }
 
     // remember the active wallpaper across restarts: $XDG_STATE_HOME/quickshell/current-wallpaper
@@ -1179,17 +1199,22 @@ Item {
         if (!root.isOpen)
             root.clearSuggest();
         if (root.isOpen) {
-            if (!root.online)
-                root.focusCurrent(true);     // cached list: already on the active wallpaper before anything is visible
-            else if (onlineModel.count === 0 && !root.onlineLoading)
+            // a fresh trial: open on the Local tab, where it is the first card (once, so Online stays browsable)
+            if (root.currentIsTrial && root._trialSeen !== root.currentWallpaper) {
+                root._trialSeen = root.currentWallpaper;
+                if (root.online || root._modeTarget) {
+                    modeAnim.stop();
+                    root.modeT = 1;
+                    root._modeTarget = false;
+                    root.online = false;
+                }
+            }
+            // cached list: already on the active wallpaper (online: the post that was selected) before anything is visible
+            root.focusCurrent(true);
+            if (root.online && onlineModel.count === 0 && !root.onlineLoading)
                 root.onlineSearch(true);
             palTimer.restart();
             root.refreshWallpapers();
-            // keep the post that was on show; only look for one (or top up the queue) when needed
-            if (root.previewThumbUrl === "")
-                root.fetchPreview();
-            else if (root.previewQueue.length <= 3)
-                root.searchMore();
             Qt.callLater(() => coverflow.forceActiveFocus());
         }
     }
@@ -1204,7 +1229,8 @@ Item {
     // One process does both jobs so there's no race: ask awww what's active, then list the folder.
     Process {
         id: listProc
-        command: ["sh", "-c", "awww query 2>/dev/null; echo @@@; " + root.listCmd]
+        // $1: the wallpaper being tried, listed only if its file is still there
+        command: ["sh", "-c", "awww query 2>/dev/null; echo @@@; " + root.listCmd + "; echo @@@; [ -n \"$1\" ] && [ -f \"$1\" ] && echo \"$1\"", "sh", root.currentIsTrial ? root.currentWallpaper : ""]
 
         stdout: StdioCollector {
             onStreamFinished: {
@@ -1215,6 +1241,10 @@ Item {
                 // starred first, otherwise in the order the listing came in
                 if (root.localSort === "starred")
                     lines = lines.filter(l => root.isFavorite(l)).concat(lines.filter(l => !root.isFavorite(l)));
+                // the downloaded wallpaper being tried goes first, until it is kept or replaced
+                const trial = (parts[2] || "").trim();
+                if (trial !== "")
+                    lines.unshift(trial);
                 const listing = lines.join("\n");
 
                 // what awww says is active, but only if it's one of the files in the folder, so a
@@ -1236,7 +1266,7 @@ Item {
                 let target = -1;
                 for (let i = 0; i < lines.length; i++) {
                     if (root.samePath(lines[i], want)) {
-                        target = i + 1;
+                        target = i;
                         break;
                     }
                 }
@@ -1247,15 +1277,16 @@ Item {
                 if (listing !== root._listing) {
                     root._listing = listing;
                     wallpaperModel.clear();
-                    wallpaperModel.append(root.entry({ "isFetch": true }));
                     for (let j = 0; j < lines.length; j++)
-                        wallpaperModel.append(root.entry({ "path": lines[j] }));
+                        wallpaperModel.append(root.trialEntry(lines[j], lines[j] === trial));
                 }
 
                 root.wallpapersLoadedOnce = true;
-                Qt.callLater(function () {
-                    root.focusIndex(target, true);
-                });
+                // the online carousel shows another list: leave it where it is
+                if (!root.online)
+                    Qt.callLater(function () {
+                        root.focusIndex(target, true);
+                    });
                 // a sort change faded the carousel out: bring the new order in
                 if (root._sortSwap) {
                     root._sortSwap = false;
@@ -1366,6 +1397,8 @@ Item {
     Process {
         id: thumbProc
         command: ["python3", "-I", root._scripts, "thumbs", "--dir", root._dir, "--cache", root._cache + "/wallpaper-thumbs"]
+        // palettes after the thumbs, so the two don't fight over the CPU while the picker opens
+        onExited: palBatchTimer.restart()
         stdout: SplitParser {
             onRead: line => {
                 try {
@@ -1428,13 +1461,11 @@ Item {
         }
     }
 
-    // Enter / Apply chip: download the random slot or the online post, or apply the selected file
+    // Enter / Apply chip: download the online post, or apply the selected file
     function applySelected() {
         if (root.activeModel.count === 0)
             return;
-        if (root.isSelectedFetch)
-            root.confirmDownload();
-        else if (root.isSelectedOnline)
+        if (root.isSelectedOnline)
             root.downloadOnline(root.currentIndex);
         else
             root.applyWallpaper(root.selectedPath, root.currentIndex);
@@ -1569,16 +1600,14 @@ Item {
                 spacing: 16
                 opacity: stage.openT
 
-                // morphs into a new shape on every selection
+                // the panel's icon: one still shape (the counter below is the one that morphs on a new selection)
                 Item {
                     implicitWidth: 64
                     implicitHeight: 64
                     MorphShape {
                         anchors.fill: parent
-                        shape: root.selShape
-                        fromShape: root.selFrom
-                        morph: root.selMorph
-                        spin: root.spin
+                        shape: "cookie9"
+                        fromShape: "cookie9"
                         color: Colors.tertiary_container
                     }
                     Icon { anchors.centerIn: parent; name: "wallpaper"; size: 28; color: Colors.on_tertiary_container }
@@ -1817,7 +1846,7 @@ Item {
                 }
             }
 
-            // ---- carousel (M3 hero carousel: 28px item corners) ----
+            // ---- carousel (M3 hero carousel: one height, extraLarge corners, items masked across keylines) ----
             Item {
                 id: carousel
                 anchors.left: parent.left
@@ -1825,8 +1854,16 @@ Item {
                 anchors.verticalCenter: parent.verticalCenter
                 anchors.verticalCenterOffset: -40 + (1 - stage.openT) * 36
                 height: root.cardHeight + 60
-                opacity: stage.openT * root.modeT * (1 - root.gridT)
-                enabled: root.gridT < 0.5
+                opacity: stage.openT * root.modeT
+
+                // the carousel position in items: keys, wheel and clicks aim it at currentIndex, a drag holds it
+                SpringValue {
+                    id: carouselSpring
+                    stiffness: 420
+                    ratio: 0.82
+                    epsilon: 0.002
+                    onValueChanged: coverflow.syncContent()
+                }
 
                 ListView {
                     id: coverflow
@@ -1834,30 +1871,76 @@ Item {
                     orientation: ListView.Horizontal
                     reuseItems: false
                     model: root.activeModel
-                    spacing: 40
+                    spacing: 0
                     focus: root.isOpen
-                    cacheBuffer: (root.cardWidth + 40) * 4
-                    highlightFollowsCurrentItem: true
-                    highlightMoveDuration: root.snapNav ? 0 : Motion.expressiveFastSpatialDuration
-                    highlightMoveVelocity: -1
-                    highlightRangeMode: ListView.StrictlyEnforceRange
-                    preferredHighlightBegin: (width - root.cardWidth) / 2
-                    preferredHighlightEnd: (width + root.cardWidth) / 2
+                    interactive: false
+                    // slots are a fixed narrow pitch; the view scrolls with the spring so the right cards exist
+                    cacheBuffer: root.slotStride * 6
+                    highlightFollowsCurrentItem: false
+                    highlightRangeMode: ListView.NoHighlightRange
 
-                    // a post hidden from the list closes up on a spring
+                    function syncContent() {
+                        coverflow.contentX = coverflow.originX + carouselSpring.value * root.slotStride - (coverflow.width - root.slotStride) / 2;
+                    }
+                    // the cards are placed from contentX: if the view moves it itself (a relayout while hidden, a new
+                    // origin), put it back on the spring, or the hero opens off to one side
+                    onOriginXChanged: syncContent()
+                    onContentXChanged: {
+                        const want = coverflow.originX + carouselSpring.value * root.slotStride - (coverflow.width - root.slotStride) / 2;
+                        if (Math.abs(coverflow.contentX - want) > 0.5)
+                            Qt.callLater(coverflow.syncContent);
+                    }
+
+                    // a post hidden from the list unmasks to nothing; its neighbours close up
                     remove: Transition {
-                        ParallelAnimation {
-                            NumberAnimation { property: "opacity"; to: 0; duration: Motion.short4 }
-                            NumberAnimation { property: "scale"; to: 0.6; duration: Motion.short4 }
-                        }
+                        NumberAnimation { property: "gone"; to: 1; duration: Motion.short4; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.expressiveFastSpatial }
                     }
                     displaced: Transition {
                         NumberAnimation { properties: "x"; duration: Motion.expressiveFastSpatialDuration; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.expressiveFastSpatial }
                     }
 
-                    onCurrentIndexChanged: if (currentIndex >= 0) root.currentIndex = currentIndex
+                    onCurrentIndexChanged: {
+                        if (currentIndex < 0)
+                            return;
+                        root.currentIndex = currentIndex;
+                        if (carouselDrag.active)
+                            return;
+                        if (root.snapNav)
+                            carouselSpring.jump(currentIndex);
+                        else
+                            carouselSpring.target = currentIndex;
+                    }
+                    onCountChanged: if (carouselSpring.value > count - 1 && count > 0) carouselSpring.target = count - 1
                     // the layer-shell window can get its real width a moment after it opens
                     onWidthChanged: if (root.isOpen && width > 0) root.focusCurrent(true)
+
+                    // drag sideways to scroll; a fling carries on and lands on a whole item (MangaLibrary's pattern:
+                    // the handler sits under the cards, so a plain click still reaches their MouseArea)
+                    DragHandler {
+                        id: carouselDrag
+                        target: null
+                        yAxis.enabled: false
+                        enabled: root.isOpen && coverflow.count > 0
+                        property real startPos: 0
+                        onActiveChanged: {
+                            const pitch = Math.max(1, root.keyC[1]);
+                            if (active) {
+                                carouselDrag.startPos = carouselSpring.value;
+                                carouselSpring.jump(carouselSpring.value);
+                                return;
+                            }
+                            const v = -centroid.velocity.x / pitch;
+                            const goal = Math.max(0, Math.min(coverflow.count - 1, Math.round(carouselSpring.value + v * 0.15)));
+                            coverflow.currentIndex = goal;
+                            carouselSpring.fling(goal, v);
+                        }
+                        onTranslationChanged: {
+                            if (!active)
+                                return;
+                            const pos = carouselDrag.startPos - translation.x / Math.max(1, root.keyC[1]);
+                            carouselSpring.jump(Math.max(-0.35, Math.min(coverflow.count - 0.65, pos)));
+                        }
+                    }
 
                     Keys.onPressed: event => {
                         if (!root.isOpen)
@@ -1865,7 +1948,6 @@ Item {
                         switch (event.key) {
                         case Qt.Key_Left: root.step(-1, event.isAutoRepeat); break;
                         case Qt.Key_Right: root.step(1, event.isAutoRepeat); break;
-                        case Qt.Key_Down: if (root.isSelectedFetch) root.fetchPreview(); break;
                         case Qt.Key_Tab: if (!event.isAutoRepeat) root.setOnline(!root._modeTarget); break;
                         case Qt.Key_Slash:
                             if (!root.online)
@@ -1873,8 +1955,8 @@ Item {
                             searchField.forceActiveFocus();
                             break;
                         case Qt.Key_Delete: if (!event.isAutoRepeat) root.deleteSelected(); break;
-                        case Qt.Key_F: if (!event.isAutoRepeat && !root.online) root.toggleFavorite(root.selectedPath); break;
-                        case Qt.Key_G: if (!event.isAutoRepeat) root.openGrid(); break;
+                        case Qt.Key_F: if (!event.isAutoRepeat && !root.online && !root.selectedIsTrial) root.toggleFavorite(root.selectedPath); break;
+                        case Qt.Key_K: if (!event.isAutoRepeat) root.keepCurrent(); break;
                         case Qt.Key_S: if (!event.isAutoRepeat) root.styleOpen = !root.styleOpen; break;
                         case Qt.Key_Backspace: if (!event.isAutoRepeat) root.previousWallpaper(); break;
                         case Qt.Key_PageUp: root.step(-5, event.isAutoRepeat); break;
@@ -1911,7 +1993,6 @@ Item {
                     }
                     WheelHandler {
                         id: wheelH
-                        enabled: !root.gridOpen
                         acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
                         property int accum: 0
                         onWheel: event => {
@@ -1964,8 +2045,7 @@ Item {
                 anchors.top: carousel.bottom
                 anchors.topMargin: 8 + (1 - stage.openT) * 20
                 spacing: 0
-                opacity: stage.openT * (1 - root.gridT)
-                enabled: root.gridT < 0.5
+                opacity: stage.openT
 
                 Row {
                     anchors.horizontalCenter: parent.horizontalCenter
@@ -2026,13 +2106,12 @@ Item {
                                     shape: root.selShape
                                     fromShape: root.selFrom
                                     morph: root.selMorph
-                                    spin: -root.spin
                                     color: Colors.secondary_container
                                 }
                                 RollingDigits {
                                     anchors.centerIn: parent
                                     text: String(root.currentIndex + 1)
-                                    pixelSize: 20
+                                    role: "titleLarge"
                                     color: Colors.on_secondary_container
                                 }
                             }
@@ -2044,7 +2123,7 @@ Item {
                                     role: "titleMedium"
                                     emphasized: true
                                     elide: Text.ElideRight
-                                    text: root.isSelectedOnline ? root.sourceName(root.curEntry.source) + " #" + root.curEntry.postId : root.isSelectedFetch ? "Random online" : root.selectedName
+                                    text: root.isSelectedOnline ? root.sourceName(root.curEntry.source) + " #" + root.curEntry.postId : root.selectedName
                                     // springs in with the morph
                                     transformOrigin: Item.Left
                                     scale: 0.9 + 0.1 * Math.min(1.15, root.selMorph)
@@ -2126,9 +2205,10 @@ Item {
                     implicitWidth: bar.width
                     implicitHeight: 56 + 16
 
-                    readonly property bool hasWall: !root.online && root.selectedPath !== ""
-                    // [Another, Hide, Star, Delete, Keep, Back]: which of this group's actions are showing
-                    readonly property var group: [root.isSelectedFetch, root.isSelectedOnline, hasWall, hasWall, root.currentIsTrial, root.history.length > 1]
+                    readonly property bool hasWall: !root.online && root.selectedPath !== "" && !root.selectedIsTrial
+                    readonly property bool canRemove: root.selectedIsTrial && root.currentIsTrial && root.history.length > 1
+                    // [Hide, Star, Delete, Keep, Remove, Back]: which of this group's actions are showing
+                    readonly property var group: [root.isSelectedOnline, hasWall, hasWall, root.currentIsTrial, canRemove, root.history.length > 1]
                     readonly property bool groupOpen: group.indexOf(true) >= 0
                     function pos(i) {
                         const first = group.indexOf(true), last = group.lastIndexOf(true);
@@ -2157,7 +2237,7 @@ Item {
                                 implicitHeight: 40
                                 tone: "primary"
                                 icon: "check"
-                                text: root.isSelectedFetch || root.isSelectedOnline ? "Try" : "Apply"
+                                text: root.isSelectedOnline ? "Try" : "Apply"
                                 key: "↵"
                                 onClicked: root.applySelected()
                             }
@@ -2172,11 +2252,11 @@ Item {
                                     Row {
                                         id: wallRow
                                         x: -2
-                                        Collapse { horizontal: true; gap: 2; open: root.isSelectedFetch; ConnectedButton { position: actionBar.pos(0); implicitHeight: 40; icon: "shuffle"; text: "Another"; key: "↓"; onClicked: root.fetchPreview() } }
-                                        Collapse { horizontal: true; gap: 2; open: root.isSelectedOnline; ConnectedButton { position: actionBar.pos(1); implicitHeight: 40; icon: "visibility_off"; text: "Hide"; key: "Del"; onClicked: root.dismissOnline(root.currentIndex) } }
-                                        Collapse { horizontal: true; gap: 2; open: actionBar.hasWall; ConnectedButton { position: actionBar.pos(2); implicitHeight: 40; icon: "star"; iconFilled: root.isFavorite(root.selectedPath); text: root.isFavorite(root.selectedPath) ? "Unstar" : "Star"; key: "F"; onClicked: root.toggleFavorite(root.selectedPath) } }
-                                        Collapse { horizontal: true; gap: 2; open: actionBar.hasWall; ConnectedButton { position: actionBar.pos(3); implicitHeight: 40; icon: "delete"; text: "Delete"; key: "Del"; onClicked: root.deleteSelected() } }
-                                        Collapse { horizontal: true; gap: 2; open: root.currentIsTrial; ConnectedButton { position: actionBar.pos(4); implicitHeight: 40; icon: "bookmark"; text: "Keep"; onClicked: root.keepCurrent() } }
+                                        Collapse { horizontal: true; gap: 2; open: root.isSelectedOnline; ConnectedButton { position: actionBar.pos(0); implicitHeight: 40; icon: "visibility_off"; text: "Hide"; key: "Del"; onClicked: root.dismissOnline(root.currentIndex) } }
+                                        Collapse { horizontal: true; gap: 2; open: actionBar.hasWall; ConnectedButton { position: actionBar.pos(1); implicitHeight: 40; icon: "star"; iconFilled: root.isFavorite(root.selectedPath); text: root.isFavorite(root.selectedPath) ? "Unstar" : "Star"; key: "F"; onClicked: root.toggleFavorite(root.selectedPath) } }
+                                        Collapse { horizontal: true; gap: 2; open: actionBar.hasWall; ConnectedButton { position: actionBar.pos(2); implicitHeight: 40; icon: "delete"; text: "Delete"; key: "Del"; onClicked: root.deleteSelected() } }
+                                        Collapse { horizontal: true; gap: 2; open: root.currentIsTrial; ConnectedButton { position: actionBar.pos(3); implicitHeight: 40; icon: "bookmark"; text: "Keep"; key: "K"; onClicked: root.keepCurrent() } }
+                                        Collapse { horizontal: true; gap: 2; open: actionBar.canRemove; ConnectedButton { position: actionBar.pos(4); implicitHeight: 40; icon: "close"; text: "Remove"; key: "Del"; onClicked: root.removeTrial() } }
                                         Collapse { horizontal: true; gap: 2; open: root.history.length > 1; ConnectedButton { position: actionBar.pos(5); implicitHeight: 40; icon: "undo"; text: "Back"; key: "⌫"; onClicked: root.previousWallpaper() } }
                                     }
                                 }
@@ -2186,30 +2266,16 @@ Item {
 
                             Row {
                                 spacing: 2
-                                ConnectedButton { position: "first"; implicitHeight: 40; icon: "grid_view"; text: "Grid"; key: "G"; onClicked: root.openGrid() }
-                                ConnectedButton { position: "middle"; implicitHeight: 40; icon: "tune"; text: "Style"; key: "S"; selected: root.styleOpen; showCheck: false; onClicked: root.styleOpen = !root.styleOpen }
+                                ConnectedButton { position: "first"; implicitHeight: 40; icon: "tune"; text: "Style"; key: "S"; selected: root.styleOpen; showCheck: false; onClicked: root.styleOpen = !root.styleOpen }
                                 ConnectedButton { position: "last"; implicitHeight: 40; icon: root.online ? "image" : "public"; text: root.online ? "Local" : "Online"; key: "Tab"; onClicked: root.setOnline(!root._modeTarget) }
                             }
-
-                            Item { width: 16; height: 1 }
-
-                            ConnectedButton { position: "only"; implicitHeight: 40; icon: "close"; text: "Close"; key: "Esc"; onClicked: root.isOpen = false }
                         }
                     }
                 }
             }
 
-            // ---- every wallpaper at once ----
-            WallpaperGrid {
-                id: grid
-                anchors.fill: parent
-                sw: root
-                model: root.activeModel
-                open: root.gridOpen
-                topInset: toolbar.y + toolbar.height + 24
-            }
-
             // ---- tag suggestions (above everything, under the search field) ----
+            // an M3E menu: one vertical connected group on an extra-large surface_container_highest card
             Rectangle {
                 id: sugPanel
                 readonly property bool shown: root.suggestions.length > 0 && root.online
@@ -2217,8 +2283,8 @@ Item {
                 y: root.sugY + (shown ? 0 : -6)
                 width: Math.max(300, searchField.width)
                 height: sugCol.implicitHeight + 16
-                radius: Motion.shapeLarge
-                color: Colors.surface_container_high
+                radius: Motion.shapeExtraLarge
+                color: Colors.surface_container_highest
                 transformOrigin: Item.Top
                 opacity: shown ? 1 : 0
                 scale: shown ? 1 : 0.95
@@ -2234,55 +2300,26 @@ Item {
                     anchors.right: parent.right
                     anchors.top: parent.top
                     anchors.margins: 8
-                    spacing: 0
+                    spacing: 2
                     Repeater {
                         model: root.dropSug
-                        delegate: Item {
+                        delegate: MenuItem {
                             id: sugRow
                             required property var modelData
                             required property int index
                             readonly property bool picked: root.suggestIndex === index
                             width: sugCol.width
-                            height: 44
+                            position: root.dropSug.length === 1 ? "only" : index === 0 ? "first" : index === root.dropSug.length - 1 ? "last" : "middle"
+                            // the keyboard-picked row takes the selected colour and rounds off fully
+                            _inner: picked ? height / 2 : pressed ? Motion.shapeSmall : hovered ? Motion.shapeMedium : Motion.shapeExtraSmall
+                            color: picked ? Colors.secondary_container : Colors.surface_container_high
+                            contentColor: picked ? Colors.on_secondary_container : Colors.on_surface
+                            icon: sugRow.modelData.local ? (sugRow.modelData.kind === "saved" ? "push_pin" : "history") : ""
+                            text: sugRow.modelData.text.replace(/_/g, " ")
                             Appear { delay: Math.min(sugRow.index * Motion.short1 / 2, Motion.short4) }
+                            onClicked: root.pickSuggestion(sugRow.index)
 
-                            Rectangle {
-                                anchors.fill: parent
-                                radius: Motion.shapeMedium
-                                color: Colors.secondary_container
-                                opacity: sugRow.picked ? 1 : 0
-                                Behavior on opacity { Fade {} }
-                            }
-                            StateLayer {
-                                hovered: sugMa.containsMouse
-                                pressed: sugMa.pressed
-                                tint: Colors.on_surface
-                                radius: Motion.shapeMedium
-                            }
-                            Icon {
-                                id: sugIcon
-                                visible: sugRow.modelData.local
-                                anchors.left: parent.left
-                                anchors.leftMargin: 12
-                                anchors.verticalCenter: parent.verticalCenter
-                                name: sugRow.modelData.kind === "saved" ? "push_pin" : "history"
-                                size: 20
-                                color: Colors.on_surface_variant
-                            }
-                            StyledText {
-                                anchors.left: parent.left
-                                anchors.leftMargin: sugIcon.visible ? 44 : 16
-                                anchors.right: sugMeta.left
-                                anchors.rightMargin: 8
-                                anchors.verticalCenter: parent.verticalCenter
-                                role: "bodyLarge"
-                                emphasized: true
-                                elide: Text.ElideRight
-                                color: sugRow.picked ? Colors.on_secondary_container : Colors.on_surface
-                                text: sugRow.modelData.text.replace(/_/g, " ")
-                            }
                             Row {
-                                id: sugMeta
                                 anchors.right: parent.right
                                 anchors.rightMargin: 16
                                 anchors.verticalCenter: parent.verticalCenter
@@ -2292,23 +2329,16 @@ Item {
                                     anchors.verticalCenter: parent.verticalCenter
                                     role: "labelMedium"
                                     emphasized: true
-                                    color: Colors.tertiary
+                                    color: sugRow.picked ? Colors.on_secondary_container : Colors.tertiary
                                     text: sugRow.modelData.kind.charAt(0).toUpperCase() + sugRow.modelData.kind.slice(1)
                                 }
                                 StyledText {
                                     visible: !sugRow.modelData.local
                                     anchors.verticalCenter: parent.verticalCenter
                                     role: "labelMedium"
-                                    color: Colors.on_surface_variant
+                                    color: sugRow.picked ? Colors.on_secondary_container : Colors.on_surface_variant
                                     text: root.compactCount(sugRow.modelData.count)
                                 }
-                            }
-                            MouseArea {
-                                id: sugMa
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: root.pickSuggestion(sugRow.index)
                             }
                         }
                     }
@@ -2323,7 +2353,7 @@ Item {
                 anchors.bottomMargin: 40
                 width: styleCol.implicitWidth + 48
                 height: styleCol.implicitHeight + 40
-                radius: Motion.shapeLarge
+                radius: Motion.shapeExtraLarge
                 color: Colors.surface_container_high
                 property real t: root.styleOpen && root.isOpen ? 1 : 0
                 Behavior on t { Spring { speed: "default" } }
@@ -2368,9 +2398,14 @@ Item {
                             onMoved: v => root.setContrast(v)
                         }
                     }
-                    StyledText { role: "titleSmall"; emphasized: true; color: Colors.on_surface; text: "Rotate wallpaper" }
                     Row {
                         spacing: 16
+                        StyledText { anchors.verticalCenter: parent.verticalCenter; role: "titleSmall"; emphasized: true; color: Colors.on_surface; text: "Rotate wallpaper" }
+                        Button { anchors.verticalCenter: parent.verticalCenter; style: "tonal"; size: "xs"; icon: "sync"; text: "Rotate now"; onClicked: root.rotateNow() }
+                    }
+                    Row {
+                        spacing: 16
+                        StyledText { width: 48; anchors.verticalCenter: parent.verticalCenter; role: "labelLarge"; emphasized: true; color: Colors.on_surface_variant; text: "Every" }
                         Row {
                             anchors.verticalCenter: parent.verticalCenter
                             spacing: 2
@@ -2388,6 +2423,10 @@ Item {
                                 }
                             }
                         }
+                    }
+                    Row {
+                        spacing: 16
+                        StyledText { width: 48; anchors.verticalCenter: parent.verticalCenter; role: "labelLarge"; emphasized: true; color: Colors.on_surface_variant; text: "From" }
                         Row {
                             anchors.verticalCenter: parent.verticalCenter
                             spacing: 2
@@ -2405,7 +2444,6 @@ Item {
                                 }
                             }
                         }
-                        Chip { anchors.verticalCenter: parent.verticalCenter; icon: "sync"; text: "Rotate now"; onClicked: root.rotateNow() }
                     }
                 }
             }

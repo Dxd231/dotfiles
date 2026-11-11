@@ -22,13 +22,20 @@ Scope {
 
     readonly property bool musicPlaying: !!player && player.playbackState === MprisPlaybackState.Playing
     readonly property string art: Quickshell.shellDir + "/assets/clawd_sprites/"
-    // error > searching > thinking > box open > music > idle
-    readonly property string spriteFile: Clawd.phase === "error" ? "clawd_fire.gif"
-        : Clawd.detective ? "clawd_detective.gif"
-        : Clawd.busy ? "clawd_barbie.gif"
-        : Clawd.open ? "clawd_notclawd.gif"
-        : musicPlaying ? "clawd_mariachi.gif"
-        : "128x128.png"
+    readonly property var activitySprites: ({ building: "building", reading: "idle-reading", carrying: "carrying", juggling: "juggling", typing: "typing" })
+    readonly property var moodSprites: ({ happy: "happy", excited: "react-double-jump", annoyed: "react-annoyed", sleepy: "sleeping", sweeping: "sweeping" })
+    // dragged > error > working (searching, then the tool in use) > mood > box open > music > asleep > idle
+    readonly property string spriteName: (drag.active ? "react-annoyed"
+        : Clawd.phase === "error" ? "error"
+        : Clawd.detective ? "debugger"
+        : Clawd.busy ? (activitySprites[Clawd.activity] || "thinking")
+        : moodSprites[Clawd.mood] ? moodSprites[Clawd.mood]
+        : Clawd.open ? "notification"
+        : musicPlaying ? "conducting"
+        : Clawd.asleep ? "sleeping"
+        : "idle")
+    // rendered from the source SVGs: WebP keeps their fades, which GIF can't
+    readonly property string spriteFile: "clawd-" + spriteName + ".webp"
 
     PanelWindow {
         id: win
@@ -83,8 +90,8 @@ Scope {
 
         Item {
             id: spriteBox
-            width: 153
-            height: 153
+            width: 176
+            height: 176
             z: 1
             visible: win.placed
 
@@ -112,6 +119,7 @@ Scope {
                 yAxis.maximum: win.height - spriteBox.height
                 cursorShape: Qt.ClosedHandCursor
                 onActiveChanged: {
+                    Clawd.poke();
                     if (!active)
                         Clawd.savePosition(spriteBox.x, spriteBox.y);
                 }
@@ -120,6 +128,10 @@ Scope {
                 id: tap
                 cursorShape: Qt.PointingHandCursor
                 onTapped: {
+                    // woken up: a little hop before the box opens
+                    if (Clawd.asleep)
+                        Clawd.react("excited", 1400);
+                    Clawd.poke();
                     Clawd.dismissError();
                     Clawd.open = !Clawd.open;
                     if (Clawd.open)
@@ -284,6 +296,7 @@ Scope {
                                         wrapMode: TextEdit.Wrap
                                         font.family: Typography.family
                                         font.pixelSize: Typography.size("bodyMedium")
+                                        font.variableAxes: Typography.axes(Typography.size("bodyMedium"))
                                         font.weight: Typography.weight("bodyMedium", true)
                                         // Clawd's replies are markdown (bold, lists, code, links); what you type stays plain
                                         textFormat: row.mine ? TextEdit.PlainText : TextEdit.MarkdownText
@@ -387,7 +400,7 @@ Scope {
         function ask(text: string): void { Clawd.setHidden(false); Clawd.open = true; Clawd.ask(text); }
         function memory(): string { return Clawd.memory; }
         function state(): string {
-            return JSON.stringify({ phase: Clawd.phase, open: Clawd.open, hidden: Clawd.hidden, turns: Clawd.turns.length, sprite: root.spriteFile, music: root.musicPlaying, last: Clawd.turns.length ? Clawd.turns[Clawd.turns.length - 1].text : "", error: Clawd.errorText });
+            return JSON.stringify({ phase: Clawd.phase, open: Clawd.open, hidden: Clawd.hidden, turns: Clawd.turns.length, sprite: root.spriteFile, mood: Clawd.mood, activity: Clawd.activity, asleep: Clawd.asleep, music: root.musicPlaying, last: Clawd.turns.length ? Clawd.turns[Clawd.turns.length - 1].text : "", error: Clawd.errorText });
         }
     }
 }

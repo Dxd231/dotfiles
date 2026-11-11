@@ -4,6 +4,7 @@ import Quickshell
 import Quickshell.Wayland
 import qs
 import qs.Components
+import qs.Services
 
 // M3 snackbar: inverse-surface, 4px corners, 48px single line, level 3.
 // Bottom-left so it never covers the dock.
@@ -51,7 +52,8 @@ Scope {
         WlrLayershell.layer: WlrLayer.Overlay
         anchors.bottom: true
         anchors.left: true
-        margins.bottom: 24
+        // above the pinned dock (it claims no exclusive zone)
+        margins.bottom: 24 + Desktop.dockReserve
         margins.left: 24
         exclusiveZone: 0
         visible: toast.shown || bar.opacity > 0

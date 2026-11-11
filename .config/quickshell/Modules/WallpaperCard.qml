@@ -6,15 +6,15 @@ import Quickshell.Widgets
 import qs
 import qs.Components
 
-// One wallpaper card of the picker carousel: a local file, the random-online slot, or an online post.
+// One wallpaper card of the picker carousel: a local file or an online post.
 // The switcher (`sw`) owns all state; this only draws it.
 Item {
     id: card
 
     required property var sw
     required property ListView view
-    required property bool isFetch      // the "random online" slot (local mode, first card)
     required property bool isOnline     // a post from the online results
+    required property bool isTrial      // the downloaded wallpaper being tried (a cache file, first in Local)
     required property string path
     required property string thumb
     required property string hires
@@ -23,45 +23,31 @@ Item {
     required property string page
     required property int index
 
-    width: sw.cardWidth
-    height: sw.cardHeight
-    y: (view.height - height) / 2
+    // a fixed narrow slot in the ListView; the visible item (`body`) is drawn at its keyline instead
+    width: sw.slotStride
+    height: view.height
 
     // what the card shows and what it is, whichever kind it is
-    readonly property string key: isFetch ? "slot" : isOnline ? source + "-" + postId : path
-    readonly property string src: isFetch ? sw.previewThumbUrl : isOnline ? thumb : sw.localSrc(path)
-    readonly property string pageUrl: isFetch ? sw.previewPage : page
-    readonly property string creditText: isFetch ? (sw.previewId !== "" ? sw.sourceName(sw.previewMeta.source) + " #" + sw.previewId : "Random") : sw.sourceName(source) + " #" + postId
+    readonly property string key: isOnline ? source + "-" + postId : path
+    readonly property string src: isOnline ? thumb : sw.localSrc(path)
+    readonly property string pageUrl: page
+    readonly property string creditText: sw.sourceName(source) + " #" + postId
     // palette dots: where the palette of this card is looked up
-    readonly property string palSrc: isFetch ? sw.previewThumbUrl : isOnline ? thumb : path
+    readonly property string palSrc: isOnline ? thumb : path
     readonly property var pal: palSrc !== "" ? sw.palettes[sw.palKey(palSrc)] : undefined
-    readonly property bool fav: !isFetch && !isOnline && path !== "" && sw.favorites.indexOf(path.split("/").pop()) >= 0
-    // Delete was pressed once: the card wobbles and asks for the second press
+    readonly property bool fav: !isOnline && path !== "" && sw.favorites.indexOf(path.split("/").pop()) >= 0
+    // Delete was pressed once: the card shakes sideways (a "no") and asks for the second press
     readonly property bool armed: path !== "" && sw.armedPath === path
-    property real shake: 0
-    onArmedChanged: if (armed) shakeAnim.restart()
-    SequentialAnimation {
-        id: shakeAnim
-        NumberAnimation { target: card; property: "shake"; to: 3; duration: Motion.short1; easing.type: Easing.InOutQuad }
-        NumberAnimation { target: card; property: "shake"; to: -3; duration: Motion.short2; easing.type: Easing.InOutQuad }
-        NumberAnimation { target: card; property: "shake"; to: 2; duration: Motion.short2; easing.type: Easing.InOutQuad }
-        NumberAnimation { target: card; property: "shake"; to: -1; duration: Motion.short2; easing.type: Easing.InOutQuad }
-        NumberAnimation { target: card; property: "shake"; to: 0; duration: Motion.short1; easing.type: Easing.InOutQuad }
-    }
+    // an underdamped spring kicked sideways: it shakes and settles on its own (px)
+    readonly property real shake: shakeSpring.value
+    onArmedChanged: if (armed) shakeSpring.fling(0, 260)
+    SpringValue { id: shakeSpring; stiffness: 900; ratio: 0.2 }
 
-    // continuous distance from centre so size/fade/spacing follow the slide
-    readonly property real dist: (x + width / 2 - view.contentX - view.width / 2) / (width + view.spacing)
+    // distance from the middle in items: the slot x (which the displaced transition animates) against the
+    // carousel's spring position, so a delete closes up smoothly
+    readonly property real dist: x / sw.slotStride - sw.carouselPos
     readonly property real a: Math.abs(dist)
-    readonly property real fall: Math.min(1, a)
-    readonly property real dirSign: dist > 0 ? 1 : -1
     readonly property bool isCenterCard: a < 0.5
-    // the centre card is a leaf (two big opposite corners, two small ones) that relaxes to
-    // an ordinary rounded card as it slides away
-    readonly property real bigR: Motion.shapeExtraLarge + (Motion.shapeExtraExtraLarge - Motion.shapeExtraLarge) * (1 - fall)
-    readonly property real smallR: Motion.shapeExtraLarge + (Motion.shapeLargeIncreased - Motion.shapeExtraLarge) * (1 - fall)
-    // landing pop: springs (and overshoots) when this card becomes the centre
-    property real pop: 1
-    property bool popSpring: true
     // the full-size picture of an online post is only fetched once the card has stayed in the centre a moment
     property bool settled: false
     onIsCenterCardChanged: {
@@ -72,12 +58,6 @@ Item {
         }
         else
             settleTimer.stop();
-        if (!isCenterCard || !sw.isOpen)
-            return;
-        popSpring = false;
-        pop = 0;
-        popSpring = true;
-        pop = 1;
     }
     onSettledChanged: if (isCenterCard) sw.centerSettled = settled
     Timer {
@@ -85,63 +65,43 @@ Item {
         interval: Motion.medium2
         onTriggered: card.settled = true
     }
-    Behavior on pop {
-        enabled: card.popSpring
-        SpringAnimation { spring: Motion.springLanding.spring; damping: Motion.springLanding.damping; epsilon: 0.001 }
-    }
-    // entrance: cards arrive staggered by their distance from the centre (again after a mode switch)
-    readonly property real enter: Math.max(0, Math.min(1.2, sw.stageT * sw.modeT * 1.35 - a * 0.2))
+    // entrance: items unmask outward from the hero, staggered by their distance (again after a mode switch)
+    readonly property real enter: Math.max(0, Math.min(1, sw.stageT * sw.modeT * 1.8 - a * 0.2))
     readonly property bool isCurrent: sw.samePath(path, sw.currentWallpaper)
-    // pull side cards in so the visible gap stays constant as they shrink
-    readonly property real pull: sw.cardWidth * (a <= 1 ? (1 - (sw.centerScale + sw.sideScale) / 2) * a : (1 - (sw.centerScale + sw.sideScale) / 2) + (1 - sw.sideScale) * (a - 1))
+    // set by the ListView remove transition: the mask closes to nothing
+    property real gone: 0
+
+    // M3 carousel: every item has one height and one shape; only the mask width follows the keylines
+    readonly property real maskW: sw.keyWidth(a) * (1 - (1 - enter) * (1 - enter)) * (1 - gone)
+    readonly property real centerX: width / 2 - dist * sw.slotStride + (dist < 0 ? -1 : 1) * sw.keyCenter(a)
+    // overlays fade with the mask width, so they are gone before the item gets too narrow for them
+    function wFade(from, span) { return Math.max(0, Math.min(1, (maskW - from) / span)); }
 
     z: 100 - Math.round(a * 10)
-    scale: (sw.centerScale - (sw.centerScale - sw.sideScale) * fall) * (1 - (1 - pop) * 0.1) * (0.55 + 0.45 * enter)
-    // side cards fan away from the centre; the landing wobbles and the entrance turns in
-    rotation: dirSign * 7 * fall + (1 - pop) * 4 * dirSign + (1 - enter) * dirSign * 16 + shake
-    opacity: 1 - 0.45 * fall - 0.35 * Math.min(1, Math.max(0, a - 1))
-    transform: Translate { x: card.dist > 0 ? -card.pull : card.pull }
+    opacity: Math.min(1, enter * 2) * (1 - gone)
 
-    Elevation {
-        anchors.fill: frameWrap
-        anchors.margins: 3
-        radius: (card.bigR + card.smallR) / 2
-        level: card.a < 0.5 ? 3 : 1
-    }
-
-    // The frame is drawn into a smoothed offscreen layer with a transparent 3px border: Qt doesn't
-    // anti-alias the straight edges of a rotated item, so they came out jagged; the border lets the
-    // texture filtering soften them. It is rendered at 2x with mipmaps so that shrinking it back down
-    // is filtered properly instead of aliasing. The badges are inside it too, or their rotated edges
-    // would be the jagged ones.
     Item {
-        id: frameWrap
-        anchors.fill: parent
-        anchors.margins: -3
-        layer.enabled: true
-        layer.smooth: true
-        layer.mipmap: true
-        layer.textureSize: Qt.size(Math.ceil(width * 2), Math.ceil(height * 2))
+        id: body
+        x: card.centerX - width / 2 + card.shake
+        y: (card.height - height) / 2
+        width: card.maskW
+        height: sw.cardHeight
+        visible: width > 1.5
 
         ClippingRectangle {
             id: frame
             anchors.fill: parent
-            anchors.margins: 3
-            radius: Motion.shapeExtraLarge
-            topLeftRadius: card.bigR
-            bottomRightRadius: card.bigR
-            topRightRadius: card.smallR
-            bottomLeftRadius: card.smallR
+            radius: Math.min(Motion.shapeExtraLarge, width / 2)
             color: Colors.surface_container_high
 
-            // the picture: oversized and shifted against the slide, so it drifts inside its frame
+            // the picture keeps the hero size and stays centred: the mask crops it as the item narrows
             Image {
-                width: parent.width + 120
+                x: (parent.width - width) / 2
+                width: sw.cardWidth
                 height: parent.height
-                x: -60 - card.dist * 44
                 visible: card.src !== ""
                 source: card.src
-                sourceSize: Qt.size(Math.round((sw.cardWidth + 120) * 1.25), Math.round(sw.cardHeight * 1.25))
+                sourceSize: Qt.size(Math.round(sw.cardWidth * 1.25), Math.round(sw.cardHeight * 1.25))
                 fillMode: Image.PreserveAspectCrop
                 asynchronous: true
                 opacity: status === Image.Ready ? 1 : 0
@@ -149,48 +109,24 @@ Item {
             }
             // sharper picture for online posts whose thumbnail is small, faded in over the thumbnail
             Image {
-                width: parent.width + 120
+                x: (parent.width - width) / 2
+                width: sw.cardWidth
                 height: parent.height
-                x: -60 - card.dist * 44
                 readonly property bool wanted: card.isOnline && (card.settled || (card.a <= 1.5 && sw.centerSettled)) && card.hires !== "" && card.hires !== card.thumb
                 visible: wanted || opacity > 0
                 source: wanted ? card.hires : ""
-                sourceSize: Qt.size(Math.round((sw.cardWidth + 120) * 1.25), Math.round(sw.cardHeight * 1.25))
+                sourceSize: Qt.size(Math.round(sw.cardWidth * 1.25), Math.round(sw.cardHeight * 1.25))
                 fillMode: Image.PreserveAspectCrop
                 asynchronous: true
                 opacity: wanted && status === Image.Ready ? 1 : 0
                 Behavior on opacity { Fade { speed: "slow" } }
             }
 
-            // random slot before a preview has loaded
-            Column {
-                anchors.centerIn: parent
-                opacity: (card.isFetch && sw.previewThumbUrl === "") ? 1 : 0
-                visible: opacity > 0
-                Behavior on opacity { Fade {} }
-                spacing: 16
-                LoadingIndicator {
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    contained: true
-                    running: visible && sw.previewFetching
-                }
-                StyledText {
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    role: "titleMedium"
-                    text: sw.previewFetching ? "Finding a wallpaper…" : sw.queueDry ? "Nothing found" : "Random wallpaper"
-                }
-                StyledText {
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    role: "bodyMedium"
-                    color: Colors.on_surface_variant
-                    text: sw.previewFetching ? "From Konachan, sharp enough for this screen" : sw.queueDry ? "Check the connection · right-click to retry" : "Click to try it · right-click for another"
-                }
-            }
-
             StateLayer {
+                hovered: cardMa.containsMouse
                 pressed: cardMa.pressed
                 tint: Colors.on_surface
-                radius: card.smallR
+                radius: frame.radius
             }
 
             // downloading overlay: progress while it saves, the error with a retry hint if it fails
@@ -231,7 +167,7 @@ Item {
                     }
                     StyledText {
                         anchors.horizontalCenter: parent.horizontalCenter
-                        width: Math.min(implicitWidth, card.width - 80)
+                        width: Math.min(implicitWidth, Math.max(0, card.maskW - 80))
                         horizontalAlignment: Text.AlignHCenter
                         elide: Text.ElideRight
                         role: "titleSmall"
@@ -240,58 +176,56 @@ Item {
                     }
                     StyledText {
                         anchors.horizontalCenter: parent.horizontalCenter
-                        role: "labelMedium"
-                        color: Colors.on_surface_variant
                         opacity: dlOverlay.failed ? 1 : 0
                         Behavior on opacity { Fade {} }
-                        text: card.isFetch ? "Click to retry · right-click for another" : "Click to retry"
+                        role: "labelMedium"
+                        color: Colors.on_surface_variant
+                        text: "Click to retry"
                     }
                 }
             }
         }
 
-        // active wallpaper: a spinning shape with a check, popping in with a turn
-        Item {
-            anchors.left: parent.left
+        // active wallpaper: a check pill that springs in from its corner ("Trying" on a trial)
+        Rectangle {
+            id: curPill
+            // narrow items keep just the check, slivers drop it
+            readonly property bool wide: card.maskW > 300
+            anchors.horizontalCenter: wide ? undefined : parent.horizontalCenter
+            anchors.left: wide ? parent.left : undefined
             anchors.top: parent.top
-            anchors.margins: 17
-            width: 22 + curPill.width
-            height: 44
-            opacity: card.isCurrent ? 1 : 0
-            scale: card.isCurrent ? 1 : 0.35
-            rotation: card.isCurrent ? 0 : -30
+            anchors.margins: 16
+            height: 36
+            width: wide ? 12 + 20 + 6 + curLabel.implicitWidth + 16 : 36
+            Behavior on width { Spring { speed: "fast" } }
+            clip: true
+            radius: Motion.shapeFull
+            color: card.isTrial ? Colors.tertiary : Colors.primary
+            // on/off fades in time; the mask-width factor follows the slide frame by frame
+            property real shownT: card.isCurrent ? 1 : 0
+            Behavior on shownT { Fade {} }
+            opacity: shownT * card.wFade(44, 24)
+            visible: opacity > 0
+            scale: curGrow.value
             transformOrigin: Item.TopLeft
-            Behavior on opacity { Fade {} }
-            Behavior on scale { SpringAnimation { spring: Motion.springLanding.spring; damping: Motion.springLanding.damping; epsilon: 0.001 } }
-            Behavior on rotation { SpringAnimation { spring: Motion.springLanding.spring; damping: Motion.springLanding.damping; epsilon: 0.01 } }
+            SpringValue { id: curGrow; target: card.isCurrent ? 1 : 0.6; stiffness: 800; ratio: 0.6 }
 
-            Rectangle {
-                id: curPill
-                x: 22
-                y: 8
-                height: 28
-                width: curLabel.implicitWidth + 40
-                radius: Motion.shapeFull
-                color: Colors.primary
-                StyledText {
-                    id: curLabel
-                    x: 28
-                    anchors.verticalCenter: parent.verticalCenter
-                    role: "labelLarge"
-                    emphasized: true
-                    color: Colors.on_primary
-                    text: "Current"
-                }
+            Icon {
+                x: curPill.wide ? 12 : 8
+                Behavior on x { Spring { speed: "fast" } }
+                anchors.verticalCenter: parent.verticalCenter; name: card.isTrial ? "hourglass_bottom" : "check"; size: 20; color: card.isTrial ? Colors.on_tertiary : Colors.on_primary
             }
-            MorphShape {
-                width: 44
-                height: 44
-                shape: "cookie9"
-                fromShape: "cookie9"
-                spin: sw.spin * 3
-                color: Colors.primary
+            StyledText {
+                id: curLabel
+                x: 12 + 20 + 6
+                opacity: curPill.wide ? 1 : 0
+                Behavior on opacity { Fade {} }
+                anchors.verticalCenter: parent.verticalCenter
+                role: "labelLarge"
+                emphasized: true
+                color: card.isTrial ? Colors.on_tertiary : Colors.on_primary
+                text: card.isTrial ? "Trying" : "Current"
             }
-            Icon { x: 11; y: 11; name: "check"; size: 22; color: Colors.on_primary }
         }
 
         // credit chip: source and post id; a click opens the post page
@@ -299,10 +233,12 @@ Item {
             id: creditChip
             anchors.right: parent.right
             anchors.top: parent.top
-            anchors.margins: 19
-            opacity: (card.isFetch ? sw.previewThumbUrl !== "" : card.isOnline) ? 1 : 0
+            anchors.margins: 16
+            // on/off fades in time; the mask-width factor follows the slide frame by frame
+            property real shownT: card.isOnline || (card.isTrial && card.postId !== "") ? 1 : 0
+            Behavior on shownT { Fade {} }
+            opacity: shownT * card.wFade(400, 80)
             visible: opacity > 0
-            Behavior on opacity { Fade {} }
             height: 32
             width: onlineRow.implicitWidth + 24
             Behavior on width { Spring { speed: "fast" } }
@@ -330,14 +266,16 @@ Item {
             id: favBadge
             anchors.right: parent.right
             anchors.top: parent.top
-            anchors.margins: 17
+            anchors.margins: 14
             width: 40
             height: 40
-            readonly property bool shown: !card.isFetch && !card.isOnline && (card.fav || card.isCenterCard)
-            opacity: shown ? 1 : 0
+            readonly property bool shown: !card.isOnline && !card.isTrial && (card.fav || card.isCenterCard)
+            // on/off fades in time; the mask-width factor follows the slide frame by frame
+            property real shownT: shown ? 1 : 0
+            Behavior on shownT { Fade {} }
+            opacity: shownT * card.wFade(100, 40)
             visible: opacity > 0
             scale: shown ? 1 : 0.5
-            Behavior on opacity { Fade {} }
             Behavior on scale { Spring {} }
             shapeRest: "cookie4"
             shapeActive: "sunny"
@@ -381,28 +319,29 @@ Item {
             id: palPill
             anchors.left: parent.left
             anchors.bottom: parent.bottom
-            anchors.margins: 19
+            anchors.margins: 16
             height: 36
             width: palRow.implicitWidth + 20
             radius: Motion.shapeFull
             color: Qt.alpha(Colors.surface_container_highest, 0.92)
-            opacity: card.isCenterCard && card.pal !== undefined && !card.armed ? 1 : 0
+            // on/off fades in time; the mask-width factor follows the slide frame by frame
+            property real shownT: card.isCenterCard && card.pal !== undefined && !card.armed ? 1 : 0
+            Behavior on shownT { Fade {} }
+            opacity: shownT * card.wFade(400, 80)
             visible: opacity > 0
-            Behavior on opacity { Fade {} }
             Row {
                 id: palRow
                 anchors.centerIn: parent
                 spacing: 6
                 Repeater {
                     model: sw.palRoles.length
-                    delegate: ShapeBadge {
+                    // plain round dots: abstract shapes stay off parts this small (docs/m3e.md)
+                    delegate: Rectangle {
                         id: dot
                         required property int index
                         width: 22
                         height: 22
-                        shapeRest: "cookie4"
-                        shapeActive: "sunny"
-                        active: dotHover.hovered
+                        radius: Motion.shapeFull
                         color: card.pal !== undefined ? (card.pal[sw.palRoles[dot.index]] ?? Colors.surface_container_highest) : Colors.surface_container_highest
                         // the dots pop in one after another when a palette arrives
                         property real grow: card.pal !== undefined ? 1 : 0
@@ -413,7 +352,6 @@ Item {
                             }
                         }
                         scale: Math.max(0, grow)
-                        HoverHandler { id: dotHover }
                     }
                 }
             }
@@ -422,7 +360,12 @@ Item {
 
     MouseArea {
         id: cardMa
-        anchors.fill: parent
+        x: body.x
+        y: body.y
+        width: body.width
+        height: body.height
+        visible: body.visible
+        hoverEnabled: true
         cursorShape: Qt.PointingHandCursor
         acceptedButtons: Qt.LeftButton | Qt.RightButton
         onClicked: mouse => {
@@ -436,15 +379,10 @@ Item {
                 sw.toggleFavorite(card.path);
                 return;
             }
-            if (mouse.button === Qt.RightButton) {
-                if (card.isFetch)
-                    sw.fetchPreview();
+            if (mouse.button === Qt.RightButton)
                 return;
-            }
             if (card.index !== sw.currentIndex)
                 view.currentIndex = card.index;
-            else if (card.isFetch)
-                sw.confirmDownload();
             else if (card.isOnline)
                 sw.downloadOnline(card.index);
             else

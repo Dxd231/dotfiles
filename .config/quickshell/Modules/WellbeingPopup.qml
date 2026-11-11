@@ -51,7 +51,7 @@ BarPopup {
     }
     function appIcon(id) {
         const e = id ? DesktopEntries.heuristicLookup(id) : null;
-        return e && e.icon ? Quickshell.iconPath(e.icon, true) : "";
+        return e && e.icon ? AppIcons.url(e.icon) : "";
     }
 
     IpcHandler {
@@ -77,8 +77,7 @@ BarPopup {
                 text: "Screen time today"
             }
             RollingDigits {
-                pixelSize: 40
-                weight: Font.Bold
+                role: "displaySmall"
                 color: Colors.on_surface
                 text: {
                     const m = Math.floor(Wellbeing.todayTotal / 60);

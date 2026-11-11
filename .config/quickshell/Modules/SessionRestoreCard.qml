@@ -31,7 +31,8 @@ Scope {
         WlrLayershell.layer: WlrLayer.Overlay
         anchors.bottom: true
         anchors.right: true
-        margins.bottom: 24
+        // above the pinned dock (it claims no exclusive zone)
+        margins.bottom: 24 + Desktop.dockReserve
         margins.right: 24
         exclusiveZone: 0
         visible: root.shown || card.opacity > 0

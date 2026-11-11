@@ -15,7 +15,9 @@ import qs.Services
 PanelWindow {
     id: win
 
-    readonly property bool active: Capture.phase === "selecting"
+    // false while Lazy is still building this view (shell.qml), so it sees the open as a change
+    property bool armed: true
+    readonly property bool active: Capture.phase === "selecting" && armed
     readonly property real sw: win.screen ? win.screen.width : win.width
     readonly property real sh: win.screen ? win.screen.height : win.height
     readonly property string target: Capture.target

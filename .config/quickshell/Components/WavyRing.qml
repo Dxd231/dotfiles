@@ -30,19 +30,21 @@ Item {
 
     // glide between updates that arrive a few times a second
     property real _visual: value
-    Behavior on _visual { NumberAnimation { duration: 280; easing.type: Easing.Linear } }
+    // the glides and springs only run on screen: a closed popup's dial (fed every second) kept rebuilding its
+    // outline about 30 times a second while nobody could see it
+    Behavior on _visual { enabled: ring._onScreen; NumberAnimation { duration: 280; easing.type: Easing.Linear } }
 
     // overdrive swells the wave and speeds its drift up, on springs so it winds up rather than switches
     property real _amp: overdrive ? amplitude * 1.5 : amplitude
-    Behavior on _amp { Spring { speed: "slow" } }
+    Behavior on _amp { enabled: ring._onScreen; Spring { speed: "slow" } }
     // with `quicken` the drift grows linearly with the logged time, past the goal too
     readonly property real _near: quicken ? Math.max(0, pace) : 0
     property real _drift: overdrive && !quicken ? 4.5 : (waving ? (quicken ? 1.8 : 0.9) : idleDrift) * (1 + 1.4 * _near)
-    Behavior on _drift { Spring { speed: "slow" } }
+    Behavior on _drift { enabled: ring._onScreen; Spring { speed: "slow" } }
     property real _secondVisual: secondValue
-    Behavior on _secondVisual { NumberAnimation { duration: 280; easing.type: Easing.Linear } }
+    Behavior on _secondVisual { enabled: ring._onScreen; NumberAnimation { duration: 280; easing.type: Easing.Linear } }
     property real _overVisual: overValue
-    Behavior on _overVisual { NumberAnimation { duration: 280; easing.type: Easing.Linear } }
+    Behavior on _overVisual { enabled: ring._onScreen; NumberAnimation { duration: 280; easing.type: Easing.Linear } }
 
     property real _phase: 0           // radians the wave has drifted
     // on screen: an item's own `visible` stays true after its window unmaps, which kept these ticking in closed popups
@@ -86,7 +88,8 @@ Item {
         if (a1 !== a0) add(a1);
         return pts;
     }
-    function arc(a0, a1) { return arcOn(a0, a1, _r, Math.max(0, _amp), _phase); }
+    // off screen there is no outline to keep (see the Behaviors above); it is built once the ring shows
+    function arc(a0, a1) { return _onScreen ? arcOn(a0, a1, _r, Math.max(0, _amp), _phase) : []; }
 
     readonly property real _end: Math.max(0, Math.min(1, _visual)) * 360
     readonly property bool _hasActive: _end > 0.5
@@ -143,7 +146,7 @@ Item {
             fillColor: "transparent"
             capStyle: ShapePath.RoundCap
             joinStyle: ShapePath.RoundJoin
-            PathPolyline { path: ring.overdrive ? ring.arcOn(0, 360, ring._r - ring.thickness - 7, 2.5, -ring._phase * 2) : [] }
+            PathPolyline { path: ring.overdrive && ring._onScreen ? ring.arcOn(0, 360, ring._r - ring.thickness - 7, 2.5, -ring._phase * 2) : [] }
         }
     }
 }

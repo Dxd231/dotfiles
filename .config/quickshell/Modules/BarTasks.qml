@@ -11,6 +11,8 @@ import qs.Services
 // reminder fires.
 BarChip {
     id: chip
+    // the panel builds while the pointer rests here, so the click opens it without a hitch
+    onHoveredChanged: if (hovered && popup) popup.prewarm()
 
     property var popup: null
     // right-click menu (today's tasks with a check each)
@@ -38,9 +40,16 @@ BarChip {
         : many ? count.implicitWidth + 8 : 0
 
     checked: !!popup && popup.isOpen
-    implicitWidth: 4 + badge.width + labelW + 4
+    // the label slot springs its own width and the pill follows it, so the two never chase each other
+    readonly property real labelAnimW: labelSpring.value
+    SpringValue {
+        id: labelSpring
+        target: chip.labelW
+        stiffness: 380
+        ratio: 0.8
+    }
+    implicitWidth: 4 + badge.width + Math.max(0, labelAnimW) + 4
     clip: true
-    Behavior on implicitWidth { Spring {} }
     acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
     // left opens the panel, middle opens it on the next task still to do, right ticks today without
     // opening anything (a single task is ticked outright, several get a small menu)
@@ -92,7 +101,9 @@ BarChip {
         shapeRest: chip.only ? Tasks.shapeFor(chip.only) : "cookie9"
         shapeActive: "sunny"
         active: chip.checked || chip.allDone
-        spinning: active && chip.visible
+        // only while the panel is open: all-done lasts the rest of the day, and an endless spin kept the bar
+        // rendering every frame (user, 2026-11-08)
+        spinning: chip.checked && chip.visible
         color: chip.allDone ? Colors.tertiary : chip.checked ? Colors.primary : (chip.only ? Tasks.containerFor(chip.only) : Colors.primary_container)
 
         // the glyph: a checklist, a check once everything is done, or the single task's letter
@@ -109,8 +120,9 @@ BarChip {
             text: chip.only && chip.only.name ? chip.only.name.charAt(0).toUpperCase() : ""
             color: chip.checked ? Colors.on_primary : chip.only ? Tasks.onContainerFor(chip.only) : Colors.on_primary_container
             font.family: Typography.family
-            font.pixelSize: 13
-            font.weight: Font.Bold
+            font.pixelSize: Typography.size("labelLarge")
+            font.variableAxes: Typography.axes(Typography.size("labelLarge"))
+            font.weight: Typography.weight("labelLarge", true)
             opacity: chip.single && !chip.allDone ? 1 : 0
             Behavior on opacity { Fade {} }
         }
@@ -120,10 +132,9 @@ BarChip {
     Item {
         x: 4 + badge.width
         anchors.verticalCenter: parent.verticalCenter
-        width: chip.labelW
+        width: Math.max(0, chip.labelAnimW)
         height: 20
         clip: true
-        Behavior on width { Spring {} }
 
         StyledText {
             id: nameText
@@ -145,8 +156,8 @@ BarChip {
             opacity: chip.showName ? 0 : 1
             visible: opacity > 0
             Behavior on opacity { Fade {} }
-            pixelSize: 14
-            weight: Font.Bold
+            role: "labelLarge"
+            emphasized: false
             color: chip.contentColor
             text: String(Tasks.pendingCount)
         }

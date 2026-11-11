@@ -26,11 +26,14 @@ Rectangle {
     property bool wheelEnabled: false
     // false snaps shape and colour changes (a card that is still being placed)
     property bool animate: true
+    // false hides the hover / press feedback (state layer, pressed shape) while the pointer logic keeps running,
+    // e.g. dock icons that slide under a drag held by another icon
+    property bool tactile: true
 
     signal clicked(var mouse)
     signal scrolled(var wheel)
 
-    radius: pressed ? pressedRadius : (checked ? checkedRadius : restRadius)
+    radius: pressed && tactile ? pressedRadius : (checked ? checkedRadius : restRadius)
     color: "transparent"
     antialiasing: true
 
@@ -40,8 +43,8 @@ Rectangle {
 
     StateLayer {
         tint: control.contentColor
-        hovered: control.hovered
-        pressed: control.pressed
+        hovered: control.hovered && control.tactile
+        pressed: control.pressed && control.tactile
         focused: control.highlighted
     }
 

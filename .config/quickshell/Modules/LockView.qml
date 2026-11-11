@@ -6,8 +6,7 @@ import qs
 import qs.Components
 import qs.Services
 
-// What the lock screen shows over the blurred screenshot: a card with a seconds ring around a
-// rolling clock, the password pill, a Caps Lock warning, today's tasks and goals and a power toolbar,
+// What the lock screen shows over the palette backdrop: a card with an analog clock, the password pill, a Caps Lock warning, today's tasks and goals and a power toolbar,
 // with a field of drifting shapes behind it.
 // It is driven entirely by properties (LockScreen owns authentication and the session lock), so
 // it can be rendered and tested in an ordinary window.
@@ -133,29 +132,19 @@ Item {
                         }
                     }
 
-                    // ---- dial: seconds fill the wavy ring around the time ----
+                    // ---- the M3E analog clock ----
                     Item {
                         anchors.horizontalCenter: parent.horizontalCenter
                         width: 380
                         height: 380
                         scale: 1 + 0.25 * view.unlockPop
 
-                        WavyRing {
+                        AnalogClock {
                             anchors.fill: parent
-                            thickness: 10
-                            amplitude: view.amp
-                            waves: 18
-                            value: view.unlocking ? 1 : view.seconds / 60
-                            activeColor: view.ringColor
-                            trackColor: view.failed ? Colors.error_container : Colors.secondary_container
-                            Behavior on activeColor { ColorFade {} }
-                        }
-                        RollingDigits {
-                            anchors.centerIn: parent
-                            text: Qt.formatDateTime(view.date, "HH:mm")
-                            pixelSize: 112
-                            letterSpacing: -2
-                            color: Colors.on_surface
+                            date: view.date
+                            pulse: Math.max(0, Math.min(1, (view.amp - 3) / 11))
+                            failed: view.failed
+                            accent: view.unlocking ? Colors.tertiary : Colors.on_secondary_container
                         }
                     }
 
