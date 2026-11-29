@@ -1,0 +1,10 @@
+{
+  "name": "qs-m3e-colors",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Quickshell Material 3 Expressive (SPEC_2025) color generator",
+  "dependencies": {
+    "@materialx/material-color-utilities": "^0.4.8"
+  }
+}

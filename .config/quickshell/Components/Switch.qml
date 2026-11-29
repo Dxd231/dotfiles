@@ -30,8 +30,14 @@ Item {
         width: 40
         height: 40
         anchors.verticalCenter: parent.verticalCenter
-        x: sw.checked ? sw.width - 36 : -4
-        Behavior on x { Spring {} }
+        SpringValue {
+            id: slotX
+            target: sw.checked ? sw.width - 36 : -4
+            stiffness: 800
+            ratio: 0.6
+            epsilon: 0.1
+        }
+        x: slotX.value
 
         // state layer around the handle
         Rectangle {
@@ -45,7 +51,14 @@ Item {
 
         Rectangle {
             id: handle
-            property real d: sw.pressed ? 28 : (sw.checked || sw.showIcons ? 24 : 16)
+            SpringValue {
+                id: handleD
+                target: sw.pressed ? 28 : (sw.checked || sw.showIcons ? 24 : 16)
+                stiffness: 800
+                ratio: 0.6
+                epsilon: 0.1
+            }
+            readonly property real d: Math.max(0, handleD.value)
             anchors.centerIn: parent
             width: d
             height: d
@@ -53,14 +66,19 @@ Item {
             color: sw.checked
                 ? (sw.pressed || sw.hovered ? Colors.primary_container : Colors.on_primary)
                 : (sw.pressed || sw.hovered ? Colors.on_surface_variant : Colors.outline)
-            Behavior on d { Spring {} }
             Behavior on color { ColorFade {} }
 
             Icon {
                 visible: sw.showIcons
                 // the glyph turns a quarter as it swaps, with the handle's slide
-                rotation: sw.checked ? 0 : -90
-                Behavior on rotation { Spring {} }
+                SpringValue {
+                    id: iconRot
+                    target: sw.checked ? 0 : -90
+                    stiffness: 800
+                    ratio: 0.6
+                    epsilon: 0.2
+                }
+                rotation: iconRot.value
                 anchors.centerIn: parent
                 size: 16
                 name: sw.checked ? "check" : "close"

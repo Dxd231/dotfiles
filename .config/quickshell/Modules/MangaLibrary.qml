@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import QtQuick.Effects
 import QtQuick.Layouts
 import Quickshell.Widgets
 import qs
@@ -207,7 +208,7 @@ Item {
             StyledText {
                 role: "displaySmall"
                 emphasized: true
-                jp: true
+                preset: "hero"
                 text: "Manga"
                 Layout.fillWidth: true
             }
@@ -221,6 +222,7 @@ Item {
                     anchors.centerIn: parent
                     role: "labelLarge"
                     emphasized: true
+                    preset: "badge"
                     color: Colors.on_secondary_container
                     text: "Today " + Manga.fmtTime(Manga.stats.today.secs) + "   ·   Week " + Manga.fmtTime(Manga.stats.week.secs)
                 }
@@ -237,17 +239,18 @@ Item {
                 }
                 implicitWidth: ocrChipW.value
                 clip: true
-                restRadius: Motion.shapeFull
+                restRadius: height / 2
                 pressedRadius: Motion.shapeMedium
                 color: ocrCard.problem ? Colors.error_container : ocrCard.working || ocrCard.finished ? Colors.tertiary_container
-                    : lib.ocrOpen ? Colors.secondary : Colors.surface_container_high
+                    : lib.ocrOpen ? Colors.secondary : Colors.secondary_container
                 contentColor: ocrCard.problem ? Colors.on_error_container : ocrCard.working || ocrCard.finished ? Colors.on_tertiary_container
-                    : lib.ocrOpen ? Colors.on_secondary : Colors.on_surface
+                    : lib.ocrOpen ? Colors.on_secondary : Colors.on_secondary_container
                 Behavior on color { ColorFade {} }
                 onClicked: lib.ocrOpen = !lib.ocrOpen
                 Row {
                     id: ocrRow
-                    anchors.centerIn: parent
+                    x: 16
+                    anchors.verticalCenter: parent.verticalCenter
                     spacing: 8
                     Icon {
                         anchors.verticalCenter: parent.verticalCenter
@@ -265,26 +268,239 @@ Item {
                     }
                 }
             }
-            Button {
-                id: contBtn
-                visible: lib.hero !== null
-                text: lib.hero && lib.hero.resume ? "Continue" : "Start"
-                icon: "play_arrow"
-                onClicked: lib.continueHero()
-            }
-            KeyCap {
-                visible: contBtn.visible
-                text: "C"
-            }
             IconButton {
                 icon: "refresh"
                 onClicked: Manga.request({ op: "rescan" })
+                Tooltip { text: "Rescan library"; below: true }
             }
             IconButton {
                 icon: "close"
                 onClicked: lib.closeRequested()
+                Tooltip { text: "Close"; keys: "Esc"; below: true }
             }
             KeyCap { text: "Esc" }
+        }
+
+        // ================================================================ continue reading hero banner
+        Item {
+            id: heroBanner
+            visible: lib.hero !== null
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: topBar.bottom
+            anchors.topMargin: visible ? 18 : 0
+            height: visible ? 176 : 0
+
+            Appear { shown: lib.shown && heroBanner.visible; delay: 30; from: 0.97; frameSpring: true }
+
+            SpringValue {
+                id: heroCoverScale
+                stiffness: 340
+                ratio: 0.80
+                epsilon: 0.001
+                target: heroMouse.containsMouse || heroContBtn.hovered ? 1.06 : 1.0
+            }
+            SpringValue {
+                id: heroCoverTilt
+                stiffness: 340
+                ratio: 0.80
+                epsilon: 0.05
+                target: heroMouse.containsMouse || heroContBtn.hovered ? 0 : -2.2
+            }
+
+            Elevation {
+                anchors.fill: heroSurface
+                radius: heroSurface.radius
+                level: heroMouse.containsMouse || heroContBtn.hovered ? 3 : 2
+            }
+
+            ClippingRectangle {
+                id: heroSurface
+                anchors.fill: parent
+                radius: Motion.shapeExtraLargeIncreased
+                color: Colors.surface_container_high
+
+                // Blurred cover wash + flat surface scrim (zero gradients)
+                Image {
+                    id: heroBgImg
+                    anchors.fill: parent
+                    source: lib.hero ? Manga.cover(lib.hero.vol.cover) : ""
+                    sourceSize.width: 320
+                    fillMode: Image.PreserveAspectCrop
+                    asynchronous: true
+                    visible: false
+                }
+                MultiEffect {
+                    anchors.fill: parent
+                    source: heroBgImg
+                    visible: heroBgImg.status === Image.Ready
+                    blurEnabled: true
+                    blur: 0.72
+                    blurMax: 48
+                    autoPaddingEnabled: false
+                }
+                Rectangle {
+                    anchors.fill: parent
+                    color: Qt.alpha(Colors.surface_container, 0.68)
+                }
+
+                MouseArea {
+                    id: heroMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: lib.continueHero()
+                }
+
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.margins: 18
+                    spacing: 22
+
+                    // Elevated tilted cover
+                    Item {
+                        id: heroCoverSlot
+                        Layout.preferredWidth: 100
+                        Layout.fillHeight: true
+
+                        Item {
+                            anchors.fill: parent
+                            scale: heroCoverScale.value
+                            rotation: heroCoverTilt.value
+
+                            Elevation {
+                                anchors.fill: parent
+                                radius: Motion.shapeLarge
+                                level: 3
+                            }
+                            ClippingRectangle {
+                                anchors.fill: parent
+                                radius: Motion.shapeLarge
+                                color: Colors.surface_container_highest
+                                Image {
+                                    anchors.fill: parent
+                                    source: lib.hero ? Manga.cover(lib.hero.vol.cover) : ""
+                                    sourceSize.width: 240
+                                    fillMode: Image.PreserveAspectCrop
+                                    asynchronous: true
+                                }
+                            }
+                        }
+                    }
+
+                    // Editorial metadata + wavy progress
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        Layout.alignment: Qt.AlignVCenter
+                        spacing: 8
+
+                        Row {
+                            spacing: 8
+                            ShapeBadge {
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: 28
+                                height: 28
+                                shapeRest: "cookie9"
+                                shapeActive: "sunny"
+                                active: heroMouse.containsMouse || heroContBtn.hovered
+                                spinning: lib.shown && (heroMouse.containsMouse || heroContBtn.hovered)
+                                color: Colors.primary
+                                Icon {
+                                    anchors.centerIn: parent
+                                    name: "auto_stories"
+                                    filled: true
+                                    size: 15
+                                    color: Colors.on_primary
+                                }
+                            }
+                            Rectangle {
+                                anchors.verticalCenter: parent.verticalCenter
+                                implicitWidth: heroEyebrow.implicitWidth + 20
+                                implicitHeight: 26
+                                radius: Motion.shapeFull
+                                color: Colors.primary_container
+                                StyledText {
+                                    id: heroEyebrow
+                                    anchors.centerIn: parent
+                                    role: "labelMedium"
+                                    emphasized: true
+                                    preset: "eyebrow"
+                                    color: Colors.on_primary_container
+                                    text: lib.hero && lib.hero.resume ? "CONTINUE" : "UP NEXT"
+                                }
+                            }
+                            Rectangle {
+                                anchors.verticalCenter: parent.verticalCenter
+                                visible: lib.hero && lib.hero.vol && lib.hero.vol.title !== ""
+                                implicitWidth: heroVolPill.implicitWidth + 20
+                                implicitHeight: 26
+                                radius: Motion.shapeFull
+                                color: Colors.secondary_container
+                                StyledText {
+                                    id: heroVolPill
+                                    anchors.centerIn: parent
+                                    role: "labelMedium"
+                                    emphasized: true
+                                    jp: true
+                                    color: Colors.on_secondary_container
+                                    text: lib.hero ? lib.hero.vol.title : ""
+                                }
+                            }
+                        }
+
+                        StyledText {
+                            Layout.fillWidth: true
+                            role: "headlineMedium"
+                            emphasized: true
+                            jp: true
+                            elide: Text.ElideRight
+                            color: Colors.on_surface
+                            text: lib.hero ? lib.hero.series.title : ""
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 14
+                            WavyProgress {
+                                Layout.fillWidth: true
+                                Layout.maximumWidth: 340
+                                implicitHeight: 10
+                                thickness: 5
+                                amplitude: 1.8
+                                wavelength: 20
+                                value: lib.hero ? lib.pct(lib.hero.vol) : 0
+                                activeColor: Colors.primary
+                                trackColor: Qt.alpha(Colors.on_surface, 0.18)
+                            }
+                            StyledText {
+                                role: "labelLarge"
+                                emphasized: true
+                                preset: "badge"
+                                color: Colors.on_surface_variant
+                                text: !lib.hero ? "" : lib.hero.vol.started
+                                    ? "Page " + (lib.hero.vol.page + 1) + " of " + lib.hero.vol.pages + "  ·  " + Math.round(lib.pct(lib.hero.vol) * 100) + "%"
+                                    : lib.hero.vol.pages + " pages"
+                            }
+                        }
+                    }
+
+                    // Primary Continue CTA
+                    Row {
+                        Layout.alignment: Qt.AlignVCenter
+                        spacing: 8
+                        Button {
+                            id: heroContBtn
+                            text: lib.hero && lib.hero.resume ? "Continue" : "Start"
+                            icon: "play_arrow"
+                            onClicked: lib.continueHero()
+                        }
+                        KeyCap {
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: "C"
+                        }
+                    }
+                }
+            }
         }
 
         // ================================================================ section pills
@@ -292,8 +508,8 @@ Item {
             id: head
             anchors.left: parent.left
             anchors.right: parent.right
-            anchors.top: topBar.bottom
-            anchors.topMargin: 20
+            anchors.top: heroBanner.visible ? heroBanner.bottom : topBar.bottom
+            anchors.topMargin: 18
             height: 48
 
             Row {
@@ -336,6 +552,7 @@ Item {
                 RollingDigits {
                     anchors.verticalCenter: parent.verticalCenter
                     role: "titleMedium"
+                    preset: "clock"
                     color: Colors.on_surface
                     text: String(listModel.count)
                 }
@@ -441,251 +658,284 @@ Item {
                         Appear { shown: lib.shown; delay: Math.min(cell.index, 16) * 20; lift: 10; frameSpring: true }
 
                         Item {
-                            id: coverBox
-                            width: parent.width
-                            height: grid.coverH
-                            SpringValue {
-                                id: coverS
-                                stiffness: 800
-                                ratio: 0.6
-                                epsilon: 0.0005
-                                target: hit.pressed ? 0.96 : cell.lit || cell.focused ? 1.03 : 1
-                            }
-                            scale: coverS.value
+                            id: cardBody
+                            anchors.fill: parent
+                            readonly property bool someoneActive: lib.hoverVol >= 0 || lib.selVol >= 0
+                            opacity: someoneActive && !cell.lit && !cell.focused ? 0.84 : 1.0
+                            Behavior on opacity { Fade {} }
 
-                            // the fat rounded rectangle every cover wears
-                            ClippingRectangle {
-                                id: cover
-                                anchors.fill: parent
-                                radius: Motion.shapeExtraLarge
-                                color: Colors.surface_container_high
-                                Image {
-                                    id: coverImg
-                                    anchors.fill: parent
-                                    source: cell.vol ? Manga.cover(cell.vol.cover) : ""
-                                    fillMode: Image.PreserveAspectCrop
-                                    asynchronous: true
-                                    opacity: cell.fin ? 0.55 : 1
-                                    Behavior on opacity { Fade {} }
-                                }
-                                // reading progress along the bottom
+                            Item {
+                                id: coverBox
+                                width: parent.width
+                                height: grid.coverH
                                 SpringValue {
-                                    id: barW
-                                    stiffness: 380
-                                    ratio: 0.8
-                                    target: cell.vol ? lib.pct(cell.vol) : 0
+                                    id: coverS
+                                    stiffness: 700
+                                    ratio: 0.72
+                                    epsilon: 0.0005
+                                    target: hit.pressed ? 0.96 : 1.0
                                 }
-                                Rectangle {
-                                    anchors.left: parent.left
-                                    anchors.bottom: parent.bottom
-                                    height: 6
-                                    width: parent.width * barW.value
-                                    visible: cell.prog
-                                    color: Colors.tertiary
+                                SpringValue {
+                                    id: artS
+                                    stiffness: 360
+                                    ratio: 0.82
+                                    epsilon: 0.001
+                                    target: cell.lit || cell.focused ? 1.07 : 1.0
                                 }
-                                // the state layer: 8 % hovered, 10 % focused or pressed
-                                Rectangle {
-                                    anchors.fill: parent
-                                    color: Colors.on_surface
-                                    opacity: hit.pressed ? Motion.statePressed : cell.focused ? Motion.stateFocus
-                                        : cell.lit ? Motion.stateHover : 0
-                                    visible: opacity > 0.001
-                                    Behavior on opacity { Fade {} }
+                                SpringValue {
+                                    id: coverR
+                                    stiffness: 460
+                                    ratio: 0.82
+                                    epsilon: 0.1
+                                    target: hit.pressed ? Motion.shapeMedium
+                                        : (cell.lit || cell.focused) ? Motion.shapeExtraLargeIncreased
+                                        : Motion.shapeLargeIncreased
                                 }
-                            }
+                                scale: coverS.value
 
-                            // finished
-                            SpringValue {
-                                id: checkS
-                                stiffness: 800
-                                ratio: 0.6
-                                target: cell.fin ? 1 : 0
-                            }
-                            Rectangle {
-                                anchors { top: parent.top; right: parent.right; margins: 10 }
-                                width: 28
-                                height: 28
-                                radius: width / 2
-                                scale: Math.max(0, checkS.value)
-                                visible: scale > 0.02
-                                color: Colors.tertiary_container
-                                Icon {
-                                    anchors.centerIn: parent
-                                    name: "check"
-                                    size: 18
-                                    color: Colors.on_tertiary_container
+                                Elevation {
+                                    anchors.fill: cover
+                                    radius: coverR.value
+                                    level: cell.lit || cell.focused ? 3 : 1
                                 }
-                            }
-                            // in progress: the share on a wavy ring, on a disc so it reads over any cover
-                            Rectangle {
-                                anchors { top: parent.top; right: parent.right; margins: 8 }
-                                width: 42
-                                height: 42
-                                radius: width / 2
-                                color: Colors.surface_container
-                                opacity: cell.prog ? 1 : 0
-                                visible: opacity > 0.01
-                                Behavior on opacity { Fade {} }
-                                WavyRing {
-                                    anchors.centerIn: parent
+
+                                // morphing full-bleed cover container
+                                ClippingRectangle {
+                                    id: cover
+                                    anchors.fill: parent
+                                    radius: coverR.value
+                                    color: Colors.surface_container_high
+                                    Image {
+                                        id: coverImg
+                                        anchors.fill: parent
+                                        source: cell.vol ? Manga.cover(cell.vol.cover) : ""
+                                        fillMode: Image.PreserveAspectCrop
+                                        asynchronous: true
+                                        scale: artS.value
+                                        opacity: cell.fin ? 0.65 : 1
+                                        Behavior on opacity { Fade {} }
+                                    }
+                                    // reading progress along the bottom
+                                    SpringValue {
+                                        id: barW
+                                        stiffness: 380
+                                        ratio: 0.8
+                                        target: cell.vol ? lib.pct(cell.vol) : 0
+                                    }
+                                    Rectangle {
+                                        anchors.left: parent.left
+                                        anchors.bottom: parent.bottom
+                                        height: 6
+                                        width: parent.width * barW.value
+                                        visible: cell.prog
+                                        color: Colors.tertiary
+                                    }
+                                    // the state layer: 8 % hovered, 10 % focused or pressed
+                                    Rectangle {
+                                        anchors.fill: parent
+                                        color: Colors.on_surface
+                                        opacity: hit.pressed ? Motion.statePressed : cell.focused ? Motion.stateFocus
+                                            : cell.lit ? Motion.stateHover : 0
+                                        visible: opacity > 0.001
+                                        Behavior on opacity { Fade {} }
+                                    }
+                                }
+
+                                // finished: solid tertiary clover4 medallion
+                                ShapeBadge {
+                                    anchors { top: parent.top; right: parent.right; margins: 8 }
                                     width: 34
                                     height: 34
-                                    thickness: 4
-                                    amplitude: 1.2
-                                    waves: 8
-                                    gap: 20
-                                    value: cell.vol ? lib.pct(cell.vol) : 0
+                                    badgeScale: cell.fin ? 1 : 0
+                                    visible: badgeScale > 0.02
+                                    shapeRest: "clover4"
+                                    shapeActive: "sunny"
+                                    active: cell.lit || cell.focused
+                                    spinning: lib.shown && (cell.lit || cell.focused)
+                                    color: Colors.tertiary
+                                    Icon {
+                                        anchors.centerIn: parent
+                                        name: "check"
+                                        size: 18
+                                        color: Colors.on_tertiary
+                                    }
+                                }
+                                // in progress: the share on a wavy ring, on a paired secondary_container disc
+                                Rectangle {
+                                    anchors { top: parent.top; right: parent.right; margins: 8 }
+                                    width: 42
+                                    height: 42
+                                    radius: width / 2
+                                    color: Colors.secondary_container
+                                    opacity: cell.prog ? 1 : 0
+                                    visible: opacity > 0.01
+                                    Behavior on opacity { Fade {} }
+                                    WavyRing {
+                                        anchors.centerIn: parent
+                                        width: 34
+                                        height: 34
+                                        thickness: 4
+                                        amplitude: 1.2
+                                        waves: 8
+                                        gap: 20
+                                        value: cell.vol ? lib.pct(cell.vol) : 0
+                                    }
+                                }
+                                // the volume to read next: solid primary cookie9 medallion
+                                ShapeBadge {
+                                    anchors { top: parent.top; left: parent.left; margins: 8 }
+                                    width: 42
+                                    height: 42
+                                    badgeScale: cell.isNext ? 1 : 0
+                                    visible: badgeScale > 0.02
+                                    shapeRest: "cookie9"
+                                    shapeActive: "sunny"
+                                    active: cell.lit || cell.focused
+                                    spinning: lib.shown && (cell.lit || cell.focused)
+                                    color: Colors.primary
+                                    StyledText {
+                                        anchors.centerIn: parent
+                                        role: "labelSmall"
+                                        emphasized: true
+                                        preset: "badge"
+                                        color: Colors.on_primary
+                                        text: "NEXT"
+                                    }
                                 }
                             }
-                            // the volume to read next
-                            ShapeBadge {
-                                anchors { top: parent.top; left: parent.left; margins: 8 }
-                                width: 40
+
+                            MouseArea {
+                                id: hit
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: cell.activate()
+                            }
+
+                            // reset this volume's page progress: the first click arms it, the second confirms
+                            Clickable {
+                                id: resetBtn
+                                readonly property bool armed: lib.armedVol === cell.vid
+                                readonly property bool want: (cell.lit || cell.focused) && (cell.prog || cell.fin)
+                                x: 8
+                                y: coverBox.height - height - (cell.prog ? 14 : 8)
                                 height: 40
-                                badgeScale: cell.isNext ? 1 : 0
-                                visible: badgeScale > 0.02
-                                shapeRest: "softBurst"
-                                shapeActive: "sunny"
-                                color: Colors.primary
+                                SpringValue {
+                                    id: resetW
+                                    stiffness: 800
+                                    ratio: 0.6
+                                    target: resetBtn.armed ? resetLabel.implicitWidth + resetCap.implicitWidth + 56 : 40
+                                }
+                                width: resetW.value
+                                restRadius: height / 2
+                                pressedRadius: Motion.shapeMedium
+                                color: armed ? Colors.error_container : Colors.secondary_container
+                                contentColor: armed ? Colors.on_error_container : Colors.on_secondary_container
+                                opacity: want ? 1 : 0
+                                SpringValue {
+                                    id: resetS
+                                    stiffness: 800
+                                    ratio: 0.6
+                                    target: resetBtn.want ? 1 : 0.6
+                                }
+                                scale: resetS.value
+                                visible: opacity > 0.01
+                                clip: true
+                                Behavior on opacity { Fade {} }
+                                onWantChanged: if (!want && armed) lib.armedVol = -1
+                                function trigger() {
+                                    if (!armed) {
+                                        lib.armedVol = cell.vid;
+                                        disarmT.restart();
+                                        return;
+                                    }
+                                    lib.armedVol = -1;
+                                    const id = cell.vid;
+                                    const r = Manga.reader;
+                                    if (r && r.vol && r.vol.vol === id) {
+                                        r.furthest = 0;
+                                        r.page = 0;
+                                    }
+                                    Manga.request({ op: "progress", vol: id, page: 0, reset: true }, () => Manga.refreshLibrary());
+                                }
+                                onClicked: trigger()
+                                Timer { id: disarmT; interval: 4000; running: resetBtn.armed; onTriggered: if (resetBtn.armed) lib.armedVol = -1 }
+                                Icon {
+                                    x: 10
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    name: "restart_alt"
+                                    size: 20
+                                    color: resetBtn.contentColor
+                                }
                                 StyledText {
-                                    anchors.centerIn: parent
-                                    role: "labelSmall"
+                                    id: resetLabel
+                                    x: 36
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    role: "labelLarge"
                                     emphasized: true
-                                    color: Colors.on_primary
-                                    text: "NEXT"
+                                    preset: "badge"
+                                    color: resetBtn.contentColor
+                                    text: "Reset?"
+                                    opacity: resetBtn.armed ? 1 : 0
+                                    Behavior on opacity { Fade {} }
+                                }
+                                KeyCap {
+                                    id: resetCap
+                                    x: resetLabel.x + resetLabel.implicitWidth + 6
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: "R"
+                                    tint: resetBtn.contentColor
+                                    opacity: resetBtn.armed ? 1 : 0
+                                    Behavior on opacity { Fade {} }
                                 }
                             }
-                        }
 
-                        MouseArea {
-                            id: hit
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: cell.activate()
-                        }
-
-                        // reset this volume's page progress: the first click arms it, the second confirms
-                        Clickable {
-                            id: resetBtn
-                            readonly property bool armed: lib.armedVol === cell.vid
-                            readonly property bool want: (cell.lit || cell.focused) && (cell.prog || cell.fin)
-                            x: 8
-                            y: coverBox.height - height - (cell.prog ? 14 : 8)
-                            height: 40
-                            SpringValue {
-                                id: resetW
-                                stiffness: 800
-                                ratio: 0.6
-                                target: resetBtn.armed ? resetLabel.implicitWidth + resetCap.implicitWidth + 56 : 40
-                            }
-                            width: resetW.value
-                            restRadius: Motion.shapeFull
-                            pressedRadius: Motion.shapeMedium
-                            color: armed ? Colors.error_container : Colors.secondary_container
-                            contentColor: armed ? Colors.on_error_container : Colors.on_secondary_container
-                            opacity: want ? 1 : 0
-                            SpringValue {
-                                id: resetS
-                                stiffness: 800
-                                ratio: 0.6
-                                target: resetBtn.want ? 1 : 0.6
-                            }
-                            scale: resetS.value
-                            visible: opacity > 0.01
-                            clip: true
-                            Behavior on opacity { Fade {} }
-                            onWantChanged: if (!want && armed) lib.armedVol = -1
-                            function trigger() {
-                                if (!armed) {
-                                    lib.armedVol = cell.vid;
-                                    disarmT.restart();
-                                    return;
+                            // open it; stays on the volume Continue opens, as Spotify's play button stays on what plays
+                            IconButton {
+                                id: openBtn
+                                readonly property bool showing: cell.lit || cell.focused || cell.isCurrent
+                                x: coverBox.width - width - 8
+                                y: coverBox.height - height - (cell.prog ? 14 : 8)
+                                size: "s"
+                                icon: cell.isCurrent ? "auto_stories" : "play_arrow"
+                                color: Colors.primary
+                                contentColor: Colors.on_primary
+                                opacity: showing ? 1 : 0
+                                SpringValue {
+                                    id: openS
+                                    stiffness: 800
+                                    ratio: 0.6
+                                    target: openBtn.showing ? 1 : 0.5
                                 }
-                                lib.armedVol = -1;
-                                const id = cell.vid;
-                                const r = Manga.reader;
-                                if (r && r.vol && r.vol.vol === id) {
-                                    r.furthest = 0;
-                                    r.page = 0;
-                                }
-                                Manga.request({ op: "progress", vol: id, page: 0, reset: true }, () => Manga.refreshLibrary());
-                            }
-                            onClicked: trigger()
-                            Timer { id: disarmT; interval: 4000; running: resetBtn.armed; onTriggered: if (resetBtn.armed) lib.armedVol = -1 }
-                            Icon {
-                                x: 10
-                                anchors.verticalCenter: parent.verticalCenter
-                                name: "restart_alt"
-                                size: 20
-                                color: resetBtn.contentColor
-                            }
-                            StyledText {
-                                id: resetLabel
-                                x: 36
-                                anchors.verticalCenter: parent.verticalCenter
-                                role: "labelLarge"
-                                emphasized: true
-                                color: resetBtn.contentColor
-                                text: "Reset?"
-                                opacity: resetBtn.armed ? 1 : 0
+                                scale: openS.value
+                                visible: opacity > 0.01
                                 Behavior on opacity { Fade {} }
+                                onClicked: cell.activate()
+                                Tooltip { text: cell.isCurrent ? "Resume reading" : "Read volume" }
                             }
-                            KeyCap {
-                                id: resetCap
-                                x: resetLabel.x + resetLabel.implicitWidth + 6
-                                anchors.verticalCenter: parent.verticalCenter
-                                text: "R"
-                                tint: resetBtn.contentColor
-                                opacity: resetBtn.armed ? 1 : 0
-                                Behavior on opacity { Fade {} }
-                            }
-                        }
 
-                        // open it; stays on the volume Continue opens, as Spotify's play button stays on what plays
-                        IconButton {
-                            id: openBtn
-                            readonly property bool showing: cell.lit || cell.focused || cell.isCurrent
-                            x: coverBox.width - width - 8
-                            y: coverBox.height - height - (cell.prog ? 14 : 8)
-                            size: "s"
-                            icon: cell.isCurrent ? "auto_stories" : "play_arrow"
-                            color: Colors.primary
-                            contentColor: Colors.on_primary
-                            opacity: showing ? 1 : 0
-                            SpringValue {
-                                id: openS
-                                stiffness: 800
-                                ratio: 0.6
-                                target: openBtn.showing ? 1 : 0.5
-                            }
-                            scale: openS.value
-                            visible: opacity > 0.01
-                            Behavior on opacity { Fade {} }
-                            onClicked: cell.activate()
-                        }
-
-                        Column {
-                            anchors.top: coverBox.bottom
-                            anchors.topMargin: 10
-                            width: parent.width
-                            StyledText {
+                            Column {
+                                anchors.top: coverBox.bottom
+                                anchors.topMargin: 10
                                 width: parent.width
-                                role: "titleMedium"
-                                emphasized: true
-                                jp: true
-                                elide: Text.ElideRight
-                                color: cell.isCurrent ? Colors.primary : Colors.on_surface
-                                text: cell.ser ? cell.ser.title : ""
-                            }
-                            StyledText {
-                                width: parent.width
-                                role: "bodyMedium"
-                                jp: true
-                                elide: Text.ElideRight
-                                color: Colors.on_surface_variant
-                                text: !cell.vol ? "" : cell.vol.title + "  ·  " + (cell.fin ? "Read" : cell.prog ? "Page " + (cell.vol.page + 1)
-                                    + " of " + cell.vol.pages : cell.vol.pages + " pages")
+                                StyledText {
+                                    width: parent.width
+                                    role: "titleMedium"
+                                    emphasized: true
+                                    jp: true
+                                    elide: Text.ElideRight
+                                    color: cell.isCurrent ? Colors.primary : Colors.on_surface
+                                    text: cell.ser ? cell.ser.title : ""
+                                }
+                                StyledText {
+                                    width: parent.width
+                                    role: "bodyMedium"
+                                    jp: true
+                                    elide: Text.ElideRight
+                                    color: Colors.on_surface_variant
+                                    text: !cell.vol ? "" : cell.vol.title + "  ·  " + (cell.fin ? "Read" : cell.prog ? "Page " + (cell.vol.page + 1)
+                                        + " of " + cell.vol.pages : cell.vol.pages + " pages")
+                                }
                             }
                         }
                     }
@@ -712,6 +962,11 @@ Item {
             opacity: lib.ocrOpen ? 1 : 0
             visible: opacity > 0.01
             Behavior on opacity { Fade {} }
+            Elevation {
+                anchors.fill: ocrCard
+                radius: ocrCard.radius
+                level: 3
+            }
             MangaOcrCard {
                 id: ocrCard
                 anchors.fill: parent
@@ -806,7 +1061,7 @@ Item {
         return false;
     }
 
-    // C: the cover flies from the grid when it is on screen, else from the Continue button
+    // C: the cover flies from the hero banner cover when visible, else from the grid
     function continueHero() {
         if (!hero)
             return;
@@ -816,7 +1071,7 @@ Item {
             c.activate();
             return;
         }
-        const p = contBtn.mapToItem(lib, 0, 0);
-        pick(hero.vol.id, Qt.rect(p.x, p.y, contBtn.width, contBtn.height), Manga.cover(hero.vol.cover));
+        const p = heroCoverSlot.mapToItem(lib, 0, 0);
+        pick(hero.vol.id, Qt.rect(p.x, p.y, heroCoverSlot.width, heroCoverSlot.height), Manga.cover(hero.vol.cover));
     }
 }

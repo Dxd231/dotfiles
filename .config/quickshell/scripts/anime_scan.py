@@ -18,7 +18,7 @@ SKIP = re.compile(r"(nc ?op|nc ?ed|creditless|\bpv\b|\bcm\b|menu|trailer|preview
 TAGS = re.compile(r"\[[^\]]*\]|【[^】]*】")
 CODEC_PARENS = re.compile(r"\([^)]*(?:\d{3,4}p|BD|BDRip|AV1|HEVC|x26[45]|Opus|FLAC|AAC)[^)]*\)", re.I)
 KIND_DIR = re.compile(r"(?:^|[\s\-_])(movies?|ova|oad|specials?|sps?)$", re.I)
-SEASON = re.compile(r"(?:\bSeason\s*(\d{1,2})\b|(?<![-+])\bS(\d{1,2})\b)(?!\s*[-+]\s*S?\d)", re.I)
+SEASON = re.compile(r"(?:\bSeason\s*(\d{1,2})\b|\b(\d{1,2})(?:st|nd|rd|th)\s+Season\b|(?<![-+])\bS(\d{1,2})\b)(?!\s*[-+]\s*S?\d)", re.I)
 CACHE = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"),
                      "quickshell", "immersion", "durations.json")
 
@@ -44,7 +44,7 @@ def videos(top):
 
 def season_of(text):
     m = SEASON.search(text)
-    return int(m.group(1) or m.group(2)) if m else 0
+    return int(m.group(1) or m.group(2) or m.group(3)) if m else 0
 
 
 def kind_of_dir(name):

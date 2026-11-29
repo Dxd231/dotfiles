@@ -5,7 +5,7 @@ import qs.Components
 import qs.Services
 import "Format.js" as Format
 
-// Get Info (Ctrl+I) as an M3 modal side sheet (docs/m3e.md "Side sheet"): a 32 % scrim over the window, a
+// Get Info (Ctrl+I) as an M3 modal side sheet (docs/m3e/components.md "Side sheet"): a 32 % scrim over the window, a
 // detached surface_container_low sheet on the trailing edge, 16 clear of the window's edges, sliding in on
 // the expressive spring and out quicker. For the selection (one combined sheet for several items) or, with
 // nothing selected, the open folder. Top to bottom: headline + close, the item (big preview, or a fan of
@@ -37,6 +37,8 @@ Item {
     property var stats: []
     property var apps: null
     property var size: null
+    // a Windows program's own header facts (pe_info): description, version, company, 32/64-bit
+    property var pe: null
     property int _sid: 0
 
     function show(t) {
@@ -51,12 +53,14 @@ Item {
         stats = [];
         apps = null;
         size = null;
+        pe = null;
         nameError = "";
         nameField.text = name;
         allApps = false;
         flick.contentY = 0;
         _readStats();
         _readApps();
+        _readPe();
         _sid = _sid + 1;
         Fs.request({ op: "size", sid: _sid, paths: ps }, () => {});
         shown = true;
@@ -82,6 +86,15 @@ Item {
         Fs.request({ op: "apps", paths: ps }, r => {
             if (ps === paths && !r.error)
                 apps = r;
+        });
+    }
+    function _readPe() {
+        const ps = paths;
+        if (!one || itself || !/\.(exe|dll|msi)$/i.test(ps[0]))
+            return;
+        Fs.request({ op: "pe_info", path: ps[0] }, r => {
+            if (ps === paths && !r.error)
+                pe = r;
         });
     }
     Connections {
@@ -184,6 +197,21 @@ Item {
         return out.filter(r => r !== null && r.label !== "");
     }
 
+    readonly property var peRows: {
+        const p = pe;
+        if (!p)
+            return [];
+        const out = [
+            _row("Description", p.description),
+            _row("Product", p.product !== p.description ? p.product : ""),
+            _row("Version", p.version),
+            _row("Company", p.company),
+            _row("Build", [p.arch, p.ui].filter(x => x).join("  ·  ")),
+            _row("Copyright", p.copyright)
+        ];
+        return out.filter(r => r !== null);
+    }
+
     // ---- Open with: the default first, then the recommended apps, then the other registered ones
     property bool allApps: false
     readonly property var appList: Ops.appChoices(apps)
@@ -278,6 +306,7 @@ Item {
                 x: 24
                 anchors.verticalCenter: parent.verticalCenter
                 role: "titleLarge"
+                preset: "editorial"
                 color: Colors.on_surface_variant
                 text: "Info"
             }
@@ -287,6 +316,7 @@ Item {
                 anchors.verticalCenter: parent.verticalCenter
                 icon: "close"
                 onClicked: sheet.close()
+                Tooltip { text: "Close info"; keys: "Esc"; below: true }
             }
         }
 
@@ -299,93 +329,113 @@ Item {
             boundsBehavior: Flickable.StopAtBounds
             clip: true
 
+            ScrollBar {
+                view: flick
+                bottomInset: 12
+            }
+
             Column {
                 id: col
                 x: 24
                 width: parent.width - 48
                 spacing: 16
 
-                // ---- the item: its preview, or a fan of the first three
-                Rectangle {
+                // ---- the item: full-bleed hero preview, or a fan of the first three
+                Item {
+                    id: heroWrap
                     width: parent.width
                     height: Math.round(width * 0.62)
-                    radius: Motion.shapeLargeIncreased
-                    color: Colors.surface_container_high
                     Appear { shown: sheet.shown; frameSpring: true }
-                    FilePreview {
+
+                    readonly property bool fullBleed: sheet.one && !!sheet.f && (sheet.f.kind === "image" || sheet.f.kind === "video")
+
+                    Elevation {
+                        anchors.fill: heroCard
+                        radius: heroCard.radius
+                        level: 2
+                    }
+                    Rectangle {
+                        id: heroCard
                         anchors.fill: parent
-                        anchors.margins: 12
-                        visible: sheet.one
-                        path: sheet.one ? sheet.peek.path : ""
-                        kind: sheet.f ? sheet.f.kind : sheet.peek.kind
-                        ready: sheet.peek.ready
-                        missing: !!sheet.f && sheet.f.exists === false
-                        thumb: sheet.peek.ready ? sheet.peek.thumb : ""
-                        text: sheet.f && sheet.f.text !== undefined ? sheet.f.text : null
-                        more: !!sheet.f && !!sheet.f.more
-                        entries: sheet.f && sheet.f.entries ? sheet.f.entries : []
-                        count: sheet.f && sheet.f.count ? sheet.f.count : 0
-                        // a folder: its first items as thumbnails
-                        dirView: Component {
-                            FolderPeek {
-                                items: sheet.f && sheet.f.items ? sheet.f.items : []
-                                count: sheet.f && sheet.f.count ? sheet.f.count : 0
-                                minCell: 80
+                        radius: Motion.shapeLargeIncreased
+                        color: Colors.surface_container_high
+                        clip: true
+
+                        FilePreview {
+                            anchors.fill: parent
+                            anchors.margins: heroWrap.fullBleed ? 0 : 12
+                            visible: sheet.one
+                            path: sheet.one ? sheet.peek.path : ""
+                            kind: sheet.f ? sheet.f.kind : sheet.peek.kind
+                            ready: sheet.peek.ready
+                            missing: !!sheet.f && sheet.f.exists === false
+                            thumb: sheet.peek.ready ? sheet.peek.thumb : ""
+                            text: sheet.f && sheet.f.text !== undefined ? sheet.f.text : null
+                            more: !!sheet.f && !!sheet.f.more
+                            entries: sheet.f && sheet.f.entries ? sheet.f.entries : []
+                            count: sheet.f && sheet.f.count ? sheet.f.count : 0
+                            // a folder: its first items as thumbnails
+                            dirView: Component {
+                                FolderPeek {
+                                    items: sheet.f && sheet.f.items ? sheet.f.items : []
+                                    count: sheet.f && sheet.f.count ? sheet.f.count : 0
+                                    minCell: 80
+                                }
+                            }
+                            glyphSize: 40
+                            picRadius: heroWrap.fullBleed ? Motion.shapeLargeIncreased : Motion.shapeLarge
+                            active: sheet.shown && sheet.one
+                        }
+                        Repeater {
+                            model: sheet.one ? [] : sheet.entries.slice(0, 3).reverse()
+                            // Finder's stack: the first item in front, the next two smaller behind it, turned out to
+                            // either side; each on its own card so a folder's glyph doesn't sink into the well
+                            delegate: Item {
+                                id: card
+                                required property var modelData
+                                required property int index
+                                readonly property int n: Math.min(3, sheet.entries.length)
+                                readonly property int k: n - 1 - index
+                                readonly property real side: k === 0 ? 0 : k === 1 ? -1 : 1
+                                width: Math.round(parent.height * 0.6)
+                                height: width
+                                anchors.centerIn: parent
+                                anchors.horizontalCenterOffset: side * width * 0.42 * fan.value
+                                rotation: side * 9 * fan.value
+                                scale: 1 - (k ? 0.12 : 0)
+                                Elevation {
+                                    anchors.fill: parent
+                                    level: 2
+                                    radius: Motion.shapeLarge
+                                }
+                                Rectangle {
+                                    anchors.fill: parent
+                                    radius: Motion.shapeLarge
+                                    color: Colors.surface_container_highest
+                                }
+                                Thumb {
+                                    anchors.fill: parent
+                                    entry: card.modelData
+                                    radius: Motion.shapeLarge
+                                    glyphSize: 40
+                                    big: true
+                                }
                             }
                         }
-                        glyphSize: 40
-                        picRadius: Motion.shapeLarge
-                        active: sheet.shown && sheet.one
-                    }
-                    Repeater {
-                        model: sheet.one ? [] : sheet.entries.slice(0, 3).reverse()
-                        // Finder's stack: the first item in front, the next two smaller behind it, turned out to
-                        // either side; each on its own card so a folder's glyph doesn't sink into the well
-                        delegate: Item {
-                            id: card
-                            required property var modelData
-                            required property int index
-                            readonly property int n: Math.min(3, sheet.entries.length)
-                            readonly property int k: n - 1 - index
-                            readonly property real side: k === 0 ? 0 : k === 1 ? -1 : 1
-                            width: Math.round(parent.height * 0.6)
-                            height: width
-                            anchors.centerIn: parent
-                            anchors.horizontalCenterOffset: side * width * 0.42 * fan.value
-                            rotation: side * 9 * fan.value
-                            scale: 1 - (k ? 0.12 : 0)
-                            Elevation {
-                                anchors.fill: parent
-                                level: 2
-                                radius: Motion.shapeLarge
-                            }
-                            Rectangle {
-                                anchors.fill: parent
-                                radius: Motion.shapeLarge
-                                color: Colors.surface_container_highest
-                            }
-                            Thumb {
-                                anchors.fill: parent
-                                entry: card.modelData
-                                radius: Motion.shapeLarge
-                                glyphSize: 40
-                                big: true
-                            }
+                        SpringValue {
+                            id: fan
+                            target: sheet.shown ? 1 : 0
+                            stiffness: 300
+                            ratio: 0.6
+                            epsilon: 0.002
                         }
-                    }
-                    SpringValue {
-                        id: fan
-                        target: sheet.shown ? 1 : 0
-                        stiffness: 300
-                        ratio: 0.6
-                        epsilon: 0.002
                     }
                 }
 
-                // ---- name (a filled field when it can be renamed) and kind · size
+                // ---- name (a filled field when it can be renamed) and dual Kind + live Size pills
                 Column {
                     width: parent.width
-                    spacing: 4
+                    spacing: 8
                     Appear { shown: sheet.shown; delay: 40; frameSpring: true }
                     Item {
                         id: nameBox
@@ -411,6 +461,7 @@ Item {
                             visible: !sheet.canRename
                             width: parent.width
                             role: "titleLarge"
+                            preset: "editorial"
                             color: Colors.on_surface
                             wrapMode: Text.WrapAnywhere
                             maximumLineCount: 3
@@ -421,6 +472,7 @@ Item {
                     Collapse {
                         width: parent.width
                         open: sheet.nameError !== ""
+                        frameSpring: true
                         StyledText {
                             role: "bodySmall"
                             color: Colors.error
@@ -428,12 +480,19 @@ Item {
                             text: sheet.nameError
                         }
                     }
-                    SwapText {
+                    Flow {
                         width: parent.width
-                        role: "bodyMedium"
-                        color: Colors.on_surface_variant
-                        elide: Text.ElideRight
-                        value: sheet.kindText + "  ·  " + (sheet.size ? Format.size(sheet.size.bytes) : "…")
+                        spacing: 6
+                        InfoPill {
+                            text: sheet.kindText
+                            container: Colors.primary_container
+                            content: Colors.on_primary_container
+                        }
+                        InfoPill {
+                            text: sheet.size ? Format.size(sheet.size.bytes) + (sheet.anyDir && !sheet.size.done ? "…" : "") : "Counting…"
+                            container: Colors.secondary_container
+                            content: Colors.on_secondary_container
+                        }
                     }
                 }
 
@@ -457,43 +516,54 @@ Item {
                     }
                 }
 
-                // ---- General: two-line list items under a titleSmall primary subheader
+                // ---- General: connected surface fact cards under a titleSmall primary subheader
                 Column {
-                    x: -24
-                    width: parent.width + 48
+                    width: parent.width
+                    spacing: 2
                     Appear { shown: sheet.shown; delay: 120; frameSpring: true }
                     StyledText {
-                        x: 24
                         height: 40
                         verticalAlignment: Text.AlignVCenter
                         role: "titleSmall"
+                        preset: "eyebrow"
                         emphasized: true
                         color: Colors.primary
                         text: "General"
                     }
                     Repeater {
                         model: sheet.rows
-                        delegate: Item {
+                        delegate: Rectangle {
                             id: row
                             required property var modelData
+                            required property int index
                             readonly property bool live: modelData.label === "Size" || modelData.label === "Contains"
+                            readonly property bool first: index === 0
+                            readonly property bool last: index === sheet.rows.length - 1
                             width: parent.width
-                            height: Math.max(64, lines.implicitHeight + 16)
+                            height: Math.max(58, lines.implicitHeight + 20)
+                            color: Colors.surface
+                            topLeftRadius: first ? Motion.shapeLarge : Motion.shapeExtraSmall
+                            topRightRadius: topLeftRadius
+                            bottomLeftRadius: last ? Motion.shapeLarge : Motion.shapeExtraSmall
+                            bottomRightRadius: bottomLeftRadius
+
                             Column {
                                 id: lines
-                                x: 24
-                                width: parent.width - 48 - (spin.visible ? 32 : 0)
+                                x: 16
+                                width: parent.width - 32 - (spin.visible ? 32 : 0)
                                 anchors.verticalCenter: parent.verticalCenter
+                                spacing: 2
                                 StyledText {
                                     width: parent.width
-                                    role: "bodyLarge"
-                                    color: Colors.on_surface
+                                    role: "labelMedium"
+                                    emphasized: true
+                                    color: Colors.on_surface_variant
                                     text: row.modelData.label
                                 }
                                 StyledText {
                                     width: parent.width
                                     role: "bodyMedium"
-                                    color: Colors.on_surface_variant
+                                    color: Colors.on_surface
                                     wrapMode: Text.WrapAnywhere
                                     maximumLineCount: 3
                                     elide: Text.ElideRight
@@ -506,12 +576,73 @@ Item {
                                 width: 24
                                 height: 24
                                 anchors.right: parent.right
-                                anchors.rightMargin: 24
+                                anchors.rightMargin: 16
                                 anchors.verticalCenter: parent.verticalCenter
                                 visible: opacity > 0.01
                                 opacity: row.live && sheet.anyDir && sheet.counting ? 1 : 0
                                 running: opacity > 0.5
                                 Behavior on opacity { Fade {} }
+                            }
+                        }
+                    }
+                }
+
+                // ---- Windows: the program's own header facts, connected surface cards
+                Collapse {
+                    width: parent.width
+                    open: sheet.peRows.length > 0
+                    frameSpring: true
+                    Column {
+                        width: parent.width
+                        spacing: 2
+                        StyledText {
+                            height: 40
+                            verticalAlignment: Text.AlignVCenter
+                            role: "titleSmall"
+                            preset: "eyebrow"
+                            emphasized: true
+                            color: Colors.primary
+                            text: "Windows"
+                        }
+                        Repeater {
+                            model: sheet.peRows
+                            delegate: Rectangle {
+                                id: peRow
+                                required property var modelData
+                                required property int index
+                                readonly property bool first: index === 0
+                                readonly property bool last: index === sheet.peRows.length - 1
+                                width: parent.width
+                                height: Math.max(58, peLines.implicitHeight + 20)
+                                color: Colors.surface
+                                topLeftRadius: first ? Motion.shapeLarge : Motion.shapeExtraSmall
+                                topRightRadius: topLeftRadius
+                                bottomLeftRadius: last ? Motion.shapeLarge : Motion.shapeExtraSmall
+                                bottomRightRadius: bottomLeftRadius
+
+                                Column {
+                                    id: peLines
+                                    x: 16
+                                    width: parent.width - 32
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    spacing: 2
+                                    StyledText {
+                                        width: parent.width
+                                        role: "labelMedium"
+                                        emphasized: true
+                                        color: Colors.on_surface_variant
+                                        text: peRow.modelData.label
+                                    }
+                                    StyledText {
+                                        width: parent.width
+                                        role: "bodyMedium"
+                                        color: Colors.on_surface
+                                        wrapMode: Text.Wrap
+                                        maximumLineCount: 3
+                                        elide: Text.ElideRight
+                                        text: peRow.modelData.value
+                                    }
+                                }
                             }
                         }
                     }
@@ -527,6 +658,7 @@ Item {
                         height: 40
                         verticalAlignment: Text.AlignVCenter
                         role: "titleSmall"
+                        preset: "eyebrow"
                         emphasized: true
                         color: Colors.primary
                         text: "Open with"
@@ -553,18 +685,22 @@ Item {
                                 readonly property bool first: appFold.index === 0
                                 readonly property bool last: appFold.index === (sheet.allApps ? sheet.appList.length : Math.min(sheet.appsShown, sheet.appList.length)) - 1
                                 readonly property bool lit: appFold.modelData.isDefault
-                                property real inner: lit ? Motion.shapeLarge : pressed ? Motion.shapeSmall : hovered ? Motion.shapeMedium : Motion.shapeExtraSmall
-                                implicitHeight: 56
-                                height: 56
+                                SpringValue {
+                                    id: innerS
+                                    target: ar.lit ? Motion.shapeLarge : ar.pressed ? Motion.shapeSmall : ar.hovered ? Motion.shapeMedium : Motion.shapeExtraSmall
+                                    stiffness: 800
+                                    ratio: 0.6
+                                }
+                                implicitHeight: 58
+                                height: 58
                                 restRadius: Motion.shapeLarge
                                 pressedRadius: Motion.shapeLarge
-                                topLeftRadius: first || lit ? Motion.shapeLarge : inner
+                                topLeftRadius: first || lit ? Motion.shapeLarge : innerS.value
                                 topRightRadius: topLeftRadius
-                                bottomLeftRadius: last || lit ? Motion.shapeLarge : inner
+                                bottomLeftRadius: last || lit ? Motion.shapeLarge : innerS.value
                                 bottomRightRadius: bottomLeftRadius
-                                Behavior on inner { Spring { speed: "fast" } }
-                                color: lit ? Colors.secondary_container : Colors.surface_container_high
-                                contentColor: lit ? Colors.on_secondary_container : Colors.on_surface
+                                color: lit ? Colors.primary_container : Colors.surface
+                                contentColor: lit ? Colors.on_primary_container : Colors.on_surface
                                 Behavior on color { ColorFade {} }
                                 onClicked: sheet.setDefault(appFold.modelData)
                                 Image {
@@ -584,27 +720,29 @@ Item {
                                     size: 24
                                     color: ar.contentColor
                                 }
-                                Column {
+                                Row {
                                     anchors.left: appIcon.right
                                     anchors.leftMargin: 12
                                     anchors.right: openBtn.left
-                                    anchors.rightMargin: 4
+                                    anchors.rightMargin: 8
                                     anchors.verticalCenter: parent.verticalCenter
+                                    spacing: 8
                                     StyledText {
-                                        width: parent.width
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: Math.min(implicitWidth, parent.width - (defaultPill.visible ? defaultPill.implicitWidth + 8 : 0))
                                         role: "bodyLarge"
+                                        emphasized: ar.lit
                                         color: ar.contentColor
                                         elide: Text.ElideRight
                                         text: appFold.modelData.name
                                     }
-                                    Collapse {
-                                        width: parent.width
-                                        open: ar.lit
-                                        StyledText {
-                                            role: "labelMedium"
-                                            color: ar.contentColor
-                                            text: "Default"
-                                        }
+                                    InfoPill {
+                                        id: defaultPill
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        visible: ar.lit
+                                        text: "Default"
+                                        container: Colors.primary
+                                        content: Colors.on_primary
                                     }
                                 }
                                 IconButton {
@@ -614,6 +752,7 @@ Item {
                                     anchors.verticalCenter: parent.verticalCenter
                                     icon: "open_in_new"
                                     onClicked: sheet.openWith(appFold.modelData)
+                                    Tooltip { text: "Open once with " + appFold.modelData.name }
                                 }
                             }
                         }
@@ -637,6 +776,7 @@ Item {
                         height: 40
                         verticalAlignment: Text.AlignVCenter
                         role: "titleSmall"
+                        preset: "eyebrow"
                         emphasized: true
                         color: Colors.primary
                         text: "Permissions"

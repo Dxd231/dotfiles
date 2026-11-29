@@ -121,8 +121,8 @@ ColumnLayout {
                 required property int index
                 readonly property bool isStart: index === 0
                 readonly property bool held: ma.drag.active
-                width: held ? 18 : 12
-                Behavior on width { Spring { speed: "fast" } }
+                SpringValue { id: handleW; target: handle.held ? 18 : 12; stiffness: 700; ratio: 0.75; Component.onCompleted: value = target }
+                width: handleW.value
                 height: 64
                 y: 0
                 radius: width / 2
@@ -137,7 +137,7 @@ ColumnLayout {
                     anchors.centerIn: parent
                     width: 4
                     height: 22
-                    radius: 2
+                    radius: Motion.shapeFull
                     color: Colors.on_primary
                 }
                 MouseArea {

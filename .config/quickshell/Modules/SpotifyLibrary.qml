@@ -1,12 +1,14 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import QtQuick.Effects
+import Quickshell.Widgets
 import qs
 import qs.Components
 import qs.Services
 
 // The Library page of the own Spotify player (Modules/SpotifyView.qml): section pills (Playlists, Albums, Liked,
-// Recent), playlists and albums as a grid of squircle covers (the playing one
-// turns the now-playing cookie; hover only lifts and tints),
+// Recent), playlists and albums as full-bleed cinema cards (1.08× art zoom, corner morph, sibling dimming,
+// pop-in spinning cookie9 medallion on hover/playing),
 // Liked and Recent as track rows, and a side sheet with an album's or playlist's tracks. Colours come from the
 // view (the cover palette). The lists live in a ListModel filled from Services/Spotify only while the page is
 // showing, so paging appends instead of rebuilding, and nothing is held while the overlay is closed.
@@ -49,12 +51,80 @@ Item {
     // an artist's album opened from the artist's sheet: the way back
     property var sheetBack: null
     readonly property bool sheetArtist: sheetItem.kind === "artist"
-    readonly property var sheetTracks: sheetOpen && Spotify.detail.uri === sheetItem.uri ? Spotify.detail.items : []
-    // one row per sheet track, read by index: a next page or a refresh adds or drops rows at the end, and the
+    readonly property bool sheetAlbum: sheetItem.kind === "album"
+    readonly property var artistData: sheetArtist && Spotify.artist.uri === sheetItem.uri ? Spotify.artist : null
+    readonly property bool artistFollowed: sheetArtist && !!Spotify.followedSet[sheetItem.uri]
+    readonly property bool albumSaved: sheetAlbum && !!Spotify.savedAlbums[sheetItem.uri]
+    readonly property string sheetCover: sheetArtist && artistData && artistData.cover ? artistData.cover : sheetItem.cover
+    // the open playlist as Spotify lists it (name, description, owner); its tracks can be removed and moved when it is
+    // yours or shared with you, and only yours can be renamed
+    readonly property var sheetPlaylist: sheetItem.kind === "playlist" ? Spotify.playlists.find(p => p.uri === sheetItem.uri) || null : null
+    readonly property bool sheetEditable: sheetItem.kind === "playlist" && sheetItem.readable
+    readonly property string sheetName: sheetArtist && artistData && artistData.name ? artistData.name : (sheetPlaylist ? sheetPlaylist.name : sheetItem.name)
+    readonly property string sheetDesc: sheetPlaylist && sheetPlaylist.desc ? sheetPlaylist.desc : ""
+    // clean subtitle without duplicating the song count pill
+    readonly property string sheetSubClean: {
+        if (sheetItem.kind === "playlist") {
+            const owner = sheetPlaylist && sheetPlaylist.owner ? sheetPlaylist.owner : "";
+            if (owner)
+                return "By " + owner;
+            const raw = sheetItem.sub || "";
+            return raw.replace(/\s*·\s*\d+\s+songs?$/i, "").replace(/^\d+\s+songs?$/i, "");
+        }
+        return sheetItem.sub || "";
+    }
+    readonly property var sheetTracks: sheetOpen && !sheetArtist && Spotify.detail.uri === sheetItem.uri ? Spotify.detail.items : []
+    // total runtime of loaded tracks, e.g. "1h 42m" or "38 min"
+    readonly property string sheetRuntime: {
+        let ms = 0;
+        for (let i = 0; i < sheetTracks.length; i++)
+            ms += (sheetTracks[i].ms || 0);
+        if (ms <= 0)
+            return "";
+        const mins = Math.round(ms / 60000);
+        if (mins < 60)
+            return mins + " min";
+        const h = Math.floor(mins / 60);
+        const m = mins % 60;
+        return m > 0 ? h + "h " + m + "m" : h + "h";
+    }
+    // filter & sort inside the open Playlist / Album detail page
+    property string sheetFilter: ""
+    property string sheetSort: "order"   // "order" | "title" | "artist" | "duration"
+    property bool sheetSortAsc: true
+    readonly property bool sheetFilteredOrSorted: sheetFilter.trim() !== "" || sheetSort !== "order"
+    readonly property bool sheetCanReorder: sheetEditable && !sheetFilteredOrSorted
+    readonly property var viewTracks: {
+        const src = sheetTracks;
+        if (src.length === 0)
+            return [];
+        const q = sheetFilter.trim().toLowerCase();
+        const out = [];
+        for (let i = 0; i < src.length; i++) {
+            const t = src[i];
+            if (q === "" || (t.name && t.name.toLowerCase().indexOf(q) >= 0)
+                    || (t.artist && t.artist.toLowerCase().indexOf(q) >= 0)
+                    || (t.album && t.album.toLowerCase().indexOf(q) >= 0))
+                out.push({ track: t, origIndex: i });
+        }
+        if (sheetSort !== "order") {
+            const dir = sheetSortAsc ? 1 : -1;
+            const key = sheetSort;
+            out.sort((a, b) => {
+                if (key === "duration")
+                    return ((a.track.ms || 0) - (b.track.ms || 0)) * dir;
+                const va = String(key === "artist" ? (a.track.artist || "") : (a.track.name || "")).toLowerCase();
+                const vb = String(key === "artist" ? (b.track.artist || "") : (b.track.name || "")).toLowerCase();
+                return va < vb ? -dir : va > vb ? dir : 0;
+            });
+        }
+        return out;
+    }
+    // one row per visible track, read by index: a next page or a refresh adds or drops rows at the end, and the
     // list keeps its scroll and focus (a new array as the model would rebuild every row)
     ListModel { id: sheetRows }
-    onSheetTracksChanged: {
-        const n = sheetTracks.length;
+    onViewTracksChanged: {
+        const n = viewTracks.length;
         if (sheetRows.count > n)
             sheetRows.remove(n, sheetRows.count - n);
         const add = [];
@@ -64,13 +134,21 @@ Item {
             sheetRows.append(add);
         if (_focusPlaying)
             Qt.callLater(focusPlaying);
+        else if (_resetScroll && n > 0)
+            Qt.callLater(() => {
+                sheetList.positionViewAtBeginning();
+                _resetScroll = false;
+            });
     }
+    property bool _resetScroll: false
     // a sheet just opened: once its tracks are in, the one playing is focused and scrolled to the middle;
     // played from this playlist and not on the first page, the pages are fetched on until it is. The list stays
     // hidden behind the loading indicator meanwhile, so it doesn't show the top and then jump
     property bool _focusPlaying: false
     property int _focusFrom: -1
-    readonly property bool sheetWaiting: sheetOpen && (Spotify.detail.loading || _focusPlaying)
+    readonly property bool sheetWaiting: sheetOpen && (sheetArtist
+        ? (artistData && artistData.loading && artistData.popularLoading && artistData.albumsLoading)
+        : (Spotify.detail.loading || _focusPlaying))
     function focusPlaying() {
         const d = Spotify.detail;
         if (!_focusPlaying || !sheetOpen || d.uri !== sheetItem.uri || d.loading || d.busy)
@@ -178,6 +256,7 @@ Item {
         if (!shown) {
             sheetOpen = false;
             kbActive = false;
+            grid.hoveredIndex = -1;
         }
         sync();
         ensureLoaded();
@@ -185,11 +264,13 @@ Item {
     onSearchModeChanged: {
         sheetOpen = false;
         kbActive = false;
+        grid.hoveredIndex = -1;
         sync();
         ensureLoaded();
     }
     onSectionChanged: {
         sheetOpen = false;
+        grid.hoveredIndex = -1;
         sync();
         ensureLoaded();
     }
@@ -214,6 +295,45 @@ Item {
         function onSignedInChanged() { lib.ensureLoaded(); }
         // a page that came back empty or failed changes no rows: the wait for the playing track ends here too
         function onDetailChanged() { if (lib._focusPlaying) Qt.callLater(lib.focusPlaying); }
+        // an edit of the open playlist: the index rows do the same, so the list animates it (and keeps its scroll)
+        function onDetailEdit(kind, from, to) {
+            if (kind === "gone") {
+                lib.sheetBack = null;
+                lib.sheetOpen = false;
+            } else if (lib.sheetFilteredOrSorted) {
+                return;
+            } else if (kind === "remove" && from < sheetRows.count) {
+                sheetRows.remove(from, 1);
+            } else if (kind === "insert" && from <= sheetRows.count) {
+                sheetRows.insert(from, { k: 0 });
+            } else if (kind === "move" && from < sheetRows.count && to < sheetRows.count) {
+                sheetRows.move(from, to, 1);
+            }
+        }
+    }
+
+    // ---- editing the open playlist ----
+    function removeSheetRow(i) {
+        const t = sheetTracks[i];
+        if (!sheetEditable || !t)
+            return;
+        const pl = { uri: sheetItem.uri, id: sheetItem.sid };
+        const name = sheetName;
+        // the row as it was (its old position) is what Undo puts back
+        const gone = t;
+        Spotify.removeFromPlaylist(pl, i, null, view.plMenu._editFailed);
+        view.plMenu.say("delete", "Removed from " + name + " · " + gone.name, "Undo",
+            () => Spotify.insertIntoPlaylist(pl, gone, gone.pos, null, view.plMenu._editFailed));
+        if (sheetList.currentIndex >= sheetList.count)
+            sheetList.currentIndex = sheetList.count - 1;
+    }
+    function moveSheetRow(dir) {
+        const i = sheetList.currentIndex;
+        const j = i + dir;
+        if (!sheetEditable || i < 0 || j < 0 || j >= sheetList.count)
+            return;
+        Spotify.moveInPlaylist({ uri: sheetItem.uri, id: sheetItem.sid }, i, j, view.plMenu._editFailed);
+        sheetList.currentIndex = j;
     }
 
     // ---- actions ----
@@ -224,23 +344,88 @@ Item {
     function openItem(o, back) {
         sheetItem = { uri: o.uri, sid: o.sid, name: o.name, sub: o.sub, cover: o.cover, kind: o.kind, readable: o.readable };
         sheetBack = back;
-        if (o.readable)
-            Spotify.openDetail(o.kind, o.sid, o.uri);
+        sheetFilter = "";
+        sheetSort = "order";
+        sheetSortAsc = true;
+        if (o.kind === "artist") {
+            Spotify.openArtist(o.sid, o.uri, o.name, o.cover);
+            artistFlick.contentY = 0;
+        } else {
+            if (o.kind === "album")
+                Spotify.checkAlbumSaved([o.uri]);
+            if (o.readable)
+                Spotify.openDetail(o.kind, o.sid, o.uri);
+        }
         sheetList.currentIndex = 0;
+        _resetScroll = true;
+        Qt.callLater(() => sheetList.positionViewAtBeginning());
         _focusPlaying = o.readable && o.kind !== "artist" && Soloist.trackUri !== "";
         _focusFrom = -1;
         sheetOpen = true;
     }
-    // a row of the sheet: a track plays, an artist's album opens (with the artist to go back to)
-    function sheetPick(i) {
-        const a = sheetTracks[i];
+    function toggleSaveAlbum() {
+        if (!sheetAlbum || !sheetItem.uri)
+            return;
+        const next = !albumSaved;
+        const label = sheetName || "album";
+        const albumObj = { uri: sheetItem.uri, id: sheetItem.sid, name: sheetName, artist: sheetItem.sub.split(" · ")[0] || "",
+                           year: (sheetItem.sub.split(" · ")[1] || ""), cover: sheetItem.cover };
+        Spotify.setAlbumSaved(albumObj, next, () => {
+            view.plMenu.say("album", (next ? "Saved to library · " : "Removed from library · ") + label);
+        }, (m, c) => {
+            if (c === 403)
+                view.plMenu.say("album", "Sign in again to save albums", "Sign in", () => Spotify.login());
+            else
+                view.plMenu.say("album", "Couldn't update album");
+        });
+    }
+    function setSheetSort(key) {
+        if (sheetSort === key) {
+            if (key === "order")
+                return;
+            sheetSortAsc = !sheetSortAsc;
+        } else {
+            sheetSort = key;
+            sheetSortAsc = true;
+        }
+    }
+    function playArtistPopular(i) {
+        const pop = artistData ? artistData.popular : [];
+        if (pop.length > 0)
+            Spotify.playUris(pop.map(t => t.uri), i || 0);
+        else
+            Spotify.playContext(sheetItem.uri);
+    }
+    function toggleFollowArtist() {
+        if (!sheetArtist || !sheetItem.uri)
+            return;
+        const next = !artistFollowed;
+        const label = sheetName || "artist";
+        Spotify.setFollowed(sheetItem.uri, next, () => {
+            view.plMenu.say("follow", (next ? "Following · " : "Unfollowed · ") + label);
+        }, (m, c) => {
+            if (c === 403)
+                view.plMenu.say("follow", "Sign in again to follow artists", "Sign in", () => Spotify.login());
+            else
+                view.plMenu.say("follow", "Couldn't update follow");
+        });
+    }
+    function openArtistRelease(a) {
         if (!a)
             return;
-        if (sheetArtist)
-            openItem({ uri: a.uri, sid: a.id, name: a.name, sub: a.artist + (a.year ? " · " + a.year : ""), cover: a.cover,
-                kind: "album", readable: true }, sheetItem);
-        else
-            playSheet(i);
+        openItem({ uri: a.uri, sid: a.id, name: a.name, sub: a.artist + (a.year ? " · " + a.year : ""), cover: a.cover,
+            kind: "album", readable: true }, sheetItem);
+    }
+    // a row of the sheet (index in viewTracks): plays from it on
+    function sheetPick(i) {
+        const entry = viewTracks[i];
+        if (!entry || !entry.track)
+            return;
+        if (sheetFilteredOrSorted) {
+            Spotify.playUris(viewTracks.slice(i, i + 100).map(e => e.track.uri), 0);
+        } else {
+            playSheet(entry.origIndex);
+        }
     }
     function closeSheet() {
         if (sheetBack)
@@ -279,8 +464,33 @@ Item {
         const enter = k === Qt.Key_Return || k === Qt.Key_Enter;
         const shift = ev.modifiers & Qt.ShiftModifier;
         if (sheetOpen) {
+            const ctrl = ev.modifiers & Qt.ControlModifier;
+            if (ctrl && k === Qt.Key_F && !sheetArtist) {
+                sheet.focusFilter();
+                return true;
+            }
             if (k === Qt.Key_Escape) {
-                closeSheet();
+                if (sheetFilter !== "") {
+                    sheetFilter = "";
+                    view.takeKeys();
+                } else {
+                    closeSheet();
+                }
+                return true;
+            }
+            if ((k === Qt.Key_Up || k === Qt.Key_Down) && (ev.modifiers & Qt.AltModifier)) {
+                if (kbActive && sheetCanReorder)
+                    moveSheetRow(k === Qt.Key_Up ? -1 : 1);
+                return true;
+            }
+            if (k === Qt.Key_Delete) {
+                const entry = viewTracks[sheetList.currentIndex];
+                if (kbActive && sheetEditable && entry)
+                    removeSheetRow(entry.origIndex);
+                return true;
+            }
+            if (k === Qt.Key_E && sheetPlaylist && sheetPlaylist.mine) {
+                view.plMenu.editDetails(sheetPlaylist, null);
                 return true;
             }
             if (k === Qt.Key_Up || k === Qt.Key_Down) {
@@ -294,26 +504,30 @@ Item {
                     pageSheet(k === Qt.Key_PageUp ? -1 : 1);
                 return true;
             }
+            if (k === Qt.Key_L && !sheetArtist) {
+                const entry = viewTracks[sheetList.currentIndex];
+                if (kbActive && entry && entry.track)
+                    view.plMenu.like(entry.track.uri, entry.track.name);
+                return true;
+            }
             if (k === Qt.Key_A && !sheetArtist) {
-                const t = lib.sheetTracks[sheetList.currentIndex];
-                if (kbActive && t)
-                    pickFor(t.uri, t.name, sheetList.currentItem);
+                const entry = viewTracks[sheetList.currentIndex];
+                if (kbActive && entry && entry.track)
+                    pickFor(entry.track.uri, entry.track.name, sheetList.currentItem);
                 else if (sheetItem.kind === "album" && sheetTracks.length > 0)
-                    pickAlbum(albumAdd);
+                    pickAlbum(null);
                 else
                     return false;
                 return true;
             }
             if (enter) {
-                const t = lib.sheetTracks[sheetList.currentIndex];
-                if (!kbActive || !t)
+                const entry = viewTracks[sheetList.currentIndex];
+                if (!kbActive || !entry || !entry.track)
                     Spotify.playContext(sheetItem.uri);
-                else if (sheetArtist)
-                    sheetPick(sheetList.currentIndex);
                 else if (shift)
-                    queue(t.uri, t.name);
+                    queue(entry.track.uri, entry.track.name);
                 else
-                    playSheet(sheetList.currentIndex);
+                    sheetPick(sheetList.currentIndex);
                 return true;
             }
             return false;
@@ -349,6 +563,20 @@ Item {
                 grid.reveal();
             return true;
         }
+        if (k === Qt.Key_L && kbActive && !gridMode) {
+            const r = listModel.get(rows.currentIndex);
+            view.plMenu.like(r.uri, r.name);
+            return true;
+        }
+        if (section === "playlists" && kbActive && (k === Qt.Key_Delete || k === Qt.Key_E)) {
+            const r = listModel.get(grid.currentIndex);
+            const p = r ? Spotify.playlists.find(q => q.uri === r.uri) : null;
+            if (p && k === Qt.Key_Delete)
+                view.plMenu.deletePlaylist(p);
+            else if (p && p.mine)
+                view.plMenu.editDetails(p, grid.currentItem);
+            return true;
+        }
         if (k === Qt.Key_A && kbActive && !gridMode) {
             const r = listModel.get(rows.currentIndex);
             pickFor(r.uri, r.name, rows.currentItem);
@@ -366,6 +594,14 @@ Item {
         return false;
     }
 
+    SpringValue {
+        id: browseSlide
+        target: lib.sheetOpen ? -32 : 0
+        stiffness: 380
+        ratio: 0.90
+        epsilon: 0.2
+    }
+
     // ================================================================ section pills
     Item {
         id: head
@@ -373,9 +609,10 @@ Item {
         anchors.right: parent.right
         anchors.top: parent.top
         height: 48
-        opacity: lib.searchMode ? 0 : 1
+        opacity: lib.searchMode || lib.sheetOpen ? 0 : 1
         visible: opacity > 0.01
-        Behavior on opacity { Fade {} }
+        Behavior on opacity { Fade { speed: "default" } }
+        transform: Translate { x: browseSlide.value }
 
         Row {
             id: pills
@@ -410,25 +647,44 @@ Item {
             }
         }
 
-        // how many there are in all
+        // right cluster: "+ New playlist" button (on Playlists) + total count
         Row {
             anchors.right: parent.right
-            anchors.rightMargin: 8
+            anchors.rightMargin: 4
             anchors.verticalCenter: parent.verticalCenter
-            spacing: 6
-            opacity: Spotify.signedIn && (Spotify.totals[lib.section] || 0) > 0 ? 1 : 0
-            Behavior on opacity { Fade {} }
-            RollingDigits {
+            spacing: 14
+
+            Button {
+                id: newPlBtn
                 anchors.verticalCenter: parent.verticalCenter
-                role: "titleMedium"
-                color: lib.view.ink
-                text: String(Spotify.totals[lib.section] || 0)
+                visible: lib.section === "playlists" && Spotify.signedIn
+                size: "xs"
+                icon: "add"
+                text: "New playlist"
+                color: lib.view.accent
+                contentColor: lib.view.textOnAccent
+                onClicked: lib.view.plMenu.createNew(newPlBtn)
             }
-            SwapText {
+
+            Row {
                 anchors.verticalCenter: parent.verticalCenter
-                role: "labelLarge"
-                color: lib.view.inkDim
-                value: lib.sections[lib.sectionIndex].label.toLowerCase()
+                spacing: 6
+                opacity: Spotify.signedIn && (Spotify.totals[lib.section] || 0) > 0 ? 1 : 0
+                Behavior on opacity { Fade {} }
+                RollingDigits {
+                    anchors.verticalCenter: parent.verticalCenter
+                    role: "titleMedium"
+                    preset: "clock"
+                    color: lib.view.ink
+                    text: String(Spotify.totals[lib.section] || 0)
+                }
+                SwapText {
+                    anchors.verticalCenter: parent.verticalCenter
+                    role: "labelLarge"
+                    preset: "eyebrow"
+                    color: lib.view.inkDim
+                    value: lib.sections[lib.sectionIndex].label.toLowerCase()
+                }
             }
         }
     }
@@ -441,9 +697,10 @@ Item {
         anchors.top: head.bottom
         anchors.topMargin: 16
         anchors.bottom: parent.bottom
-        opacity: lib.searchMode ? 0 : 1
+        opacity: lib.searchMode || lib.sheetOpen ? 0 : 1
         visible: opacity > 0.01
-        Behavior on opacity { Fade {} }
+        Behavior on opacity { Fade { speed: "default" } }
+        transform: Translate { x: browseSlide.value }
 
         // not signed in to the Web API
         Column {
@@ -475,30 +732,34 @@ Item {
             text: Spotify.error !== "" ? Spotify.error : lib.sections[lib.sectionIndex].empty
         }
 
-        // ---- playlists and albums: shaped covers ----
+        // ---- playlists and albums: full-bleed cinema cards ----
         GridView {
             id: grid
             anchors.fill: parent
             anchors.leftMargin: -12
             anchors.rightMargin: -12
+            topMargin: 8
+            bottomMargin: 28
             visible: lib.gridMode
             model: lib.gridMode ? listModel : null
             clip: true
             boundsBehavior: Flickable.StopAtBounds
             highlightFollowsCurrentItem: false
-            readonly property int cols: Math.max(3, Math.floor(width / 220))
+            property int hoveredIndex: -1
+            readonly property bool anyLit: (hoveredIndex >= 0 || lib.kbActive) && !lib.sheetOpen
+            readonly property int cols: Math.max(3, Math.floor(width / 245))
             cellWidth: Math.floor(width / cols)
-            cellHeight: cellWidth + 60
+            cellHeight: Math.round(cellWidth * 1.12)
             onAtYEndChanged: if (atYEnd && count > 0) Spotify.loadMore(lib.section)
 
             // keep the focused cover in view
             function reveal() {
                 const top = Math.floor(currentIndex / cols) * cellHeight;
                 let to = contentY;
-                if (top < contentY)
-                    to = top;
-                else if (top + cellHeight > contentY + height)
-                    to = top + cellHeight - height;
+                if (top - topMargin < contentY)
+                    to = top - topMargin;
+                else if (top + cellHeight + bottomMargin > contentY + height)
+                    to = top + cellHeight + bottomMargin - height;
                 to = Math.max(originY, Math.min(to, originY + contentHeight - height));
                 if (Math.abs(to - contentY) < 0.5)
                     return;
@@ -527,8 +788,55 @@ Item {
                 width: grid.cellWidth
                 height: grid.cellHeight
                 readonly property bool focused: lib.kbActive && grid.currentIndex === index && !lib.sheetOpen
-                readonly property bool lit: hit.containsMouse || focused || playHere.hovered
+                readonly property bool _hovered: hit.containsMouse || playHereHit.containsMouse
+                readonly property bool lit: _hovered || focused
                 readonly property bool here: Soloist.contextUri !== "" && Soloist.contextUri === uri
+                readonly property bool playingHere: here && lib.view.playing
+                z: lit ? 4 : here ? 2 : 1
+
+                on_HoveredChanged: {
+                    if (_hovered)
+                        grid.hoveredIndex = index;
+                    else if (grid.hoveredIndex === index)
+                        grid.hoveredIndex = -1;
+                }
+                Component.onDestruction: {
+                    if (grid.hoveredIndex === index)
+                        grid.hoveredIndex = -1;
+                }
+
+                // Sibling dimming when another card is hovered or keyboard-focused (never moves layout)
+                opacity: grid.anyLit && !lit && !here ? 0.68 : 1.0
+                Behavior on opacity { Fade {} }
+
+                SpringValue {
+                    id: cardScale
+                    target: hit.pressed ? 0.96 : cell.lit ? 1.05 : 1.0
+                    stiffness: 740
+                    ratio: 0.62
+                    epsilon: 0.0005
+                }
+                SpringValue {
+                    id: cardRad
+                    target: cell.lit || cell.here ? Motion.shapeExtraLargeIncreased : Motion.shapeLarge
+                    stiffness: 720
+                    ratio: 0.78
+                    epsilon: 0.05
+                }
+                SpringValue {
+                    id: artZoom
+                    target: cell.lit || cell.here ? 1.08 : 1.0
+                    stiffness: 320
+                    ratio: 0.85
+                    epsilon: 0.001
+                }
+                SpringValue {
+                    id: medallionPop
+                    target: cell.lit || cell.here ? 1.0 : 0.0
+                    stiffness: cell.lit || cell.here ? 540 : 680
+                    ratio: cell.lit || cell.here ? 0.58 : 1.0
+                    epsilon: 0.002
+                }
 
                 Item {
                     id: card
@@ -537,101 +845,203 @@ Item {
                     Appear { shown: lib.shown; delay: Math.min(cell.index, 16) * 20 }
 
                     Item {
-                        id: coverBox
-                        width: parent.width
-                        height: width
-                        scale: hit.pressed ? 0.96 : cell.lit ? 1.03 : 1
-                        Behavior on scale { Spring { speed: "fast" } }
+                        anchors.fill: parent
+                        scale: cardScale.value
 
-                        // no picture: the shape in the container tone with an icon
-                        MorphShape {
+                        Elevation {
                             anchors.fill: parent
-                            visible: cell.cover === ""
-                            // MorphShape does not tween a changed name: this one keeps the rest shape, the scale gives the hover
-                            shape: lib.coverShape
+                            radius: cardRad.value
+                            level: cell.lit ? 3 : cell.here ? 2 : 1
+                            shadowColor: lib.view.base
+                        }
+
+                        ClippingRectangle {
+                            id: cinemaBox
+                            anchors.fill: parent
+                            radius: cardRad.value
                             color: lib.view.container
-                            Icon {
-                                anchors.centerIn: parent
-                                name: lib.section === "albums" ? "album" : "queue_music"
-                                size: parent.width * 0.3
-                                color: lib.view.textOnContainer
+
+                            // Full-bleed cover art with 1.08× spring zoom on focus/playing
+                            Image {
+                                anchors.fill: parent
+                                visible: cell.cover !== ""
+                                source: cell.cover
+                                fillMode: Image.PreserveAspectCrop
+                                sourceSize.width: 480
+                                asynchronous: true
+                                smooth: true
+                                scale: artZoom.value
+                            }
+
+                            // Fallback tonal artwork when no cover exists
+                            Item {
+                                anchors.fill: parent
+                                visible: cell.cover === ""
+                                Rectangle {
+                                    anchors.fill: parent
+                                    color: lib.view.container
+                                }
+                                Icon {
+                                    anchors.centerIn: parent
+                                    anchors.verticalCenterOffset: -18
+                                    name: lib.section === "albums" ? "album" : "queue_music"
+                                    size: parent.width * 0.30
+                                    color: Qt.alpha(lib.view.textOnContainer, 0.55)
+                                    scale: artZoom.value
+                                }
+                            }
+
+                            // Solid M3E tonal scrim for editorial typography over cover art
+                            Rectangle {
+                                anchors.fill: parent
+                                color: Qt.alpha(lib.view.base, 0.54)
+                            }
+
+                            // Soft borderless accent wash when focused or playing
+                            Rectangle {
+                                anchors.fill: parent
+                                color: Qt.alpha(lib.view.accent, cell.here ? 0.16 : cell.lit ? 0.09 : 0)
+                                Behavior on color { ColorFade {} }
+                            }
+
+                            // M3E state layer (ink tint on hover/focus/press)
+                            Rectangle {
+                                anchors.fill: parent
+                                color: lib.view.ink
+                                opacity: hit.pressed ? Motion.statePressed : cell.focused ? Motion.stateFocus
+                                    : cell.lit ? Motion.stateHover : 0
+                                visible: opacity > 0.001
+                                Behavior on opacity { Fade {} }
+                            }
+
+                            // Top-left Playing pill when this context is active
+                            Rectangle {
+                                anchors.left: parent.left
+                                anchors.top: parent.top
+                                anchors.margins: 14
+                                height: 28
+                                width: playingPillRow.implicitWidth + 18
+                                radius: height / 2
+                                color: Qt.alpha(lib.view.accent, 0.94)
+                                opacity: cell.here ? 1 : 0
+                                scale: cell.here ? 1 : 0.75
+                                visible: opacity > 0.01
+                                Behavior on opacity { Fade {} }
+                                Behavior on scale { Spring { speed: "fast" } }
+                                Row {
+                                    id: playingPillRow
+                                    anchors.centerIn: parent
+                                    spacing: 5
+                                    Icon {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        name: cell.playingHere ? "graphic_eq" : "pause"
+                                        size: 15
+                                        color: lib.view.textOnAccent
+                                    }
+                                    StyledText {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        role: "labelMedium"
+                                        emphasized: true
+                                        preset: cell.playingHere ? "live" : "badge"
+                                        active: cell.playingHere
+                                        color: lib.view.textOnAccent
+                                        text: cell.playingHere ? "Playing" : "Paused"
+                                    }
+                                }
+                            }
+
+                            // Editorial bottom title + subtitle overlay
+                            Column {
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.bottom: parent.bottom
+                                anchors.leftMargin: 16
+                                anchors.rightMargin: 16
+                                anchors.bottomMargin: 14
+                                spacing: 2
+                                StyledText {
+                                    width: parent.width
+                                    role: "titleMedium"
+                                    emphasized: true
+                                    jp: true
+                                    maximumLineCount: 2
+                                    wrapMode: Text.Wrap
+                                    elide: Text.ElideRight
+                                    color: cell.here ? lib.view.accent : lib.view.ink
+                                    text: cell.name
+                                }
+                                StyledText {
+                                    width: parent.width
+                                    role: "bodySmall"
+                                    jp: true
+                                    elide: Text.ElideRight
+                                    color: lib.view.inkDim
+                                    text: cell.sub
+                                }
                             }
                         }
-                        ShapeMask {
+
+                        MouseArea {
+                            id: hit
                             anchors.fill: parent
-                            visible: cell.cover !== ""
-                            source: cell.cover
-                            sourceWidth: 320
-                            placeholder: lib.view.container
-                            shape: cell.here ? lib.playingShape : lib.coverShape
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            acceptedButtons: Qt.LeftButton | Qt.RightButton
+                            onClicked: m => {
+                                grid.currentIndex = cell.index;
+                                if (m.button === Qt.RightButton) {
+                                    if (lib.section === "playlists")
+                                        lib.view.plMenu.playlistMenuFor(Spotify.playlists.find(p => p.uri === cell.uri), hit, m.x, m.y);
+                                } else {
+                                    lib.openSheet(cell.index);
+                                }
+                            }
                         }
-                        // the state layer, in the cover's own shape: ink at 8 % hovered, 10 % focused or pressed
-                        MorphShape {
-                            anchors.fill: parent
-                            shape: cell.here ? lib.playingShape : lib.coverShape
-                            fromShape: shape
-                            color: lib.view.ink
-                            opacity: hit.pressed ? Motion.statePressed : cell.focused ? Motion.stateFocus
-                                : cell.lit ? Motion.stateHover : 0
-                            visible: opacity > 0.001
-                            Behavior on opacity { Fade {} }
-                        }
-                    }
 
-                    MouseArea {
-                        id: hit
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: {
-                            grid.currentIndex = cell.index;
-                            lib.openSheet(cell.index);
-                        }
-                    }
+                        // Pop-in / spinning cookie9 ShapeBadge play medallion (CPU-gated)
+                        Item {
+                            id: playMedallion
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            anchors.margins: 14
+                            width: 46
+                            height: 46
+                            scale: medallionPop.value
+                            opacity: Math.min(1, medallionPop.value * 1.2)
+                            visible: medallionPop.value > 0.01
 
-                    // play it without opening it; also marks the one that is playing
-                    IconButton {
-                        id: playHere
-                        x: coverBox.width - width - 4
-                        y: coverBox.height - height - 4
-                        size: "s"
-                        icon: cell.here && lib.view.playing ? "graphic_eq" : "play_arrow"
-                        color: lib.view.accent
-                        contentColor: lib.view.textOnAccent
-                        readonly property bool showing: cell.lit || cell.here
-                        opacity: showing ? 1 : 0
-                        scale: showing ? 1 : 0.5
-                        visible: opacity > 0.01
-                        Behavior on opacity { Fade {} }
-                        Behavior on scale { Spring { speed: "fast" } }
-                        onClicked: {
-                            if (cell.here)
-                                lib.view.player.togglePlaying();
-                            else
-                                Spotify.playContext(cell.uri);
-                        }
-                    }
+                            ShapeBadge {
+                                anchors.fill: parent
+                                shapeRest: "cookie9"
+                                shapeActive: "cookie9"
+                                calmRest: false
+                                ownHover: false
+                                spinning: cell.playingHere && lib.shown && !lib.searchMode && !lib.sheetOpen
+                                spinSpeed: 24
+                                color: lib.view.accent
+                                badgeScale: playHereHit.pressed ? 0.90 : playHereHit.containsMouse ? 1.12 : 1.0
 
-                    Column {
-                        anchors.top: coverBox.bottom
-                        anchors.topMargin: 10
-                        width: parent.width
-                        StyledText {
-                            width: parent.width
-                            role: "titleMedium"
-                            emphasized: true
-                            jp: true
-                            elide: Text.ElideRight
-                            color: cell.here ? lib.view.accent : lib.view.ink
-                            text: cell.name
-                        }
-                        StyledText {
-                            width: parent.width
-                            role: "bodyMedium"
-                            jp: true
-                            elide: Text.ElideRight
-                            color: lib.view.inkDim
-                            text: cell.sub
+                                Icon {
+                                    anchors.centerIn: parent
+                                    name: cell.playingHere ? (playHereHit.containsMouse ? "pause" : "graphic_eq") : "play_arrow"
+                                    filled: true
+                                    size: 22
+                                    color: lib.view.textOnAccent
+                                }
+                            }
+
+                            MouseArea {
+                                id: playHereHit
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: {
+                                    if (cell.here)
+                                        lib.view.player.togglePlaying();
+                                    else
+                                        Spotify.playContext(cell.uri);
+                                }
+                            }
                         }
                     }
                 }
@@ -645,7 +1055,7 @@ Item {
             visible: !lib.gridMode
             model: lib.gridMode ? null : listModel
             clip: true
-            spacing: 2
+            spacing: 3
             boundsBehavior: Flickable.StopAtBounds
             highlightFollowsCurrentItem: false
             onAtYEndChanged: if (atYEnd && count > 0) Spotify.loadMore(lib.section)
@@ -666,6 +1076,7 @@ Item {
                 subtitle: sub
                 duration: ms
                 trackUri: uri
+                showLiked: lib.section !== "liked"
                 focused: lib.kbActive && rows.currentIndex === index
                 rowColor: Qt.alpha(lib.view.container, 0.7)
                 Appear { shown: lib.shown; delay: Math.min(trow.index, 12) * 22 }
@@ -683,221 +1094,1222 @@ Item {
         shown: lib.shown && lib.searchMode
     }
 
-    // ================================================================ side sheet: an album's, playlist's or artist's tracks
-    Rectangle {
-        id: scrim
-        anchors.fill: parent
-        anchors.margins: -24
-        radius: Motion.shapeExtraLarge
-        color: Qt.alpha(lib.view.base, 0.6)
+    // ================================================================ full-width detail page: playlist, album, or artist
+    Item {
+        id: sheet
+        readonly property bool sheetHere: Soloist.contextUri !== "" && Soloist.contextUri === lib.sheetItem.uri
+        readonly property bool sheetPlaying: sheetHere && lib.view.playing
+        readonly property real scrollY: lib.sheetArtist ? artistFlick.contentY : (sheetList.contentY - sheetList.originY)
+        readonly property bool stickyShown: scrollY > 190
+        // drag-to-reorder state for editable playlists (when not filtered/sorted)
+        property int dragFrom: -1
+        property int dragTo: -1
+        property real dragY: 0
+        property real dragPointerY: 0
+        function _updateDragTarget(localY) {
+            if (sheetList.count <= 0)
+                return;
+            const cy = sheetList.contentY + localY;
+            const cx = sheetList.width / 2;
+            let idx = sheetList.indexAt(cx, cy);
+            if (idx < 0)
+                idx = sheetList.indexAt(cx, cy + 4);
+            if (idx < 0)
+                idx = sheetList.indexAt(cx, cy - 4);
+            if (idx < 0) {
+                const firstY = sheetList.headerItem ? (sheetList.headerItem.y + sheetList.headerItem.height) : sheetList.originY;
+                idx = cy < firstY ? 0 : sheetList.count - 1;
+            }
+            dragTo = Math.max(0, Math.min(sheetList.count - 1, idx));
+        }
+        function startDrag(idx, sceneY) {
+            if (!lib.sheetCanReorder)
+                return;
+            dragFrom = idx;
+            dragTo = idx;
+            const local = sheetList.mapFromItem(null, 0, sceneY);
+            dragPointerY = local.y;
+            dragY = Math.max(0, Math.min(sheetList.height - 68, local.y - 34));
+        }
+        function moveDrag(sceneY) {
+            if (dragFrom < 0)
+                return;
+            const local = sheetList.mapFromItem(null, 0, sceneY);
+            dragPointerY = local.y;
+            dragY = Math.max(0, Math.min(sheetList.height - 68, local.y - 34));
+            _updateDragTarget(local.y);
+        }
+        function endDrag() {
+            const from = dragFrom, to = dragTo;
+            dragFrom = -1;
+            dragTo = -1;
+            if (from >= 0 && to >= 0 && from !== to && lib.sheetCanReorder) {
+                Spotify.moveInPlaylist({ uri: lib.sheetItem.uri, id: lib.sheetItem.sid }, from, to, lib.view.plMenu._editFailed);
+                sheetList.currentIndex = to;
+            }
+        }
+        FrameAnimation {
+            running: sheet.dragFrom >= 0
+            onTriggered: {
+                const margin = 56;
+                let dy = 0;
+                if (sheet.dragPointerY < margin)
+                    dy = -Math.max(120, (margin - sheet.dragPointerY) * 8) * frameTime;
+                else if (sheet.dragPointerY > sheetList.height - margin)
+                    dy = Math.max(120, (sheet.dragPointerY - (sheetList.height - margin)) * 8) * frameTime;
+                if (dy !== 0) {
+                    const maxY = Math.max(sheetList.originY, sheetList.originY + sheetList.contentHeight - sheetList.height);
+                    sheetList.contentY = Math.max(sheetList.originY, Math.min(maxY, sheetList.contentY + dy));
+                    sheet._updateDragTarget(sheet.dragPointerY);
+                }
+            }
+        }
+        function focusFilter() {
+            if (sheetList.headerItem && sheetList.headerItem.filterInput)
+                sheetList.headerItem.filterInput.forceActiveFocus();
+        }
+
+        anchors.top: parent.top
+        anchors.bottom: parent.bottom
+        width: lib.width
+        x: sheetSlide.value
         opacity: lib.sheetOpen ? 1 : 0
+        Behavior on opacity { Fade { speed: "default" } }
         visible: opacity > 0.01
-        Behavior on opacity { Fade {} }
-        MouseArea {
+
+        SpringValue {
+            id: sheetSlide
+            target: lib.sheetOpen ? 0 : 72
+            stiffness: 380
+            ratio: 0.90
+            epsilon: 0.2
+        }
+        SpringValue {
+            id: stickyY
+            target: sheet.stickyShown ? 12 : -76
+            stiffness: 520
+            ratio: 0.80
+            epsilon: 0.2
+        }
+
+        Elevation {
+            anchors.fill: sheetBody
+            radius: sheetBody.radius
+            level: 4
+        }
+
+        ClippingRectangle {
+            id: sheetBody
             anchors.fill: parent
-            onClicked: lib.sheetOpen = false
-            onWheel: w => w.accepted = true
+            radius: Motion.shapeExtraLargeIncreased
+            color: Qt.alpha(lib.view.container, 0.94)
+
+            // nothing below gets the pointer
+            MouseArea {
+                anchors.fill: parent
+                onWheel: w => w.accepted = true
+            }
+
+            // ---- sticky mini-header when scrolled past the hero card ----
+            Item {
+                id: stickyWrap
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.leftMargin: 20
+                anchors.rightMargin: 20
+                y: stickyY.value
+                height: 60
+                z: 10
+                opacity: sheet.stickyShown ? 1 : 0
+                visible: opacity > 0.01
+                Behavior on opacity { Fade { speed: "fast" } }
+
+                Elevation {
+                    anchors.fill: stickyBar
+                    radius: stickyBar.radius
+                    level: 3
+                }
+                Rectangle {
+                    id: stickyBar
+                    anchors.fill: parent
+                    radius: height / 2
+                    color: Qt.alpha(lib.view.container, 0.96)
+
+                    MouseArea {
+                        anchors.fill: parent
+                        acceptedButtons: Qt.AllButtons
+                        onWheel: w => w.accepted = true
+                    }
+
+                    IconButton {
+                        id: stickyBack
+                        anchors.left: parent.left
+                        anchors.leftMargin: 10
+                        anchors.verticalCenter: parent.verticalCenter
+                        size: "s"
+                        icon: "arrow_back"
+                        color: Qt.alpha(lib.view.ink, 0.10)
+                        contentColor: lib.view.ink
+                        onClicked: lib.closeSheet()
+                        Tooltip { text: lib.sheetBack ? "Back to " + lib.sheetBack.name : "Back"; keys: "Esc"; below: true }
+                    }
+                    ShapeMask {
+                        id: stickyThumb
+                        anchors.left: stickyBack.right
+                        anchors.leftMargin: 10
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 40
+                        height: 40
+                        source: lib.sheetCover
+                        sourceWidth: 80
+                        placeholder: Qt.alpha(lib.view.ink, 0.12)
+                        shape: lib.sheetArtist ? "circle" : sheet.sheetHere ? lib.playingShape : lib.coverShape
+                    }
+                    Column {
+                        anchors.left: stickyThumb.right
+                        anchors.leftMargin: 12
+                        anchors.right: stickyPlay.left
+                        anchors.rightMargin: 14
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: 1
+                        StyledText {
+                            width: parent.width
+                            role: "titleMedium"
+                            emphasized: true
+                            jp: true
+                            elide: Text.ElideRight
+                            color: lib.view.ink
+                            text: lib.sheetName
+                        }
+                        StyledText {
+                            width: parent.width
+                            role: "labelSmall"
+                            jp: true
+                            elide: Text.ElideRight
+                            color: lib.view.inkDim
+                            text: (lib.sheetSubClean ? lib.sheetSubClean + (lib.sheetRuntime ? " · " + lib.sheetRuntime : "") : lib.sheetRuntime)
+                        }
+                    }
+                    Button {
+                        id: stickyPlay
+                        anchors.right: parent.right
+                        anchors.rightMargin: 10
+                        anchors.verticalCenter: parent.verticalCenter
+                        size: "s"
+                        icon: sheet.sheetPlaying ? "pause" : "play_arrow"
+                        text: sheet.sheetPlaying ? "Pause" : "Play"
+                        color: lib.view.accent
+                        contentColor: lib.view.textOnAccent
+                        onClicked: {
+                            if (sheet.sheetHere)
+                                lib.view.player.togglePlaying();
+                            else if (lib.sheetArtist)
+                                lib.playArtistPopular(0);
+                            else
+                                Spotify.playContext(lib.sheetItem.uri);
+                        }
+                    }
+                }
+            }
+
+            // ---- loading & Dev Mode non-readable empty state ----
+            LoadingIndicator {
+                anchors.centerIn: parent
+                width: 56
+                height: 56
+                z: 4
+                visible: lib.sheetWaiting
+                running: visible
+                color: lib.view.accent
+            }
+            StyledText {
+                anchors.centerIn: parent
+                anchors.verticalCenterOffset: 110
+                width: Math.min(480, parent.width - 64)
+                z: 4
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.Wrap
+                visible: !lib.sheetArtist && !lib.sheetItem.readable
+                role: "bodyLarge"
+                color: Qt.alpha(lib.view.textOnContainer, 0.72)
+                text: "Spotify only shows this app the tracks of your own playlists. Play still works."
+            }
+
+            // ---- Playlist / Album full-width scrollable view (Hero Card + Filter/Sort toolbar in header) ----
+            ListView {
+                id: sheetList
+                anchors.fill: parent
+                anchors.leftMargin: 20
+                anchors.rightMargin: 20
+                topMargin: 20
+                bottomMargin: 24
+                clip: true
+                visible: !lib.sheetArtist
+                opacity: lib.sheetWaiting ? 0 : 1
+                Behavior on opacity { Fade {} }
+                spacing: 3
+                boundsBehavior: Flickable.StopAtBounds
+                highlightFollowsCurrentItem: false
+                model: sheetRows
+                ScrollIntoView { id: sheetScroll; view: sheetList }
+                onAtYEndChanged: if (atYEnd && count > 0 && !lib.sheetFilteredOrSorted) Spotify.loadDetailMore()
+                remove: Transition {
+                    NumberAnimation { property: "x"; to: sheetList.width; duration: Motion.short4; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.emphasizedAccelerate }
+                }
+                displaced: Transition {
+                    Spring { properties: "y"; speed: "fast" }
+                }
+                move: Transition {
+                    Spring { properties: "y"; speed: "fast" }
+                }
+
+                header: Column {
+                    id: listHeader
+                    width: sheetList.width
+                    spacing: 16
+                    property alias filterInput: filterField
+                    onHeightChanged: if (lib._resetScroll) sheetList.positionViewAtBeginning()
+
+                    DetailHeroCard {
+                        width: parent.width
+                    }
+
+                    // ---- Filter & Sort toolbar (shown when tracks are loaded) ----
+                    Item {
+                        width: parent.width
+                        height: 44
+                        visible: lib.sheetItem.readable && lib.sheetTracks.length > 0
+
+                        // instant filter pill (Ctrl+F)
+                        Rectangle {
+                            id: filterPill
+                            anchors.left: parent.left
+                            anchors.verticalCenter: parent.verticalCenter
+                            height: 40
+                            width: Math.min(340, Math.max(200, parent.width - sortGroup.width - 20))
+                            radius: height / 2
+                            color: filterField.activeFocus ? Qt.alpha(lib.view.accent, 0.16) : Qt.alpha(lib.view.ink, 0.08)
+                            Behavior on color { ColorFade {} }
+
+                            Icon {
+                                id: filterIcon
+                                anchors.left: parent.left
+                                anchors.leftMargin: 14
+                                anchors.verticalCenter: parent.verticalCenter
+                                name: "search"
+                                size: 18
+                                color: filterField.activeFocus ? lib.view.accent : lib.view.inkDim
+                            }
+                            TextInput {
+                                id: filterField
+                                anchors.left: filterIcon.right
+                                anchors.leftMargin: 8
+                                anchors.right: clearFilterBtn.visible ? clearFilterBtn.left : parent.right
+                                anchors.rightMargin: 8
+                                anchors.verticalCenter: parent.verticalCenter
+                                font.family: Typography.family
+                                font.pixelSize: 14
+                                color: lib.view.ink
+                                selectionColor: lib.view.accent
+                                selectedTextColor: lib.view.textOnAccent
+                                clip: true
+                                text: lib.sheetFilter
+                                onTextEdited: lib.sheetFilter = text
+                                Keys.onEscapePressed: {
+                                    if (text !== "") {
+                                        lib.sheetFilter = "";
+                                    } else {
+                                        lib.view.takeKeys();
+                                    }
+                                }
+                                Keys.onDownPressed: {
+                                    lib.view.takeKeys();
+                                    lib.kbActive = true;
+                                }
+                                Keys.onReturnPressed: {
+                                    lib.view.takeKeys();
+                                    if (lib.viewTracks.length > 0)
+                                        lib.sheetPick(0);
+                                }
+                            }
+                            StyledText {
+                                anchors.left: filterField.left
+                                anchors.verticalCenter: parent.verticalCenter
+                                visible: filterField.text === ""
+                                role: "bodyMedium"
+                                color: lib.view.inkDim
+                                text: "Filter tracks… (Ctrl+F)"
+                            }
+                            IconButton {
+                                id: clearFilterBtn
+                                anchors.right: parent.right
+                                anchors.rightMargin: 4
+                                anchors.verticalCenter: parent.verticalCenter
+                                size: "xs"
+                                icon: "close"
+                                iconSize: 16
+                                visible: lib.sheetFilter !== ""
+                                color: "transparent"
+                                contentColor: lib.view.inkDim
+                                onClicked: {
+                                    lib.sheetFilter = "";
+                                    lib.view.takeKeys();
+                                }
+                                Tooltip { text: "Clear filter"; keys: "Esc" }
+                            }
+                        }
+
+                        // connected sort buttons
+                        Row {
+                            id: sortGroup
+                            anchors.right: parent.right
+                            anchors.verticalCenter: parent.verticalCenter
+                            spacing: 2
+                            Repeater {
+                                model: [
+                                    { key: "order", label: "Order" },
+                                    { key: "title", label: "Title" },
+                                    { key: "artist", label: "Artist" },
+                                    { key: "duration", label: "Time" }
+                                ]
+                                ConnectedButton {
+                                    required property var modelData
+                                    required property int index
+                                    implicitHeight: 36
+                                    position: index === 0 ? "first" : index === 3 ? "last" : "middle"
+                                    selected: lib.sheetSort === modelData.key
+                                    showCheck: false
+                                    text: modelData.label + (selected && modelData.key !== "order" ? (lib.sheetSortAsc ? " ↑" : " ↓") : "")
+                                    color: selected ? lib.view.accent : Qt.alpha(lib.view.ink, 0.08)
+                                    contentColor: selected ? lib.view.textOnAccent : lib.view.ink
+                                    onClicked: lib.setSheetSort(modelData.key)
+                                }
+                            }
+                        }
+                    }
+
+                    // empty filter result state
+                    Item {
+                        width: parent.width
+                        height: 84
+                        visible: lib.sheetItem.readable && lib.sheetTracks.length > 0 && lib.viewTracks.length === 0
+                        StyledText {
+                            anchors.centerIn: parent
+                            role: "bodyLarge"
+                            color: lib.view.inkDim
+                            text: "No tracks match \"" + lib.sheetFilter.trim() + "\""
+                        }
+                    }
+
+                    Item { width: 1; height: 2 }
+                }
+
+                delegate: SpotifyTrackRow {
+                    id: srow
+                    view: lib.view
+                    readonly property var entry: lib.viewTracks[index] || ({ track: ({}), origIndex: index })
+                    readonly property var modelData: entry.track || ({})
+                    width: sheetList.width
+                    count: sheetList.count
+                    art: lib.sheetItem.kind === "album" ? "" : (modelData.cover || "")
+                    numbered: lib.sheetItem.kind === "album"
+                    title: modelData.name || ""
+                    subtitle: modelData.artist || ""
+                    duration: modelData.ms || 0
+                    trackUri: modelData.uri || ""
+                    reorderable: lib.sheetCanReorder
+                    dragging: sheet.dragFrom === index
+                    opacity: sheet.dragFrom === index ? 0.30 : 1
+                    focused: lib.kbActive && sheetList.currentIndex === index
+                    rowColor: Qt.alpha(lib.view.ink, 0.06)
+                    Appear { shown: lib.sheetOpen; delay: 90 + Math.min(srow.index, 12) * 18 }
+                    onPlay: lib.sheetPick(index)
+                    onDragStarted: sy => sheet.startDrag(index, sy)
+                    onDragMoved: sy => sheet.moveDrag(sy)
+                    onDragEnded: sheet.endDrag()
+                    onMenu: (x, y) => {
+                        if (!lib.sheetArtist && srow.modelData.uri)
+                            lib.view.plMenu.menuFor(srow.modelData.uri, srow.modelData.name, srow, x, y,
+                                lib.sheetEditable ? { remove: () => lib.removeSheetRow(srow.entry.origIndex) } : {});
+                    }
+                    // drop target line indicator during drag-to-reorder
+                    Rectangle {
+                        visible: sheet.dragFrom >= 0 && sheet.dragTo === srow.index && sheet.dragFrom !== srow.index
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.leftMargin: 12
+                        anchors.rightMargin: 12
+                        y: sheet.dragTo > sheet.dragFrom ? parent.height - 2 : -2
+                        height: 4
+                        radius: 2
+                        color: lib.view.accent
+                        z: 5
+                    }
+                }
+            }
+
+            // floating lifted ghost pill while dragging a playlist row
+            Rectangle {
+                id: dragGhost
+                visible: sheet.dragFrom >= 0 && !lib.sheetArtist
+                readonly property var draggedTrack: sheet.dragFrom >= 0 && lib.viewTracks[sheet.dragFrom] ? lib.viewTracks[sheet.dragFrom].track : null
+                x: 24
+                y: sheet.dragY
+                width: sheetList.width - 8
+                height: 68
+                z: 12
+                radius: Motion.shapeLarge
+                color: Qt.tint(Qt.alpha(lib.view.container, 0.96), Qt.alpha(lib.view.accent, 0.16))
+                Elevation {
+                    anchors.fill: parent
+                    radius: parent.radius
+                    level: 5
+                }
+                Row {
+                    anchors.fill: parent
+                    anchors.leftMargin: 16
+                    anchors.rightMargin: 16
+                    spacing: 14
+                    Icon {
+                        anchors.verticalCenter: parent.verticalCenter
+                        name: "drag_indicator"
+                        size: 20
+                        color: lib.view.accent
+                    }
+                    ShapeMask {
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 46
+                        height: 46
+                        source: dragGhost.draggedTrack ? (dragGhost.draggedTrack.cover || "") : ""
+                        sourceWidth: 96
+                        placeholder: lib.view.container
+                        shape: "squircle"
+                    }
+                    Column {
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: parent.width - 120
+                        spacing: 2
+                        StyledText {
+                            width: parent.width
+                            role: "titleMedium"
+                            emphasized: true
+                            jp: true
+                            elide: Text.ElideRight
+                            color: lib.view.ink
+                            text: dragGhost.draggedTrack ? (dragGhost.draggedTrack.name || "") : ""
+                        }
+                        StyledText {
+                            width: parent.width
+                            role: "bodyMedium"
+                            jp: true
+                            elide: Text.ElideRight
+                            color: lib.view.inkDim
+                            text: dragGhost.draggedTrack ? (dragGhost.draggedTrack.artist || "") : ""
+                        }
+                    }
+                }
+            }
+
+            // ---- Artist full-width scrollable page: Hero Card + Popular tracks + Albums & Singles strips ----
+            Flickable {
+                id: artistFlick
+                anchors.fill: parent
+                anchors.leftMargin: 20
+                anchors.rightMargin: 20
+                topMargin: 20
+                bottomMargin: 24
+                clip: true
+                visible: lib.sheetArtist
+                opacity: lib.sheetWaiting ? 0 : 1
+                Behavior on opacity { Fade {} }
+                contentWidth: width
+                contentHeight: artistCol.implicitHeight + 24
+                boundsBehavior: Flickable.StopAtBounds
+
+                Column {
+                    id: artistCol
+                    width: artistFlick.width
+                    spacing: 24
+
+                    DetailHeroCard {
+                        width: parent.width
+                    }
+
+                    // 1. Popular tracks (up to 10 from Dev Mode search workaround)
+                    Column {
+                        width: parent.width
+                        spacing: 8
+                        visible: lib.artistData && (lib.artistData.popular.length > 0 || lib.artistData.popularLoading)
+
+                        Row {
+                            spacing: 8
+                            Icon {
+                                anchors.verticalCenter: parent.verticalCenter
+                                name: "local_fire_department"
+                                size: 20
+                                color: lib.view.accent
+                            }
+                            StyledText {
+                                anchors.verticalCenter: parent.verticalCenter
+                                role: "titleLarge"
+                                emphasized: true
+                                color: lib.view.ink
+                                text: "Popular"
+                            }
+                        }
+                        Column {
+                            width: parent.width
+                            spacing: 3
+                            Repeater {
+                                model: lib.artistData ? lib.artistData.popular : []
+                                delegate: SpotifyTrackRow {
+                                    id: prow
+                                    required property var modelData
+                                    view: lib.view
+                                    width: parent ? parent.width : 0
+                                    count: lib.artistData ? lib.artistData.popular.length : 0
+                                    art: modelData.cover
+                                    numbered: true
+                                    title: modelData.name
+                                    subtitle: modelData.album || modelData.artist
+                                    duration: modelData.ms || 0
+                                    trackUri: modelData.uri
+                                    rowColor: Qt.alpha(lib.view.ink, 0.06)
+                                    Appear { shown: lib.sheetOpen && lib.sheetArtist; delay: 90 + Math.min(prow.index, 10) * 20 }
+                                    onPlay: lib.playArtistPopular(index)
+                                    onMenu: (x, y) => lib.view.plMenu.menuFor(prow.modelData.uri, prow.modelData.name, prow, x, y,
+                                        { artistId: prow.modelData.artistId, artistUri: prow.modelData.artistUri, artistName: prow.modelData.artistName })
+                                }
+                            }
+                        }
+                    }
+
+                    // 2. Albums strip
+                    ArtistReleaseStrip {
+                        width: parent.width
+                        icon: "album"
+                        heading: "Albums"
+                        items: lib.artistData ? lib.artistData.albums : []
+                        shown: lib.sheetOpen && lib.sheetArtist
+                    }
+
+                    // 3. Singles & EPs strip
+                    ArtistReleaseStrip {
+                        width: parent.width
+                        icon: "music_note"
+                        heading: "Singles & EPs"
+                        items: lib.artistData ? lib.artistData.singles : []
+                        shown: lib.sheetOpen && lib.sheetArtist
+                    }
+                }
+            }
         }
     }
 
-    Rectangle {
-        id: sheet
-        width: Math.min(580, Math.max(420, lib.width * 0.42))
-        anchors.top: parent.top
-        anchors.bottom: parent.bottom
-        x: lib.sheetOpen ? lib.width - width : lib.width + 40
-        Behavior on x { Spring { speed: "default" } }
-        opacity: lib.sheetOpen ? 1 : 0
-        Behavior on opacity { Fade {} }
-        visible: opacity > 0.01
+    // ---- Shared rounded editorial Hero Card (no abrupt banner seam, flat M3E tonal scrim) ----
+    component DetailHeroCard: ClippingRectangle {
+        id: hero
         radius: Motion.shapeExtraLarge
-        color: lib.view.container
+        color: Qt.alpha(lib.view.base, 0.45)
+        implicitHeight: Math.max(268, heroInfoCol.implicitHeight + 88)
+        height: implicitHeight
 
-        // nothing below gets the pointer
-        MouseArea {
+        SpringValue {
+            id: heroArtScale
+            target: !lib.sheetOpen ? 0.78 : heroArtHit.pressed ? 0.96 : (heroArtHit.containsMouse || sheet.sheetHere) ? 1.05 : 1.0
+            stiffness: 520
+            ratio: 0.66
+            epsilon: 0.001
+        }
+        SpringValue {
+            id: heroMedPop
+            target: lib.sheetOpen && (sheet.sheetHere || heroArtHit.containsMouse) ? 1.0 : 0.0
+            stiffness: 680
+            ratio: 0.62
+            epsilon: 0.002
+        }
+
+        // blurred full-bleed cover art clipped cleanly to this Hero Card only (zero seam on tracks below)
+        Image {
+            id: heroBannerRaw
             anchors.fill: parent
-            onWheel: w => w.accepted = true
+            source: lib.sheetOpen ? lib.sheetCover : ""
+            sourceSize: Qt.size(512, 512)
+            fillMode: Image.PreserveAspectCrop
+            asynchronous: true
+            visible: false
+        }
+        MultiEffect {
+            anchors.fill: parent
+            source: heroBannerRaw
+            visible: lib.sheetOpen && lib.sheetCover !== ""
+            blurEnabled: true
+            blur: 0.68
+            blurMax: 48
+            saturation: 0.55
+            autoPaddingEnabled: false
+        }
+        // flat M3E tonal scrim (zero gradients)
+        Rectangle {
+            anchors.fill: parent
+            color: Qt.alpha(lib.view.container, 0.72)
         }
 
-        IconButton {
-            anchors.right: parent.right
-            anchors.top: parent.top
-            anchors.margins: 16
-            size: "s"
-            icon: "close"
-            color: Qt.alpha(lib.view.ink, 0.08)
-            contentColor: lib.view.textOnContainer
-            onClicked: lib.sheetOpen = false
-        }
-        // from an artist's album back to the artist
-        IconButton {
+        // top-left Back pill button
+        Clickable {
+            id: heroBackBtn
             anchors.left: parent.left
             anchors.top: parent.top
             anchors.margins: 16
-            size: "s"
-            icon: "arrow_back"
-            color: Qt.alpha(lib.view.ink, 0.08)
-            contentColor: lib.view.textOnContainer
-            opacity: lib.sheetBack ? 1 : 0
-            scale: lib.sheetBack ? 1 : 0.6
-            visible: opacity > 0.01
-            Behavior on opacity { Fade {} }
-            Behavior on scale { Spring { speed: "fast" } }
+            z: 4
+            height: 36
+            width: backBtnRow.implicitWidth + 24
+            restRadius: height / 2
+            pressedRadius: Motion.shapeMedium
+            color: Qt.alpha(lib.view.base, 0.50)
+            contentColor: lib.view.ink
             onClicked: lib.closeSheet()
+            Row {
+                id: backBtnRow
+                anchors.centerIn: parent
+                spacing: 6
+                Icon {
+                    anchors.verticalCenter: parent.verticalCenter
+                    name: "arrow_back"
+                    size: 18
+                    color: lib.view.ink
+                }
+                StyledText {
+                    anchors.verticalCenter: parent.verticalCenter
+                    role: "labelLarge"
+                    emphasized: true
+                    jp: true
+                    color: lib.view.ink
+                    text: lib.sheetBack ? lib.sheetBack.name : (lib.searchMode ? "Search" : "Library")
+                }
+            }
+            Tooltip { text: "Go back"; keys: "Esc"; below: true }
         }
 
+        // Hero content: cover medallion + editorial metadata + sculpted action dock
         Item {
-            id: sheetHead
+            id: heroRow
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.top: parent.top
-            anchors.margins: 24
-            anchors.rightMargin: 64
-            height: 168
+            anchors.bottom: parent.bottom
+            anchors.leftMargin: 28
+            anchors.rightMargin: 28
+            anchors.topMargin: 60
+            anchors.bottomMargin: 24
 
-            ShapeMask {
-                id: sheetArt
-                width: 152
-                height: 152
+            Item {
+                id: heroArtWrap
+                width: 176
+                height: 176
+                anchors.left: parent.left
                 anchors.verticalCenter: parent.verticalCenter
-                source: lib.sheetItem.cover
-                sourceWidth: 320
-                placeholder: Qt.alpha(lib.view.ink, 0.1)
-                shape: lib.sheetArtist ? "circle" : Soloist.contextUri !== "" && Soloist.contextUri === lib.sheetItem.uri ? lib.playingShape : lib.coverShape
-                scale: lib.sheetOpen ? 1 : 0.7
-                Behavior on scale { Spring { speed: "slow" } }
+                scale: heroArtScale.value
+
+                ShapeMask {
+                    anchors.fill: parent
+                    source: lib.sheetCover
+                    sourceWidth: 360
+                    placeholder: Qt.alpha(lib.view.ink, 0.12)
+                    shape: lib.sheetArtist ? "circle" : sheet.sheetHere ? lib.playingShape : lib.coverShape
+                }
+                MouseArea {
+                    id: heroArtHit
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: {
+                        if (sheet.sheetHere)
+                            lib.view.player.togglePlaying();
+                        else if (lib.sheetArtist)
+                            lib.playArtistPopular(0);
+                        else
+                            Spotify.playContext(lib.sheetItem.uri);
+                    }
+                }
+                Item {
+                    anchors.right: parent.right
+                    anchors.bottom: parent.bottom
+                    anchors.rightMargin: -8
+                    anchors.bottomMargin: -8
+                    width: 52
+                    height: 52
+                    scale: heroMedPop.value
+                    opacity: Math.min(1, heroMedPop.value * 1.2)
+                    visible: heroMedPop.value > 0.01
+                    ShapeBadge {
+                        anchors.fill: parent
+                        shapeRest: "cookie9"
+                        shapeActive: "cookie9"
+                        calmRest: false
+                        ownHover: false
+                        spinning: sheet.sheetPlaying && lib.shown && lib.sheetOpen
+                        spinSpeed: 24
+                        color: lib.view.accent
+                        badgeScale: heroMedHit.pressed ? 0.90 : heroMedHit.containsMouse ? 1.14 : 1.0
+                        Icon {
+                            anchors.centerIn: parent
+                            name: sheet.sheetPlaying ? (heroMedHit.containsMouse ? "pause" : "graphic_eq") : "play_arrow"
+                            filled: true
+                            size: 24
+                            color: lib.view.textOnAccent
+                        }
+                    }
+                    MouseArea {
+                        id: heroMedHit
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            if (sheet.sheetHere)
+                                lib.view.player.togglePlaying();
+                            else if (lib.sheetArtist)
+                                lib.playArtistPopular(0);
+                            else
+                                Spotify.playContext(lib.sheetItem.uri);
+                        }
+                    }
+                }
             }
+
             Column {
-                anchors.left: sheetArt.right
-                anchors.leftMargin: 20
+                id: heroInfoCol
+                anchors.left: heroArtWrap.right
+                anchors.leftMargin: 28
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
-                spacing: 4
-                StyledText {
-                    role: "labelLarge"
-                    color: Qt.alpha(lib.view.textOnContainer, 0.7)
-                    text: lib.sheetItem.kind === "album" ? "Album" : lib.sheetArtist ? "Artist" : "Playlist"
+                spacing: 8
+
+                // Eyebrow pills: Kind + Count + Total Runtime
+                Flow {
+                    width: parent.width
+                    spacing: 8
+                    Rectangle {
+                        height: 28
+                        width: kindRow.implicitWidth + 20
+                        radius: height / 2
+                        color: lib.view.accent
+                        Row {
+                            id: kindRow
+                            anchors.centerIn: parent
+                            spacing: 5
+                            Icon {
+                                anchors.verticalCenter: parent.verticalCenter
+                                name: lib.sheetAlbum ? "album" : lib.sheetArtist ? "person" : "queue_music"
+                                size: 15
+                                color: lib.view.textOnAccent
+                            }
+                            StyledText {
+                                anchors.verticalCenter: parent.verticalCenter
+                                role: "labelMedium"
+                                emphasized: true
+                                preset: "badge"
+                                color: lib.view.textOnAccent
+                                text: lib.sheetAlbum ? "Album" : lib.sheetArtist ? "Artist" : "Playlist"
+                            }
+                        }
+                    }
+                    Rectangle {
+                        readonly property int n: lib.sheetArtist
+                            ? (lib.artistData ? lib.artistData.albums.length + lib.artistData.singles.length : 0)
+                            : (Spotify.detail.uri === lib.sheetItem.uri ? (Spotify.detail.total || lib.sheetTracks.length) : 0)
+                        visible: n > 0
+                        height: 28
+                        width: cntTxt.implicitWidth + 18
+                        radius: height / 2
+                        color: lib.view.tertiary
+                        StyledText {
+                            id: cntTxt
+                            anchors.centerIn: parent
+                            role: "labelMedium"
+                            emphasized: true
+                            preset: "badge"
+                            color: lib.view.textOnTertiary
+                            text: parent.n + (lib.sheetArtist ? (parent.n === 1 ? " release" : " releases") : (parent.n === 1 ? " song" : " songs"))
+                        }
+                    }
+                    Rectangle {
+                        visible: !lib.sheetArtist && lib.sheetRuntime !== ""
+                        height: 28
+                        width: rtTxt.implicitWidth + 18
+                        radius: height / 2
+                        color: Qt.alpha(lib.view.ink, 0.14)
+                        StyledText {
+                            id: rtTxt
+                            anchors.centerIn: parent
+                            role: "labelMedium"
+                            emphasized: true
+                            preset: "badge"
+                            color: lib.view.ink
+                            text: lib.sheetRuntime
+                        }
+                    }
                 }
+
                 SwapText {
                     width: parent.width
-                    role: "headlineSmall"
+                    role: "headlineMedium"
                     emphasized: true
                     jp: true
                     wrapMode: Text.Wrap
                     maximumLineCount: 2
                     elide: Text.ElideRight
-                    color: lib.view.textOnContainer
-                    value: lib.sheetItem.name
+                    color: lib.view.ink
+                    value: lib.sheetName
+                }
+
+                // Genre chips on artist pages; clean owner / album artist subtitle otherwise
+                Flow {
+                    visible: lib.sheetArtist && lib.artistData && lib.artistData.genres.length > 0
+                    width: parent.width
+                    spacing: 6
+                    Repeater {
+                        model: lib.sheetArtist && lib.artistData ? lib.artistData.genres.slice(0, 5) : []
+                        delegate: Rectangle {
+                            required property string modelData
+                            height: 24
+                            width: gTxt.implicitWidth + 16
+                            radius: height / 2
+                            color: Qt.alpha(lib.view.ink, 0.12)
+                            StyledText {
+                                id: gTxt
+                                anchors.centerIn: parent
+                                role: "labelSmall"
+                                emphasized: true
+                                color: Qt.alpha(lib.view.ink, 0.88)
+                                text: parent.modelData
+                            }
+                        }
+                    }
                 }
                 StyledText {
+                    visible: !(lib.sheetArtist && lib.artistData && lib.artistData.genres.length > 0) && lib.sheetSubClean !== ""
+                    width: parent.width
+                    role: "bodyLarge"
+                    jp: true
+                    elide: Text.ElideRight
+                    color: Qt.alpha(lib.view.ink, 0.82)
+                    text: lib.sheetSubClean
+                }
+                // Playlist description when present
+                StyledText {
+                    visible: lib.sheetDesc !== ""
                     width: parent.width
                     role: "bodyMedium"
                     jp: true
+                    wrapMode: Text.Wrap
+                    maximumLineCount: 2
                     elide: Text.ElideRight
-                    color: Qt.alpha(lib.view.textOnContainer, 0.7)
-                    text: lib.sheetItem.sub
+                    color: lib.view.inkDim
+                    text: lib.sheetDesc
                 }
-                Item { width: 1; height: 8 }
-                Row {
-                    spacing: 8
-                    Button {
-                        size: "s"
-                        icon: "play_arrow"
-                        text: "Play"
-                        color: lib.view.accent
-                        contentColor: lib.view.textOnAccent
-                        onClicked: Spotify.playContext(lib.sheetItem.uri)
-                    }
-                    IconButton {
-                        size: "s"
-                        widthMode: "wide"
-                        icon: "shuffle"
-                        color: Qt.alpha(lib.view.ink, 0.1)
-                        contentColor: lib.view.textOnContainer
-                        onClicked: lib.shuffleSheet()
-                    }
-                    // the whole album to a playlist
-                    IconButton {
-                        id: albumAdd
-                        readonly property bool can: lib.sheetItem.kind === "album" && lib.sheetTracks.length > 0
-                        size: "s"
-                        icon: "playlist_add"
-                        color: Qt.alpha(lib.view.ink, 0.1)
-                        contentColor: lib.view.textOnContainer
-                        opacity: can ? 1 : 0
-                        scale: can ? 1 : 0.6
-                        visible: opacity > 0.01
-                        Behavior on opacity { Fade {} }
-                        Behavior on scale { Spring { speed: "fast" } }
-                        onClicked: lib.pickAlbum(albumAdd)
+
+                Item { width: 1; height: 4 }
+
+                // Sculpted floating tonal action dock
+                Rectangle {
+                    height: actionRow.implicitHeight + 10
+                    width: actionRow.implicitWidth + 12
+                    Behavior on width { Spring { speed: "fast" } }
+                    radius: height / 2
+                    color: Qt.alpha(lib.view.base, 0.40)
+                    Row {
+                        id: actionRow
+                        anchors.centerIn: parent
+                        spacing: 6
+                        Button {
+                            size: "s"
+                            icon: sheet.sheetPlaying ? "pause" : "play_arrow"
+                            text: sheet.sheetPlaying ? "Pause" : "Play"
+                            color: lib.view.accent
+                            contentColor: lib.view.textOnAccent
+                            onClicked: {
+                                if (sheet.sheetHere)
+                                    lib.view.player.togglePlaying();
+                                else if (lib.sheetArtist)
+                                    lib.playArtistPopular(0);
+                                else
+                                    Spotify.playContext(lib.sheetItem.uri);
+                            }
+                        }
+                        IconButton {
+                            size: "s"
+                            widthMode: "wide"
+                            icon: "shuffle"
+                            color: Qt.alpha(lib.view.ink, 0.14)
+                            contentColor: lib.view.ink
+                            onClicked: {
+                                if (lib.sheetArtist) {
+                                    lib.view.player.shuffle = true;
+                                    lib.playArtistPopular(0);
+                                } else {
+                                    lib.shuffleSheet();
+                                }
+                            }
+                            Tooltip { text: "Shuffle play" }
+                        }
+                        // Save / Saved M3E toggle pill on album pages
+                        Clickable {
+                            id: saveAlbumBtn
+                            visible: lib.sheetAlbum
+                            height: 36
+                            width: saveAlbRow.implicitWidth + 24
+                            Behavior on width { Spring { speed: "fast" } }
+                            checkable: true
+                            checked: lib.albumSaved
+                            restRadius: height / 2
+                            checkedRadius: Motion.shapeMedium
+                            pressedRadius: Motion.shapeSmall
+                            color: lib.albumSaved ? lib.view.tertiary : Qt.alpha(lib.view.ink, 0.14)
+                            contentColor: lib.albumSaved ? lib.view.textOnTertiary : lib.view.ink
+                            clip: true
+                            onClicked: lib.toggleSaveAlbum()
+                            Row {
+                                id: saveAlbRow
+                                anchors.left: parent.left
+                                anchors.leftMargin: 12
+                                anchors.verticalCenter: parent.verticalCenter
+                                spacing: 6
+                                Icon {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    name: lib.albumSaved ? "check" : "bookmark"
+                                    size: 16
+                                    color: saveAlbumBtn.contentColor
+                                }
+                                SwapText {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    role: "labelLarge"
+                                    emphasized: true
+                                    color: saveAlbumBtn.contentColor
+                                    value: lib.albumSaved ? "Saved" : "Save album"
+                                }
+                            }
+                        }
+                        // Follow / Following M3E toggle pill on artist pages
+                        Clickable {
+                            id: followBtn
+                            visible: lib.sheetArtist
+                            height: 36
+                            width: followRow.implicitWidth + 24
+                            Behavior on width { Spring { speed: "fast" } }
+                            checkable: true
+                            checked: lib.artistFollowed
+                            restRadius: height / 2
+                            checkedRadius: Motion.shapeMedium
+                            pressedRadius: Motion.shapeSmall
+                            color: lib.artistFollowed ? lib.view.tertiary : Qt.alpha(lib.view.ink, 0.14)
+                            contentColor: lib.artistFollowed ? lib.view.textOnTertiary : lib.view.ink
+                            clip: true
+                            onClicked: lib.toggleFollowArtist()
+                            Row {
+                                id: followRow
+                                anchors.left: parent.left
+                                anchors.leftMargin: 12
+                                anchors.verticalCenter: parent.verticalCenter
+                                spacing: 6
+                                Icon {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    name: lib.artistFollowed ? "check" : "add"
+                                    size: 16
+                                    color: followBtn.contentColor
+                                }
+                                SwapText {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    role: "labelLarge"
+                                    emphasized: true
+                                    color: followBtn.contentColor
+                                    value: lib.artistFollowed ? "Following" : "Follow"
+                                }
+                            }
+                        }
+                        // whole album to a playlist
+                        IconButton {
+                            id: albumAdd
+                            readonly property bool can: lib.sheetAlbum && lib.sheetTracks.length > 0
+                            size: "s"
+                            icon: "playlist_add"
+                            color: Qt.alpha(lib.view.ink, 0.14)
+                            contentColor: lib.view.ink
+                            visible: can
+                            onClicked: lib.pickAlbum(albumAdd)
+                            Tooltip { text: "Add album to playlist"; keys: "A" }
+                        }
+                        // your own playlist: name & description
+                        IconButton {
+                            id: editBtn
+                            readonly property bool can: !!lib.sheetPlaylist && lib.sheetPlaylist.mine
+                            size: "s"
+                            icon: "edit"
+                            color: Qt.alpha(lib.view.ink, 0.14)
+                            contentColor: lib.view.ink
+                            visible: can
+                            onClicked: lib.view.plMenu.editDetails(lib.sheetPlaylist, editBtn)
+                            Tooltip { text: "Edit playlist details"; keys: "E" }
+                        }
                     }
                 }
             }
         }
+    }
 
-        Item {
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.top: sheetHead.bottom
-            anchors.topMargin: 8
-            anchors.bottom: parent.bottom
-            anchors.margins: 16
+    component ArtistReleaseStrip: Column {
+        id: strip
+        property string icon: "album"
+        property string heading: ""
+        property var items: []
+        property bool shown: false
+        visible: items.length > 0
+        spacing: 10
 
-            LoadingIndicator {
-                anchors.centerIn: parent
-                width: 56
-                height: 56
-                visible: lib.sheetWaiting
-                running: visible
+        Row {
+            spacing: 8
+            Icon {
+                anchors.verticalCenter: parent.verticalCenter
+                name: strip.icon
+                size: 18
                 color: lib.view.accent
             }
-            // Development Mode lists the tracks of your own playlists only
             StyledText {
-                anchors.centerIn: parent
-                width: parent.width - 48
-                horizontalAlignment: Text.AlignHCenter
-                wrapMode: Text.Wrap
-                visible: !lib.sheetItem.readable
-                role: "bodyLarge"
-                color: Qt.alpha(lib.view.textOnContainer, 0.7)
-                text: "Spotify only shows this app the tracks of your own playlists. Play still works."
+                anchors.verticalCenter: parent.verticalCenter
+                role: "titleMedium"
+                emphasized: true
+                color: lib.view.ink
+                text: strip.heading
             }
+            Rectangle {
+                anchors.verticalCenter: parent.verticalCenter
+                height: 22
+                width: stripCnt.implicitWidth + 14
+                radius: height / 2
+                color: Qt.alpha(lib.view.ink, 0.10)
+                StyledText {
+                    id: stripCnt
+                    anchors.centerIn: parent
+                    role: "labelSmall"
+                    emphasized: true
+                    color: lib.view.inkDim
+                    text: String(strip.items.length)
+                }
+            }
+        }
 
-            ListView {
-                id: sheetList
-                anchors.fill: parent
-                clip: true
-                opacity: lib.sheetWaiting ? 0 : 1
-                Behavior on opacity { Fade {} }
-                spacing: 2
-                boundsBehavior: Flickable.StopAtBounds
-                highlightFollowsCurrentItem: false
-                model: sheetRows
-                ScrollIntoView { id: sheetScroll; view: sheetList }
-                onAtYEndChanged: if (atYEnd && count > 0) Spotify.loadDetailMore()
+        ListView {
+            width: parent.width
+            height: 212
+            orientation: ListView.Horizontal
+            spacing: 12
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            model: strip.items
+            delegate: Item {
+                id: rcard
+                required property var modelData
+                required property int index
+                width: 148
+                height: 210
+                Appear { shown: strip.shown; delay: 110 + Math.min(rcard.index, 6) * 28 }
 
-                delegate: SpotifyTrackRow {
-                    id: srow
-                    view: lib.view
-                    readonly property var modelData: lib.sheetTracks[index] || ({})
-                    width: sheetList.width
-                    count: sheetList.count
-                    // album tracks carry no cover: number them instead
-                    art: lib.sheetItem.kind === "album" ? "" : modelData.cover
-                    numbered: lib.sheetItem.kind === "album"
-                    title: modelData.name
-                    subtitle: lib.sheetArtist ? (modelData.year ? modelData.year + " · " : "") + modelData.total
-                        + (modelData.total === 1 ? " song" : " songs") : modelData.artist
-                    duration: modelData.ms || 0
-                    trackUri: modelData.uri
-                    focused: lib.kbActive && sheetList.currentIndex === index
-                    rowColor: Qt.alpha(lib.view.ink, 0.06)
-                    Appear { shown: lib.sheetOpen; delay: 120 + Math.min(srow.index, 12) * 22 }
-                    onPlay: lib.sheetPick(index)
-                    onMenu: (x, y) => {
-                        if (!lib.sheetArtist)
-                            lib.view.plMenu.menuFor(srow.modelData.uri, srow.modelData.name, srow, x, y);
+                SpringValue {
+                    id: rScale
+                    target: rHit.pressed ? 0.96 : rHit.containsMouse ? 1.04 : 1.0
+                    stiffness: 520
+                    ratio: 0.68
+                    epsilon: 0.001
+                }
+                SpringValue {
+                    id: rMedPop
+                    target: rHit.containsMouse ? 1.0 : 0.0
+                    stiffness: 660
+                    ratio: 0.64
+                    epsilon: 0.002
+                }
+
+                Item {
+                    id: rArtBox
+                    x: 6
+                    y: 6
+                    width: 136
+                    height: 136
+                    scale: rScale.value
+
+                    Elevation {
+                        anchors.fill: parent
+                        radius: Motion.shapeLarge
+                        level: rHit.containsMouse ? 4 : 2
                     }
+                    ShapeMask {
+                        anchors.fill: parent
+                        source: rcard.modelData.cover
+                        sourceWidth: 280
+                        placeholder: Qt.alpha(lib.view.ink, 0.10)
+                        shape: lib.coverShape
+                    }
+                    Item {
+                        anchors.right: parent.right
+                        anchors.bottom: parent.bottom
+                        anchors.rightMargin: -4
+                        anchors.bottomMargin: -4
+                        width: 38
+                        height: 38
+                        scale: rMedPop.value
+                        opacity: Math.min(1, rMedPop.value * 1.2)
+                        visible: rMedPop.value > 0.01
+                        ShapeBadge {
+                            anchors.fill: parent
+                            shapeRest: "cookie9"
+                            shapeActive: "cookie9"
+                            calmRest: false
+                            ownHover: false
+                            color: lib.view.accent
+                            Icon {
+                                anchors.centerIn: parent
+                                name: "play_arrow"
+                                filled: true
+                                size: 19
+                                color: lib.view.textOnAccent
+                            }
+                        }
+                    }
+                }
+
+                Column {
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.leftMargin: 6
+                    anchors.rightMargin: 6
+                    anchors.top: rArtBox.bottom
+                    anchors.topMargin: 10
+                    spacing: 2
+                    StyledText {
+                        width: parent.width
+                        role: "labelLarge"
+                        emphasized: true
+                        jp: true
+                        elide: Text.ElideRight
+                        color: lib.view.ink
+                        text: rcard.modelData.name
+                    }
+                    StyledText {
+                        width: parent.width
+                        role: "bodySmall"
+                        elide: Text.ElideRight
+                        color: lib.view.inkDim
+                        text: (rcard.modelData.year ? rcard.modelData.year + " · " : "") + rcard.modelData.total
+                            + (rcard.modelData.total === 1 ? " song" : " songs")
+                    }
+                }
+
+                MouseArea {
+                    id: rHit
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: lib.openArtistRelease(rcard.modelData)
                 }
             }
         }

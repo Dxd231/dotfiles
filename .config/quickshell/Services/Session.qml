@@ -460,6 +460,8 @@ Singleton {
         const target = it.wsName ? '"' + it.wsName + '"' : it.ws;
         Hyprland.dispatch('hl.dsp.window.move({ workspace = ' + target + ', follow = false, ' + sel + ' })');
         if (it.floating) {
+            if (Desktop.isDesktop(it.ws))
+                Desktop.own("0x" + bare);
             Hyprland.dispatch('hl.dsp.window.float({ action = "enable", ' + sel + ' })');
             Hyprland.dispatch('hl.dsp.window.resize({ x = ' + it.size[0] + ', y = ' + it.size[1] + ', exact = true, ' + sel + ' })');
             Hyprland.dispatch('hl.dsp.window.move({ x = ' + it.at[0] + ', y = ' + it.at[1] + ', exact = true, ' + sel + ' })');

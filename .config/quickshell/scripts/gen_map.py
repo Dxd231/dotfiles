@@ -11,8 +11,8 @@ import re, sys, os
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-SKIP = {"target", "__pycache__", ".git", "docs"}
-EXT = {".qml", ".py", ".rs", ".js", ".sh", ".lua"}
+SKIP = {"target", "__pycache__", ".git", "docs", "node_modules"}
+EXT = {".qml", ".py", ".rs", ".js", ".mjs", ".sh", ".lua"}
 GROUPS = ["shell.qml", "Services", "Modules", "Components", "scripts", "reader/src", "Picker", "sddm"]
 
 def files():

@@ -20,25 +20,43 @@ Scope {
     property var powerMenu: null
     property var activePlayer: null
 
-    property bool centerOpen: notifications ? notifications.centerOpen : false
+    // Combined left shade (docs/m3e/surfaces/shade.md): Quick Settings card on top, Notifications card below
+    // (QuickSettingsPanel.qml). Open state is unified on Notifications.centerOpen (bell / SUPER+C / SUPER+SHIFT+C /
+    // top-left hot corner); `_localOpen` is a fallback if notifications is null.
+    property bool _localOpen: false
+    readonly property bool centerOpen: notifications ? notifications.centerOpen : _localOpen
+    readonly property bool qsOpen: centerOpen
+    readonly property bool notifOpen: centerOpen
 
     function toggle(): void {
         if (notifications)
             notifications.toggleCenter();
+        else
+            _localOpen = !_localOpen;
     }
     function show(): void {
         if (notifications)
             notifications.centerOpen = true;
+        else
+            _localOpen = true;
     }
+    function closeQs(): void { hide(); }
     function hide(): void {
         if (notifications)
             notifications.centerOpen = false;
+        else
+            _localOpen = false;
     }
 
     function openPowerMenu(): void {
         hide();
         if (powerMenu)
             powerMenu.open();
+    }
+    function lockScreen(): void {
+        hide();
+        if (powerMenu)
+            powerMenu.lock();
     }
 
     // Quick-settings navigation: "" is the tiles page; "wifi" / "bluetooth" replace it with a detail page
@@ -47,7 +65,7 @@ Scope {
     readonly property bool btDrawerOpen: page === "bluetooth"
 
     function openPage(p): void {
-        if (!centerOpen) show();
+        show();
         page = p;
     }
     function togglePage(p): void {
@@ -72,6 +90,8 @@ Scope {
         function show(): void { controlCenter.show(); }
         function hide(): void { controlCenter.hide(); }
         function close(): void { controlCenter.hide(); }
+        // whether quick settings is open (the notification shade: notifications getOpen)
+        function getOpen(): bool { return controlCenter.qsOpen; }
         function openWifi(): void { controlCenter.openWifiDrawer(); }
         function closeWifi(): void { controlCenter.closeWifiDrawer(); }
         function toggleWifi(): void { controlCenter.toggleWifiDrawer(); }
@@ -88,6 +108,111 @@ Scope {
         function getGrayscale(): bool { return controlCenter.grayscaleActive; }
         function setGrayscaleMode(mode: string): void { controlCenter.setGrayscaleMode(mode); }
         function getGrayscaleMode(): string { return controlCenter.grayscaleMode; }
+        function toggleAirplane(): void { controlCenter.toggleAirplane(); }
+        function getAirplane(): bool { return controlCenter.airplane; }
+        function toggleHotspot(): void { controlCenter.toggleHotspot(); }
+        function getHotspot(): bool { return controlCenter.hotspotOn; }
+        function toggleDarkTheme(): void { controlCenter.toggleDarkTheme(); }
+        function getDarkTheme(): bool { return controlCenter.darkTheme; }
+        function pickColor(): void { controlCenter.pickColor(); }
+        function screenshot(): void { controlCenter.screenshot(); }
+        function toggleRecord(): void { controlCenter.toggleRecord(); }
+        function ocrSnip(): void { controlCenter.ocrSnip(); }
+    }
+
+    // ---- Actions that grab the screen (screenshot, record, OCR, colour picker) ----
+    // close the shade first and run the action once its exit has played, so it isn't in the shot
+    property var _afterClose: null
+    function runAfterClose(fn): void {
+        _afterClose = fn;
+        hide();
+        afterCloseTimer.restart();
+    }
+    Timer {
+        id: afterCloseTimer
+        interval: 320
+        onTriggered: {
+            const fn = controlCenter._afterClose;
+            controlCenter._afterClose = null;
+            if (fn)
+                fn();
+        }
+    }
+    function pickColor(): void {
+        runAfterClose(() => Quickshell.execDetached(["sh", "-c", "pkill -x hyprpicker || hyprpicker -a -l"]));
+    }
+    function screenshot(): void { runAfterClose(() => Capture.open("photo", null)); }
+    // a recording stops at once (nothing to keep out of the shot); a new one goes through the overlay
+    readonly property bool recording: Capture.recording
+    function toggleRecord(): void {
+        if (Capture.recording)
+            Capture.toggleRecording();
+        else
+            runAfterClose(() => Capture.toggleRecording());
+    }
+    function ocrSnip(): void { runAfterClose(() => Ocr.snip()); }
+
+    // ---- Dark theme (the wallpaper picker owns matugen's colour mode) ----
+    property var wallpaper: null
+    readonly property bool darkTheme: wallpaper ? wallpaper.colorMode === "dark" : true
+    function toggleDarkTheme(): void {
+        if (wallpaper)
+            wallpaper.setColorMode(darkTheme ? "light" : "dark");
+    }
+
+    // ---- Airplane mode: every radio soft-blocked through rfkill (/dev/rfkill is the user's via uaccess) ----
+    property bool airplane: false
+    Process {
+        id: rfkillQuery
+        command: ["rfkill", "-J", "-o", "SOFT"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                try {
+                    const devs = JSON.parse(text).rfkilldevices || [];
+                    controlCenter.airplane = devs.length > 0 && devs.every(d => d.soft === "blocked");
+                } catch (e) {}
+            }
+        }
+    }
+    Process {
+        id: rfkillSet
+        onExited: { rfkillQuery.running = false; rfkillQuery.running = true; }
+    }
+    function toggleAirplane(): void {
+        airplane = !airplane;
+        rfkillSet.command = ["rfkill", airplane ? "block" : "unblock", "all"];
+        rfkillSet.running = true;
+    }
+
+    // ---- Hotspot: NetworkManager's "Hotspot" connection (nmcli dev wifi hotspot makes it the first time).
+    // One Wi-Fi card: bringing it up drops the Wi-Fi connection. ----
+    readonly property string hotspotName: "Hotspot"
+    property bool hotspotOn: false
+    property bool hotspotBusy: false
+    Process {
+        id: hotspotQuery
+        command: ["nmcli", "-t", "-f", "NAME", "connection", "show", "--active"]
+        stdout: StdioCollector {
+            onStreamFinished: controlCenter.hotspotOn = text.split("\n").indexOf(controlCenter.hotspotName) !== -1
+        }
+    }
+    Process {
+        id: hotspotSet
+        onExited: {
+            controlCenter.hotspotBusy = false;
+            hotspotQuery.running = false;
+            hotspotQuery.running = true;
+        }
+    }
+    function toggleHotspot(): void {
+        if (hotspotBusy)
+            return;
+        hotspotBusy = true;
+        hotspotSet.command = hotspotOn
+            ? ["nmcli", "connection", "down", "id", hotspotName]
+            : ["sh", "-c", "nmcli connection up id \"$1\" || nmcli device wifi hotspot", "sh", hotspotName];
+        hotspotOn = !hotspotOn;
+        hotspotSet.running = true;
     }
 
     // ---- Audio (Pipewire) ----
@@ -456,6 +581,10 @@ Scope {
             loadGammaProc.running = true;
             grayscaleQueryProc.running = false;
             grayscaleQueryProc.running = true;
+            rfkillQuery.running = false;
+            rfkillQuery.running = true;
+            hotspotQuery.running = false;
+            hotspotQuery.running = true;
         } else {
             page = "";
             if (btAdapter && btAdapter.discovering) {
@@ -469,5 +598,7 @@ Scope {
         sunsetQueryProc.running = true;
         loadGammaProc.running = true;
         loadGrayscaleProc.running = true;
+        rfkillQuery.running = true;
+        hotspotQuery.running = true;
     }
 }

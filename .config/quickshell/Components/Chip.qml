@@ -17,26 +17,55 @@ Clickable {
     readonly property string _leading: _showCheck ? "check" : icon
 
     implicitHeight: 32
-    implicitWidth: Math.max(0, _w)
-    property real _w: row.implicitWidth + (_leading !== "" ? 8 : 16) + (trailingIcon !== "" ? 8 : 16)
+    implicitWidth: Math.max(0, wSpring.value)
+    SpringValue {
+        id: wSpring
+        target: row.implicitWidth + (chip._leading !== "" ? 8 : 16) + (chip.trailingIcon !== "" ? 8 : 16)
+        stiffness: 800
+        ratio: 0.6
+        epsilon: 0.2
+        instant: !chip.animate
+    }
     restRadius: Motion.shapeSmall
-    // unselected chips use a surface fill rather than the spec's 1px outline (design preference)
-    color: selected ? Colors.secondary_container : Colors.surface_container_highest
+    // elevated chip (androidx FilterChip/AssistChipTokens Elevated*): the flat chip's 1px outline is out
+    // (no borders), so unselected = surface_container_low lifted by a level-1 shadow, 2 on hover
+    color: selected ? Colors.secondary_container : Colors.surface_container_low
     contentColor: selected ? Colors.on_secondary_container : Colors.on_surface_variant
-    Behavior on _w { Spring { speed: "fast" } }
+
+    Elevation {
+        z: -1
+        anchors.fill: parent
+        radius: chip.radius
+        level: chip.enabled ? (chip.hovered ? 2 : 1) : 0
+    }
 
     Row {
         id: row
         anchors.verticalCenter: parent.verticalCenter
-        x: chip._leading !== "" ? 8 : 16
-        Behavior on x { Spring { speed: "fast" } }
+        SpringValue {
+            id: rowX
+            target: chip._leading !== "" ? 8 : 16
+            stiffness: 800
+            ratio: 0.6
+            epsilon: 0.1
+            instant: !chip.animate
+        }
+        x: rowX.value
         spacing: 8
 
         Icon {
+            id: leadIcon
             // the check grows in and out as the chip is selected (M3 filter chip)
             readonly property bool on: chip._leading !== ""
-            property real grow: on ? 1 : 0
-            Behavior on grow { Spring { speed: "fast" } }
+            SpringValue {
+                id: leadGrow
+                target: leadIcon.on ? 1 : 0
+                stiffness: 800
+                ratio: 0.6
+                epsilon: 0.005
+                instant: !chip.animate
+            }
+            readonly property real grow: leadGrow.value
             visible: grow > 0.01
             width: 18 * Math.max(0, Math.min(1, grow))
             opacity: Math.max(0, Math.min(1, grow))
@@ -49,6 +78,7 @@ Clickable {
         SwapText {
             anchors.verticalCenter: parent.verticalCenter
             role: "labelLarge"
+            active: chip.selected || chip.pressed
             value: chip.text
             color: chip.contentColor
         }

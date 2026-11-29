@@ -11,7 +11,8 @@ and given a status from the known-words store (Anki cards + manual marks).
   -> {"id": 1, "lines": [[{s, k, term, reading, status, freq, key}, ...], ...]}
         k is word | func | punct; term/reading/freq are empty when Yomitan has no answer
   <- {"id": 2, "op": "define", "term": "分かる", "reading": "わかる", "surface": "分かってた"}
-  -> {"id": 2, "term", "reading", "freq": [..], "pitch": [..], "chain": [..], "sections": [{dict, tags, html}]}
+  -> {"id": 2, "term", "reading", "freq": [..], "pitch": [..], "chain": [..], "sections": [{dict, tags, html}],
+        "grammar": {base: {term, reading, cls}, steps: [{name, meanings, usage}], built} | null}
   <- {"id": 3, "op": "mark", "term": "..", "reading": "..", "status": "known|learning|ignored|unknown|clear"}
   <- {"id": 4, "op": "sync"}                       pull card status from AnkiConnect
   -> {"id": 4, "known": n, "learning": n}
@@ -546,6 +547,47 @@ class Yomitan:
         freq, rank = Yomitan._ranks(entry, hw["term"])
         return {"term": hw["term"], "reading": hw["reading"], "freq": freq, "rank": rank, "pitch": pitch[:1], "chain": chain}
 
+    WORD_CLASS = {"adj-i": "i-adjective", "adj-ix": "i-adjective", "adj-na": "na-adjective", "v1": "ichidan verb",
+                  "vs": "する verb", "vs-i": "する verb", "vs-s": "する verb", "vk": "くる verb", "vz": "ずる verb"}
+
+    @staticmethod
+    def _grammar(entry, built=False):
+        """how the looked-up text is built from the entry's dictionary form: the base word, then Yomitan's rules in the
+        order they apply, each with its meanings and usage cut from the rule's description; None when nothing applies"""
+        rules = next((c["inflectionRules"] for c in entry.get("inflectionRuleChainCandidates", []) if c.get("inflectionRules")), [])
+        if not rules:
+            return None
+        hw = entry["headwords"][0]
+        cls = next((Yomitan.WORD_CLASS.get(c) or ("godan verb" if c.startswith("v5") else "")
+                    for c in hw.get("wordClasses", []) if Yomitan.WORD_CLASS.get(c) or c.startswith("v5")), "")
+        steps = []
+        for r in rules:
+            meanings, usage = [], []
+            for ln in (r.get("description") or "").splitlines():
+                ln = ln.strip()
+                if not ln:
+                    continue
+                if usage or ln.startswith("Usage:"):
+                    usage.append(ln[6:].strip() if ln.startswith("Usage:") else ln)
+                else:
+                    meanings.append(re.sub(r"^\d+\.\s*", "", ln))
+            steps.append({"name": r["name"], "meanings": meanings, "usage": " ".join(usage)})
+        return {"base": {"term": hw["term"], "reading": hw["reading"], "cls": cls}, "steps": steps, "built": built}
+
+    @staticmethod
+    def _built_from(entry, ents, surface):
+        """a dictionary word that is itself a derived form (欲しがる = 欲しい + がる): the grammar of another entry that
+        derives the whole surface"""
+        term = entry["headwords"][0]["term"]
+        for e in ents:
+            h = e["headwords"][0]
+            src = (h.get("sources") or [{}])[0]
+            if h["term"] != term and src.get("originalText") == surface:
+                g = Yomitan._grammar(e, True)
+                if g:
+                    return g
+        return None
+
     # ---- one word, many spellings: groups of entries sharing a JMdict id, cached per reading ----
 
     def _build_groups(self, reading, entries):
@@ -753,10 +795,13 @@ class Yomitan:
             out.append({"term": term, "reading": kata_to_hira(h["reading"]) if g else h["reading"], "chain": chain})
         return out
 
-    def entry(self, surface, term, reading):
+    def entry(self, surface, term, reading, found=None):
         """the dictionary entry for a word in its default spelling: an entry written exactly so, else one of its other
-        spellings (JMdict's, preferably, so the glossary is there), else the first Yomitan lists"""
+        spellings (JMdict's, preferably, so the glossary is there), else the first Yomitan lists; `found` (a list)
+        receives every entry Yomitan gave for the surface"""
         ents = post(YOMITAN + "/termEntries", {"term": surface}, 15).get("dictionaryEntries", [])
+        if found is not None:
+            found.extend(ents)
         if not any(e["headwords"][0]["term"] == term for e in ents):
             ents = ents + post(YOMITAN + "/termEntries", {"term": term}, 15).get("dictionaryEntries", [])
         self.prime([e["headwords"][0]["reading"] for e in ents])
@@ -1268,14 +1313,24 @@ def parse_srt(path):
     return lines
 
 
-_parsed = {}  # path -> (mtime, lines, toks): annotating a whole file is slow, statuses are re-read on every call
+_lines_cache = {}  # path -> (mtime, lines): fast cue-only parse for span/mine/capture (no full-file tokenization)
+_parsed = {}       # path -> (mtime, lines, toks): annotating a whole file is slow, statuses are re-read on every call
+
+
+def _load_lines(path):
+    mt = os.path.getmtime(path)
+    hit = _lines_cache.get(path)
+    if not hit or hit[0] != mt:
+        hit = (mt, parse_srt(path))
+        _lines_cache[path] = hit
+    return hit[1]
 
 
 def _load(path):
     mt = os.path.getmtime(path)
     hit = _parsed.get(path)
     if not hit or hit[0] != mt:
-        lines = parse_srt(path)
+        lines = _load_lines(path)
         hit = (mt, lines, annotate([l[2] for l in lines]))
         _parsed[path] = hit
     return hit[1], hit[2]
@@ -1425,7 +1480,7 @@ def _prepare(req):
     span, line = [0, 0], -1
     if req.get("path") and req.get("start") is not None and req["start"] >= 0:
         try:
-            lines, _toks = _load(req["path"])
+            lines = _load_lines(req["path"])
             line = _line_at(lines, req["start"])
             if line >= 0:
                 a, b = sentence_span(lines, line)
@@ -1610,7 +1665,7 @@ def candidates(req):
 def span_info(req):
     """The cue under the word and its neighbours, for the card's sentence preview: `auto` is what mining would take."""
     try:
-        lines, _toks = _load(req["path"])
+        lines = _load_lines(req["path"])
     except (OSError, KeyError):
         return {"line": -1}
     line = _line_at(lines, req.get("start", -1)) if req.get("start", -1) >= 0 else -1
@@ -1811,7 +1866,7 @@ def _ffmpeg(args):
 def capture(req):
     """Cut the sentence's audio and the target line's picture straight from the video and put them in the note.
     Settings come from mpvacious's subs2srs.conf so the files look like the ones mpvacious makes."""
-    lines, _toks = _load(req["path"])
+    lines = _load_lines(req["path"])
     a, b = req["span"]
     i = req.get("line", a)
     video = req.get("video") or ""
@@ -1923,10 +1978,12 @@ def handle(req):
         surface, term, reading = req.get("surface") or req["term"], req["term"], req.get("reading", "")
         if not yom.alive():
             return {"error": "yomitan-offline"}
-        e = yom.entry(surface, term, reading)
+        found = []
+        e = yom.entry(surface, term, reading, found)
         if not e:
             return {"error": "no-entry"}
         s = Yomitan._summary(e)
+        s["grammar"] = Yomitan._grammar(e) or Yomitan._built_from(e, found, surface)
         yom.prime([s["reading"]])
         s = yom.finish(s, Yomitan._seq(e))
         s["alts"] = yom.alternates(surface)

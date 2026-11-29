@@ -8,6 +8,7 @@ import Quickshell.Wayland
 import Quickshell.Widgets
 import qs
 import qs.Components
+import qs.Services
 
 // Wallpaper picker: a full-screen hero carousel over ~/Pictures/Wallpapers (or online posts),
 // with matugen color mode / preference controls. Applying a wallpaper re-themes
@@ -25,7 +26,7 @@ Item {
     property int carouselGap: 8          // M3 carousel item gap
     property real navRepeatMs: 90        // min time between steps while a key / the wheel is held
 
-    // ---- M3 hero carousel keylines (docs/m3e.md): item widths at 0, ±1, ±2, ±3 and "gone" past the edge ----
+    // ---- M3 hero carousel keylines (docs/m3e/README.md): item widths at 0, ±1, ±2, ±3 and "gone" past the edge ----
     // the hero is cardWidth, the edge sliver is 56 (m3_carousel_small_item_size_max); the medium and small items
     // share what is left of the half screen 72:28
     readonly property int slotStride: 120 // ListView slot pitch; cards draw at their keyline instead of their slot
@@ -57,11 +58,10 @@ Item {
     }
 
     // ---- shape and motion state shared by the header, the counter and the backdrop ----
-    readonly property var shapeCycle: [1, 5, 4, 2, 0]
-    property int selShape: 1
-    property int selFrom: 1
-    property real selMorph: 1
-    property bool selSpring: true
+    readonly property var shapeCycle: ["cookie9", "clover4", "sunny", "flower", "cookie4"]
+    property string selShape: "cookie9"
+    property string selFrom: "cookie9"
+    readonly property real selMorph: selSpring.value
     // the blurred backdrop cross-fades between two layers
     property string ambA: ""
     property string ambB: ""
@@ -73,14 +73,15 @@ Item {
         root.maybeLoadMore();
         selFrom = selShape;
         selShape = shapeCycle[(shapeCycle.indexOf(selShape) + 1) % shapeCycle.length];
-        selSpring = false;
-        selMorph = 0;
-        selSpring = true;
-        selMorph = 1;
+        selSpring.jump(0);
+        selSpring.target = 1;
     }
-    Behavior on selMorph {
-        enabled: root.selSpring
-        SpringAnimation { spring: Motion.springLanding.spring; damping: Motion.springLanding.damping; epsilon: 0.001 }
+    SpringValue {
+        id: selSpring
+        target: 1
+        stiffness: Motion.landingStiffness
+        ratio: Motion.landingRatio
+        epsilon: 0.001
     }
     onBackdropSourceChanged: {
         if (backdropSource === "")
@@ -97,9 +98,10 @@ Item {
     property int currentIndex: 0
     property bool wallpapersLoadedOnce: false
     property string colorMode: "dark"                 // "dark" | "light"
-    property string schemeType: "scheme-content"
-    property real contrast: 0.2                       // -1 .. 1
-    property string colorPreference: "lightness"      // matugen --prefer: "lightness" | "darkness"
+    property string schemeType: "scheme-tonal-spot"
+    property real contrast: 0.0                       // -1 .. 1
+    property string colorPreference: "score"          // "score" (Android default) | "lightness" | "darkness"
+    property string colorSpec: "2025"                 // Quickshell M3E spec: "2025" | "2021"
 
     property string _listing: ""                      // last file list, so reopening doesn't rebuild the carousel
     property double _lastNav: 0
@@ -107,6 +109,7 @@ Item {
 
     // ---- paths ----
     readonly property string _scripts: Qt.resolvedUrl("../scripts/wallfetch.py").toString().replace(/^file:\/\//, "")
+    readonly property string _m3eGen: Qt.resolvedUrl("../scripts/m3e_colors/generate.mjs").toString().replace(/^file:\/\//, "")
     readonly property string _stateFile: Paths.state + "/wallpapers.json"
     readonly property string _dir: root.wallpaperDir.replace("$HOME", Quickshell.env("HOME"))
     readonly property string _cache: Paths.cache
@@ -132,6 +135,7 @@ Item {
     property string pendingFocusPath: ""  // the file the carousel should land on after the next listing
     property bool _sortSwap: false
     property bool styleOpen: false
+    property string dnPickingSlot: ""     // "" | "day" | "night" (inline picker inside Style drawer)
     readonly property var schemes: [
         { "id": "scheme-content", "label": "Content" }, { "id": "scheme-expressive", "label": "Expressive" },
         { "id": "scheme-fidelity", "label": "Fidelity" }, { "id": "scheme-fruit-salad", "label": "Fruit salad" },
@@ -293,6 +297,13 @@ Item {
         root.savePrefs();
         styleApplyTimer.restart();
     }
+    function setColorSpec(spec) {
+        if ((spec !== "2025" && spec !== "2021") || spec === root.colorSpec)
+            return;
+        root.colorSpec = spec;
+        root.savePrefs();
+        styleApplyTimer.restart();
+    }
     Timer {
         id: styleApplyTimer
         interval: Motion.medium2
@@ -332,6 +343,8 @@ Item {
         onTriggered: root.rotationTick()
     }
     function rotationTick() {
+        if (root.dayNight.enabled)
+            return;
         if (root.rotation.every <= 0 || root.rotBusy || root.fetchInProgress)
             return;
         if (root.isOpen || (root.lockScreen && root.lockScreen.locked))
@@ -339,6 +352,127 @@ Item {
         if (Date.now() - root.rotation.last < root.rotation.every)
             return;
         root.rotateNow();
+    }
+
+    // ---- day-night mode: pair a day + night wallpaper (and optional light/dark theme sync) ----
+    property var dayNight: ({
+        "enabled": false,
+        "dayPath": "",
+        "nightPath": "",
+        "syncTheme": true,
+        "schedule": "sun",     // "sun" (Weather sunrise/sunset, fallback 06:00-18:00) | "custom"
+        "dayHour": 6,
+        "dayMin": 0,
+        "nightHour": 18,
+        "nightMin": 0
+    })
+    property double _dnNowMs: Date.now()
+    property string _dnLastPeriod: ""
+    property bool _dnPendingSync: false
+    readonly property bool dayNightHasSun: !!(Weather.today && Weather.today.sunrise && Weather.today.sunset)
+    readonly property bool isDayPeriod: {
+        if (root.dayNight.schedule === "sun" && root.dayNightHasSun) {
+            const t = root._dnNowMs / 1000;
+            return t >= Weather.today.sunrise && t < Weather.today.sunset;
+        }
+        const d = new Date(root._dnNowMs);
+        const cur = d.getHours() * 60 + d.getMinutes();
+        const ds = root.dayNight.schedule === "custom" ? ((root.dayNight.dayHour || 0) * 60 + (root.dayNight.dayMin || 0)) : 360;
+        const ns = root.dayNight.schedule === "custom" ? ((root.dayNight.nightHour || 0) * 60 + (root.dayNight.nightMin || 0)) : 1080;
+        return ds < ns ? (cur >= ds && cur < ns) : (cur >= ds || cur < ns);
+    }
+    readonly property string dayNightPeriod: root.isDayPeriod ? "day" : "night"
+    function _fmtHm(h, m) {
+        return (h < 10 ? "0" : "") + h + ":" + (m < 10 ? "0" : "") + m;
+    }
+    readonly property string dayNightScheduleHint: {
+        if (root.dayNight.schedule === "sun") {
+            if (root.dayNightHasSun)
+                return "Sunrise " + Weather.timeLabel(Weather.today.sunrise) + " · Sunset " + Weather.timeLabel(Weather.today.sunset);
+            return "06:00 – 18:00 (sun unavailable)";
+        }
+        return root._fmtHm(root.dayNight.dayHour, root.dayNight.dayMin) + " – " + root._fmtHm(root.dayNight.nightHour, root.dayNight.nightMin);
+    }
+    function setDayNight(patch, applyNow) {
+        const next = Object.assign({}, root.dayNight, patch);
+        next.enabled = next.enabled === true;
+        next.syncTheme = next.syncTheme !== false;
+        next.schedule = next.schedule === "custom" ? "custom" : "sun";
+        next.dayHour = Math.max(0, Math.min(23, Math.floor(Number(next.dayHour) || 0)));
+        next.dayMin = Math.max(0, Math.min(59, Math.floor(Number(next.dayMin) || 0)));
+        next.nightHour = Math.max(0, Math.min(23, Math.floor(Number(next.nightHour) || 0)));
+        next.nightMin = Math.max(0, Math.min(59, Math.floor(Number(next.nightMin) || 0)));
+        if (typeof next.dayPath !== "string") next.dayPath = "";
+        if (typeof next.nightPath !== "string") next.nightPath = "";
+        root.dayNight = next;
+        root.savePrefs();
+        if (applyNow !== false && next.enabled)
+            root.syncDayNight(true);
+    }
+    function setDayWallpaper(path) {
+        root.setDayNight({ "dayPath": path || "" }, root.dayNight.enabled && root.isDayPeriod);
+    }
+    function setNightWallpaper(path) {
+        root.setDayNight({ "nightPath": path || "" }, root.dayNight.enabled && !root.isDayPeriod);
+    }
+    function stepDayNightTime(which, deltaMin) {
+        const curH = which === "day" ? root.dayNight.dayHour : root.dayNight.nightHour;
+        const curM = which === "day" ? root.dayNight.dayMin : root.dayNight.nightMin;
+        const total = ((curH * 60 + curM + deltaMin) % 1440 + 1440) % 1440;
+        const h = Math.floor(total / 60), m = total % 60;
+        const patch = { "schedule": "custom" };
+        if (which === "day") { patch.dayHour = h; patch.dayMin = m; }
+        else { patch.nightHour = h; patch.nightMin = m; }
+        root.setDayNight(patch, true);
+    }
+    function syncDayNight(force) {
+        root._dnNowMs = Date.now();
+        if (!root.dayNight.enabled)
+            return;
+        if (!force && (root.isOpen || (root.lockScreen && root.lockScreen.locked))) {
+            root._dnPendingSync = true;
+            return;
+        }
+        const period = root.dayNightPeriod;
+        if (!force && root._dnLastPeriod === period)
+            return;
+        root._dnPendingSync = false;
+        root._dnLastPeriod = period;
+        const targetPath = period === "day" ? root.dayNight.dayPath : root.dayNight.nightPath;
+        const targetMode = period === "day" ? "light" : "dark";
+        const needWp = targetPath !== "" && !root.samePath(targetPath, root.currentWallpaper);
+        const needMode = root.dayNight.syncTheme && targetMode !== root.colorMode;
+        if (needWp) {
+            if (needMode) {
+                root.colorMode = targetMode;
+                root.saveColorMode(targetMode);
+            }
+            root.executeApply(targetPath, false);
+        } else if (needMode) {
+            root.setColorMode(targetMode);
+        }
+    }
+    Timer {
+        id: dayNightTimer
+        interval: 60000
+        repeat: true
+        running: root.dayNight.enabled && root._stateLoaded
+        triggeredOnStart: true
+        onTriggered: root.syncDayNight(false)
+    }
+    Connections {
+        target: Weather
+        function onTodayChanged() {
+            if (root.dayNight.enabled && root._stateLoaded)
+                root.syncDayNight(false);
+        }
+    }
+    Connections {
+        target: root.lockScreen
+        function onLockedChanged() {
+            if (root.lockScreen && !root.lockScreen.locked && root._dnPendingSync)
+                root.syncDayNight(false);
+        }
     }
 
     // the next wallpaper from the configured source (`source` overrides it, `mark` false leaves the clock alone)
@@ -408,8 +542,8 @@ Item {
         root.stateRun(["--set", "prefs", "--json", JSON.stringify({
             "source": root.onlineSource, "sort": root.onlineSort, "query": root.onlineQuery,
             "blocked": root.blocked, "queries": root.savedQueries, "recent": root.recentQueries, "colorMatch": root.colorMatch,
-            "localSort": root.localSort, "scheme": root.schemeType, "contrast": root.contrast,
-            "rotation": root.rotation
+            "localSort": root.localSort, "scheme": root.schemeType, "contrast": root.contrast, "colorSpec": root.colorSpec,
+            "rotation": root.rotation, "dayNight": root.dayNight
         })]);
     }
 
@@ -436,9 +570,26 @@ Item {
             root.schemeType = p.scheme;
         if (typeof p.contrast === "number" && p.contrast >= -1 && p.contrast <= 1)
             root.contrast = p.contrast;
+        if (p.colorSpec === "2025" || p.colorSpec === "2021")
+            root.colorSpec = p.colorSpec;
         if (p.rotation && typeof p.rotation.every === "number")
             root.rotation = { "every": p.rotation.every, "last": p.rotation.last || 0,
                 "source": ["local", "starred", "online"].indexOf(p.rotation.source) >= 0 ? p.rotation.source : "local" };
+        if (p.dayNight && typeof p.dayNight === "object") {
+            const dn = p.dayNight;
+            const numOr = (v, fb) => (typeof v === "number" && isFinite(v)) ? v : fb;
+            root.dayNight = {
+                "enabled": dn.enabled === true,
+                "dayPath": typeof dn.dayPath === "string" ? dn.dayPath : "",
+                "nightPath": typeof dn.nightPath === "string" ? dn.nightPath : "",
+                "syncTheme": dn.syncTheme !== false,
+                "schedule": dn.schedule === "custom" ? "custom" : "sun",
+                "dayHour": Math.max(0, Math.min(23, Math.floor(numOr(dn.dayHour, 6)))),
+                "dayMin": Math.max(0, Math.min(59, Math.floor(numOr(dn.dayMin, 0)))),
+                "nightHour": Math.max(0, Math.min(23, Math.floor(numOr(dn.nightHour, 18)))),
+                "nightMin": Math.max(0, Math.min(59, Math.floor(numOr(dn.nightMin, 0))))
+            };
+        }
         if (Array.isArray(d.favorites))
             root.favorites = d.favorites;
         if (d.files && typeof d.files === "object")
@@ -447,6 +598,8 @@ Item {
             root.history = d.history;
         root._stateLoaded = true;
         root._seedHistory();
+        if (root.dayNight.enabled)
+            Qt.callLater(() => root.syncDayNight(false));
     }
 
     // the first wallpaper we know of starts the history, so there is something to go back to
@@ -510,6 +663,17 @@ Item {
     property bool online: false
     property real modeT: 1                // dips to 0 and back while the carousel swaps between local and online
     property bool _modeTarget: false
+    // the toolbar's sort menu (online: source and sort), opened under the sort button
+    property bool sortMenuOpen: false
+    property point sortMenuAt: Qt.point(0, 0)
+    function openSortMenu(btn) {
+        if (root.sortMenuOpen) {
+            root.sortMenuOpen = false;
+            return;
+        }
+        root.sortMenuAt = btn.mapToItem(sortMenu.parent, btn.width / 2, btn.height + 12);
+        root.sortMenuOpen = true;
+    }
     property string onlineSource: "konachan"   // konachan | yandere | wallhaven | pixiv
     property string onlineSort: "score"        // score | random | new
     property string onlineQuery: ""
@@ -521,6 +685,15 @@ Item {
     property int onlinePage: 0
     property int onlineLast: 1
     property string onlineSeed: ""
+    property bool aiMode: false
+    property bool aiFromCurrent: false
+    property string aiPrompt: ""
+    property string aiStatus: ""
+    property string aiVibe: ""
+    property int aiCandidates: 0
+    property int _aiRerollPage: 1
+    property var _aiShownIds: []
+    readonly property var aiStarters: ["Cozy rainy night city", "Minimal dark abstract", "Golden hour anime sky", "Calm misty forest"]
     property var _onlineSeen: ({})
     property int _onlineGen: 0
     property bool _onlineRestart: false
@@ -579,7 +752,98 @@ Item {
         return cmd;
     }
 
+    function setAiMode(on) {
+        if (on === root.aiMode)
+            return;
+        root.aiMode = on;
+        root.clearSuggest();
+        root.onlineError = "";
+        root.aiStatus = "";
+        if (on) {
+            searchField.text = root.aiPrompt;
+            Qt.callLater(() => searchField.forceActiveFocus());
+            if (root.aiPrompt !== "")
+                root.aiSearch(root.aiPrompt);
+        } else {
+            searchField.text = root.onlineQuery;
+            root.onlineSearch(true);
+            coverflow.forceActiveFocus();
+        }
+    }
+
+    function aiLikeCurrent() {
+        if (root.currentWallpaper === "")
+            return;
+        root._aiRerollPage = 1;
+        root.aiSearch("", true);
+    }
+
+    function aiReroll() {
+        if (root.aiPrompt === "" && !root.aiFromCurrent)
+            return;
+        root._aiRerollPage = (root._aiRerollPage % 6) + 1;
+        root.aiSearch(root.aiPrompt, root.aiFromCurrent, true);
+    }
+
+    function aiSearch(prompt, fromCurrent, isReroll) {
+        const q = (prompt !== undefined ? prompt : root.aiPrompt).trim();
+        const useCur = fromCurrent === true || (q === "" && root.aiFromCurrent);
+        if (q === "" && (!useCur || root.currentWallpaper === ""))
+            return;
+        if (isReroll !== true)
+            root._aiRerollPage = 1;
+        root.aiMode = true;
+        root.aiFromCurrent = useCur && q === "";
+        root.aiPrompt = q;
+        searchField.text = q;
+        root.clearSuggest();
+        root._onlineGen++;
+        onlineModel.clear();
+        carouselSpring.jump(0);
+        root._onlineSeen = ({});
+        root.onlinePage = 0;
+        root.onlineLast = 1;
+        root.onlineSeed = "";
+        root.onlineError = "";
+        root.aiStatus = root.aiFromCurrent ? "Reading your wallpaper…" : "Planning searches…";
+        root.aiVibe = "";
+        root.aiCandidates = 0;
+        if (onlineProc.running) {
+            root._onlineRestart = true;
+            root.onlineLoading = true;
+            return;
+        }
+        root.onlineLoading = true;
+        onlineProc.gen = root._onlineGen;
+        onlineProc.page = 1;
+        onlineProc.err = "";
+        const cmd = [
+            "python3", "-I", root._scripts, "ai",
+            "--prompt", q,
+            "--count", "8",
+            "--page", String(root._aiRerollPage),
+            "--min", root.monW + "x" + root.monH,
+            "--ratio", root.monW + ":" + root.monH,
+            "--state", root._stateFile,
+            "--have", root._dir,
+            "--block", root.blocked.join(" "),
+            "--cache", root._cache
+        ];
+        if (root.currentWallpaper !== "")
+            cmd.push("--current", root.currentWallpaper);
+        if (root._aiShownIds.length > 0)
+            cmd.push("--exclude", root._aiShownIds.join(","));
+        onlineProc.command = cmd;
+        onlineProc.running = true;
+        coverflow.forceActiveFocus();
+    }
+
     function onlineSearch(reset) {
+        if (root.aiMode) {
+            if (reset && (root.aiPrompt !== "" || root.aiFromCurrent))
+                root.aiSearch(root.aiPrompt, root.aiFromCurrent);
+            return;
+        }
         if (reset) {
             root._onlineGen++;
             onlineModel.clear();
@@ -589,6 +853,7 @@ Item {
             root.onlineLast = 1;
             root.onlineSeed = "";
             root.onlineError = "";
+            root.aiStatus = "";
             if (onlineProc.running) {
                 // let the running one finish (its output is ignored), then start over
                 root._onlineRestart = true;
@@ -621,28 +886,44 @@ Item {
                 try { o = JSON.parse(line); } catch (e) { return; }
                 if (o.error) {
                     onlineProc.err = o.error;
+                } else if (o.status) {
+                    root.aiStatus = o.message || o.status;
+                    if (o.vibe)
+                        root.aiVibe = o.vibe;
+                    if (o.candidates)
+                        root.aiCandidates = o.candidates;
                 } else if (o.meta) {
                     root.onlinePage = o.meta.page;
                     root.onlineLast = o.meta.last_page;
                     if (o.meta.seed)
                         root.onlineSeed = o.meta.seed;
+                    if (o.meta.vibe)
+                        root.aiVibe = o.meta.vibe;
+                    if (o.meta.candidates)
+                        root.aiCandidates = o.meta.candidates;
                 } else if (o.id) {
                     const k = o.source + "-" + o.id;
                     if (root._onlineSeen[k])
                         return;
                     root._onlineSeen[k] = true;
+                    if (o.aiPick === true && root._aiShownIds.indexOf(k) < 0)
+                        root._aiShownIds = root._aiShownIds.concat([k]).slice(-150);
                     onlineModel.append(root.entry({ "isOnline": true, "thumb": o.thumb, "hires": o.hires, "full": o.full,
                         "postId": String(o.id), "source": o.source, "page": o.page, "tagsJson": JSON.stringify(o.tags || []),
-                        "w": o.w, "h": o.h }));
+                        "w": o.w, "h": o.h, "aiPick": o.aiPick === true, "reason": o.reason || "" }));
                 }
             }
         }
         onExited: {
             const stale = onlineProc.gen !== root._onlineGen;
             root.onlineLoading = false;
+            root.aiStatus = "";
             if (root._onlineRestart) {
                 root._onlineRestart = false;
-                root.onlineSearch(true);
+                if (root.aiMode)
+                    root.aiSearch(root.aiPrompt, root.aiFromCurrent);
+                else
+                    root.onlineSearch(true);
                 return;
             }
             if (stale)
@@ -650,20 +931,20 @@ Item {
             if (onlineProc.err !== "") {
                 if (onlineModel.count === 0)
                     root.onlineError = onlineProc.err === "no matches" ? "Nothing matched" : onlineProc.err;
-                else if (root.onlineSource === "pixiv" && root.onlinePage < root.onlineLast)
+                else if (!root.aiMode && root.onlineSource === "pixiv" && root.onlinePage < root.onlineLast)
                     root.onlineSearch(false);   // few pictures on a ranking page are landscape: try the next one
                 else
                     root.onlineLast = root.onlinePage;   // ran off the end of the results
             }
             // a page that was entirely filtered out still leaves more behind it
-            if (onlineProc.err === "" && onlineModel.count - 4 < coverflow.currentIndex)
+            if (!root.aiMode && onlineProc.err === "" && onlineModel.count - 4 < coverflow.currentIndex)
                 root.onlineSearch(false);
         }
     }
 
     // keep loading as the end of the list gets close
     function maybeLoadMore() {
-        if (root.online && onlineModel.count > 0 && root.currentIndex >= onlineModel.count - 4)
+        if (root.online && !root.aiMode && onlineModel.count > 0 && root.currentIndex >= onlineModel.count - 4)
             root.onlineSearch(false);
     }
 
@@ -989,7 +1270,7 @@ Item {
     readonly property var palRoles: ["primary", "secondary", "tertiary", "primary_container", "surface_container_high"]
     property var palettes: ({})
     function palKey(src) {
-        return src + "|" + root.colorMode + "|" + root.schemeType + "|" + root.colorPreference + "|" + root.contrast;
+        return src + "|" + root.colorMode + "|" + root.schemeType + "|" + root.colorPreference + "|" + root.contrast + "|" + root.colorSpec;
     }
     readonly property string curPalSrc: root.isSelectedOnline ? root.curEntry.thumb : root.selectedPath
     readonly property string curPalKey: root.curPalSrc !== "" ? root.palKey(root.curPalSrc) : ""
@@ -1006,7 +1287,7 @@ Item {
         paletteProc.key = root.palKey(src);
         paletteProc.command = ["python3", "-I", root._scripts, "palette", src.indexOf("http") === 0 ? "--url" : "--image", src,
             "--mode", root.colorMode, "--scheme", root.schemeType, "--prefer", root.colorPreference,
-            "--contrast", String(root.contrast), "--cache", root._cache];
+            "--contrast", String(root.contrast), "--spec", root.colorSpec, "--cache", root._cache];
         paletteProc.running = false;
         paletteProc.running = true;
     }
@@ -1026,10 +1307,87 @@ Item {
         }
     }
 
+    // ---- style panel swatches: the selected picture under every colour scheme (one call, cached per scheme) ----
+    property var schemePals: ({})
+    readonly property string schemePalKey: root.curPalSrc !== "" ? root.curPalSrc + "|" + root.colorMode + "|" + root.colorPreference + "|" + root.contrast + "|" + root.colorSpec : ""
+    onSchemePalKeyChanged: if (root.styleOpen && root.isOpen) schemePalTimer.restart()
+    onStyleOpenChanged: {
+        if (!root.styleOpen)
+            root.dnPickingSlot = "";
+        else if (root.isOpen)
+            schemePalTimer.restart();
+    }
+    Timer {
+        id: schemePalTimer
+        interval: Motion.medium2
+        onTriggered: {
+            const src = root.curPalSrc;
+            if (src === "")
+                return;
+            schemePalProc.key = root.schemePalKey;
+            schemePalProc.command = ["python3", "-I", root._scripts, "palette", src.indexOf("http") === 0 ? "--url" : "--image", src,
+                "--mode", root.colorMode, "--scheme", root.schemes.map(s => s.id).join(","), "--prefer", root.colorPreference,
+                "--contrast", String(root.contrast), "--spec", root.colorSpec, "--cache", root._cache];
+            schemePalProc.running = false;
+            schemePalProc.running = true;
+        }
+    }
+    Process {
+        id: schemePalProc
+        property string key: ""
+        stdout: SplitParser {
+            onRead: line => {
+                let o;
+                try { o = JSON.parse(line); } catch (e) { return; }
+                if (!o.scheme || !o.palette || schemePalProc.key !== root.schemePalKey)
+                    return;
+                const p = Object.assign({}, root.schemePals);
+                p[o.scheme] = o.palette;
+                root.schemePals = p;
+            }
+        }
+    }
+    // Android's contrast levels: standard, medium, high (an older in-between value shows as the nearest)
+    readonly property var contrastLevels: [{ "label": "Standard", "v": 0 }, { "label": "Medium", "v": 0.5 }, { "label": "High", "v": 1 }]
+    readonly property real contrastLevel: Math.max(0, Math.min(1, Math.round(root.contrast * 2) / 2))
+
+    // one row of the style panel's settings lists (a segmented list: surface rows, 2 px apart, large outer corners)
+    component StyleRow: Rectangle {
+        id: srow
+        property string title
+        property string hint
+        property bool first: false
+        property bool last: false
+        default property alias trailing: trail.data
+        width: parent ? parent.width : 0
+        height: 64
+        color: Colors.surface
+        topLeftRadius: first ? Motion.shapeLarge : Motion.shapeExtraSmall
+        topRightRadius: topLeftRadius
+        bottomLeftRadius: last ? Motion.shapeLarge : Motion.shapeExtraSmall
+        bottomRightRadius: bottomLeftRadius
+        Column {
+            anchors.left: parent.left
+            anchors.leftMargin: 20
+            anchors.right: trail.left
+            anchors.rightMargin: 16
+            anchors.verticalCenter: parent.verticalCenter
+            StyledText { width: parent.width; role: "bodyLarge"; color: Colors.on_surface; elide: Text.ElideRight; text: srow.title }
+            StyledText { width: parent.width; visible: srow.hint !== ""; role: "bodySmall"; color: Colors.on_surface_variant; elide: Text.ElideRight; text: srow.hint }
+        }
+        Row {
+            id: trail
+            anchors.right: parent.right
+            anchors.rightMargin: 16
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 2
+        }
+    }
+
     // every local wallpaper's palette for the current settings, worked out in the background after the
     // thumbs (and again after a style change). Cached on disk per picture and settings, so after the first
     // time they all arrive at once and the dots never wait.
-    readonly property string palSettings: root.colorMode + "|" + root.schemeType + "|" + root.colorPreference + "|" + root.contrast
+    readonly property string palSettings: root.colorMode + "|" + root.schemeType + "|" + root.colorPreference + "|" + root.contrast + "|" + root.colorSpec
     onPalSettingsChanged: if (root.isOpen) palBatchTimer.restart()
     Timer {
         id: palBatchTimer
@@ -1040,7 +1398,7 @@ Item {
         palettesProc.settings = root.palSettings;
         palettesProc.command = ["python3", "-I", root._scripts, "palettes", "--dir", root._dir,
             "--mode", root.colorMode, "--scheme", root.schemeType, "--prefer", root.colorPreference,
-            "--contrast", String(root.contrast), "--cache", root._cache];
+            "--contrast", String(root.contrast), "--spec", root.colorSpec, "--cache", root._cache];
         palettesProc.running = false;
         palettesProc.running = true;
     }
@@ -1089,7 +1447,7 @@ Item {
     // every list entry has the same fields, so one card component can draw them all
     function entry(o) {
         return Object.assign({ "path": "", "isOnline": false, "isTrial": false, "thumb": "", "hires": "", "full": "",
-            "postId": "", "source": "", "page": "", "tagsJson": "[]", "w": 0, "h": 0 }, o);
+            "postId": "", "source": "", "page": "", "tagsJson": "[]", "w": 0, "h": 0, "aiPick": false, "reason": "" }, o);
     }
 
     // a local file; the trial also carries where it was downloaded from, for its credit chip
@@ -1115,23 +1473,33 @@ Item {
         root.applyColorMode();
     }
 
+    function _m3eApplyCmd(safePath) {
+        var safeGen = root._m3eGen.replace(/'/g, "'\\''");
+        return "node '" + safeGen + "' '" + safePath + "' --apply --mode " + root.colorMode + " --scheme " + root.schemeType + " --contrast " + root.contrast + " --prefer " + root.colorPreference + " --spec " + root.colorSpec + " >/dev/null 2>&1 & ";
+    }
+
+    function _matugenCmd(safePath) {
+        var prefFlag = root.colorPreference === "score" ? "--source-color-index 0" : ("--prefer " + root.colorPreference);
+        return "(matugen image '" + safePath + "' -m " + root.colorMode + " --type " + root.schemeType + " --contrast " + root.contrast + " " + prefFlag + "; ~/.config/matugen/post-hook-scripts/cursor_matugen.sh) >/dev/null 2>&1 &";
+    }
+
     function applyColorMode() {
         const wp = root.currentWallpaper !== "" ? root.currentWallpaper : root.selectedPath;
         if (!wp)
             return;
         var safePath = wp.replace(/'/g, "'\\''");
-        var matugenCmd = "(matugen image '" + safePath + "' -m " + root.colorMode + " --type " + root.schemeType + " --contrast " + root.contrast + " --prefer " + root.colorPreference + "; ~/.config/matugen/post-hook-scripts/cursor_matugen.sh) >/dev/null 2>&1 &";
-        applyProc.command = ["sh", "-c", matugenCmd];
+        applyProc.command = ["sh", "-c", root._m3eApplyCmd(safePath) + root._matugenCmd(safePath)];
         applyProc.running = false;
         applyProc.running = true;
     }
 
     function toggleColorPreference() {
-        root.setColorPreference(root.colorPreference === "darkness" ? "lightness" : "darkness");
+        const next = root.colorPreference === "score" ? "lightness" : root.colorPreference === "lightness" ? "darkness" : "score";
+        root.setColorPreference(next);
     }
 
     function setColorPreference(pref) {
-        if (pref !== "darkness" && pref !== "lightness")
+        if (pref !== "score" && pref !== "darkness" && pref !== "lightness")
             return;
         root.colorPreference = pref;
         root.saveColorPreference(pref);
@@ -1196,9 +1564,16 @@ Item {
     }
 
     onIsOpenChanged: {
+        if (!isOpen) {
+            root.sortMenuOpen = false;
+            root.dnPickingSlot = "";
+            if (root._dnPendingSync)
+                Qt.callLater(() => root.syncDayNight(false));
+        }
         if (!root.isOpen)
             root.clearSuggest();
         if (root.isOpen) {
+            root._dnNowMs = Date.now();
             // a fresh trial: open on the Local tab, where it is the first card (once, so Online stays browsable)
             if (root.currentIsTrial && root._trialSeen !== root.currentWallpaper) {
                 root._trialSeen = root.currentWallpaper;
@@ -1356,7 +1731,7 @@ Item {
         stdout: StdioCollector {
             onStreamFinished: {
                 const m = text.trim();
-                if (m === "darkness" || m === "lightness") {
+                if (m === "score" || m === "darkness" || m === "lightness") {
                     root.colorPreference = m;
                 }
             }
@@ -1422,9 +1797,7 @@ Item {
             root._pushHistory(path);
         var safePath = path.replace(/'/g, "'\\''");
 
-        var matugenCmd = "(matugen image '" + safePath + "' -m " + root.colorMode + " --type " + root.schemeType + " --contrast " + root.contrast + " --prefer " + root.colorPreference + "; ~/.config/matugen/post-hook-scripts/cursor_matugen.sh) >/dev/null 2>&1 &";
-
-        var cmd = "awww img '" + safePath + "' --transition-type random --transition-fps 100 --transition-duration 2 >/dev/null 2>&1 & " + matugenCmd;
+        var cmd = "awww img '" + safePath + "' --transition-type random --transition-fps 100 --transition-duration 2 >/dev/null 2>&1 & " + root._m3eApplyCmd(safePath) + root._matugenCmd(safePath);
 
         applyProc.command = ["sh", "-c", cmd];
         applyProc.running = false;
@@ -1510,6 +1883,38 @@ Item {
         function keep(): void {
             root.keepCurrent();
         }
+        function dayNightState(): string {
+            return JSON.stringify({
+                dayNight: root.dayNight,
+                period: root.dayNightPeriod,
+                isDay: root.isDayPeriod,
+                hasSun: root.dayNightHasSun,
+                scheduleHint: root.dayNightScheduleHint,
+                currentWallpaper: root.currentWallpaper,
+                colorMode: root.colorMode
+            });
+        }
+        function setDayNight(enabled: bool): void {
+            root.setDayNight({ "enabled": enabled }, true);
+        }
+        function setDayWallpaper(path: string): void {
+            root.setDayWallpaper(path);
+        }
+        function setNightWallpaper(path: string): void {
+            root.setNightWallpaper(path);
+        }
+        function syncDayNight(): void {
+            root.syncDayNight(true);
+        }
+        function ai(prompt: string): void {
+            root.isOpen = true;
+            if (!root.online)
+                root.setOnline(true);
+            if ((prompt || "").trim() === "")
+                root.aiLikeCurrent();
+            else
+                root.aiSearch(prompt);
+        }
     }
 
     PanelWindow {
@@ -1590,41 +1995,81 @@ Item {
             }
 
             // ---- header ----
-            RowLayout {
+            Item {
+                id: headerWrap
                 anchors.top: parent.top
                 anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.topMargin: 32 - (1 - stage.openT) * 16
-                anchors.leftMargin: 40
-                anchors.rightMargin: 40
-                spacing: 16
+                anchors.topMargin: 28 - (1 - stage.openT) * 16
+                anchors.leftMargin: 36
+                implicitWidth: Math.min(headerRow.implicitWidth + 28, parent.width - 72)
+                implicitHeight: 68
+                width: implicitWidth
+                height: implicitHeight
                 opacity: stage.openT
 
-                // the panel's icon: one still shape (the counter below is the one that morphs on a new selection)
-                Item {
-                    implicitWidth: 64
-                    implicitHeight: 64
-                    MorphShape {
-                        anchors.fill: parent
-                        shape: "cookie9"
-                        fromShape: "cookie9"
-                        color: Colors.tertiary_container
+                Elevation { anchors.fill: headerPill; radius: headerPill.radius; level: 3 }
+                Rectangle {
+                    id: headerPill
+                    anchors.fill: parent
+                    radius: Motion.shapeFull
+                    color: Colors.surface_container_high
+                    MouseArea { anchors.fill: parent }
+
+                    Row {
+                        id: headerRow
+                        anchors.verticalCenter: parent.verticalCenter
+                        x: 10
+                        spacing: 12
+
+                        IconButton {
+                            anchors.verticalCenter: parent.verticalCenter
+                            icon: "close"
+                            style: "tonal"
+                            size: "s"
+                            onClicked: root.isOpen = false
+                            Tooltip { text: "Close"; keys: "Esc"; below: true }
+                        }
+                        Item {
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 44
+                            height: 44
+                            MorphShape {
+                                anchors.fill: parent
+                                shape: root.selShape
+                                fromShape: root.selFrom
+                                morph: root.selMorph
+                                color: Colors.primary_container
+                            }
+                            Icon {
+                                anchors.centerIn: parent
+                                name: "wallpaper"
+                                size: 20
+                                color: Colors.on_primary_container
+                            }
+                        }
+                        Column {
+                            anchors.verticalCenter: parent.verticalCenter
+                            spacing: 0
+                            StyledText {
+                                role: "titleLarge"
+                                emphasized: true
+                                preset: "editorial"
+                                color: Colors.on_surface
+                                text: "Wallpaper & style"
+                            }
+                            StyledText {
+                                role: "labelMedium"
+                                color: Colors.on_surface_variant
+                                text: "Colors follow your wallpaper"
+                            }
+                        }
+                        InfoPill {
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: root.colorMode === "dark" ? "Dark" : "Light"
+                            container: Colors.secondary_container
+                            content: Colors.on_secondary_container
+                        }
                     }
-                    Icon { anchors.centerIn: parent; name: "wallpaper"; size: 28; color: Colors.on_tertiary_container }
-                }
-                ColumnLayout {
-                    Layout.fillWidth: true
-                    spacing: 0
-                    // fillWidth on the children lets the column take up the row's spare width,
-                    // which keeps the title beside the icon and the close button at the edge
-                    StyledText { Layout.fillWidth: true; role: "headlineMedium"; emphasized: true; color: "white"; elide: Text.ElideRight; text: "Wallpaper & style" }
-                    StyledText { Layout.fillWidth: true; role: "bodyMedium"; color: Qt.alpha("white", 0.8); elide: Text.ElideRight; text: "Colors follow your wallpaper" }
-                }
-                IconButton {
-                    icon: "close"
-                    style: "tonal"
-                    size: "m"
-                    onClicked: root.isOpen = false
                 }
             }
 
@@ -1634,165 +2079,202 @@ Item {
                 anchors.top: parent.top
                 anchors.topMargin: 112 - (1 - stage.openT) * 16
                 anchors.horizontalCenter: parent.horizontalCenter
-                width: Math.max(200, toolPill.width)
+                width: Math.max(200, toolPill.implicitWidth)
                 spacing: 0
                 opacity: stage.openT
 
-                // the whole row sits in a pill, like the action bar below the carousel; it follows the row
-                // frame by frame (the groups already spring as they open and close)
-                Rectangle {
+                // two floating toolbars (docs/m3e/layout.md): the Local · Online mode switch on its own, then the
+                // search (online) and the sort button, which opens the sort menu (online: source and sort)
+                Row {
                     id: toolPill
                     Layout.alignment: Qt.AlignHCenter
-                    implicitWidth: toolRow.implicitWidth + 16
-                    implicitHeight: 56
-                    radius: Motion.shapeFull
-                    color: Colors.surface_container_high
+                    spacing: 8
 
-                    RowLayout {
-                        id: toolRow
-                        x: 8
+                    Toolbar {
                         anchors.verticalCenter: parent.verticalCenter
+                        elevation: 3
+                        shown: root.isOpen
+                        ToolbarModes {
+                            anchors.verticalCenter: parent.verticalCenter
+                            current: root._modeTarget ? "online" : "local"
+                            modes: [{ key: "local", text: "Local", icon: "image" }, { key: "online", text: "Online", icon: "public" }]
+                            onPicked: k => root.setOnline(k === "online")
+                        }
+                    }
+
+                    Toolbar {
+                        anchors.verticalCenter: parent.verticalCenter
+                        elevation: 3
+                        shown: root.isOpen
                         spacing: 0
-
-                        Item {
-                            implicitWidth: modeButtons.implicitWidth
-                            implicitHeight: 40
-                            Row {
-                                id: modeButtons
-                                anchors.verticalCenter: parent.verticalCenter
-                                spacing: 2
-                                ConnectedButton {
-                                    position: "first"
-                                    implicitHeight: 40
-                                    icon: "image"
-                                    text: "Local"
-                                    selected: !root.online && root._modeTarget === false
-                                    onClicked: root.setOnline(false)
-                                }
-                                ConnectedButton {
-                                    position: "last"
-                                    implicitHeight: 40
-                                    icon: "public"
-                                    text: "Online"
-                                    selected: root.online || root._modeTarget
-                                    onClicked: root.setOnline(true)
-                                }
-                            }
-                        }
-
                         Collapse {
                             horizontal: true
-                            gap: 16
-                            open: !root.online
-                            Item {
-                                implicitWidth: sortLocalButtons.implicitWidth
-                                implicitHeight: 40
-                                Row {
-                                    id: sortLocalButtons
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    spacing: 2
-                                    ConnectedButton { position: "first"; implicitHeight: 40; text: "Name"; selected: root.localSort === "name"; onClicked: root.setLocalSort("name") }
-                                    ConnectedButton { position: "middle"; implicitHeight: 40; icon: "schedule"; text: "Newest"; selected: root.localSort === "newest"; onClicked: root.setLocalSort("newest") }
-                                    ConnectedButton { position: "last"; implicitHeight: 40; icon: "star"; text: "Starred first"; selected: root.localSort === "starred"; onClicked: root.setLocalSort("starred") }
-                                }
-                            }
-                        }
-
-                        Collapse {
-                            horizontal: true
-                            gap: 16
+                            frameSpring: true
                             open: root.online
+                            anchors.verticalCenter: parent ? parent.verticalCenter : undefined
                             Item {
-                                implicitWidth: sourceButtons.implicitWidth
+                                implicitWidth: aiBtn.implicitWidth + 6
                                 implicitHeight: 40
-                                Row {
-                                    id: sourceButtons
+                                Button {
+                                    id: aiBtn
                                     anchors.verticalCenter: parent.verticalCenter
-                                    spacing: 2
-                                    ConnectedButton { position: "first"; implicitHeight: 40; text: "Konachan"; selected: root.onlineSource === "konachan"; onClicked: root.setSource("konachan") }
-                                    ConnectedButton { position: "middle"; implicitHeight: 40; text: "yande.re"; selected: root.onlineSource === "yandere"; onClicked: root.setSource("yandere") }
-                                    ConnectedButton { position: "middle"; implicitHeight: 40; text: "Wallhaven"; selected: root.onlineSource === "wallhaven"; onClicked: root.setSource("wallhaven") }
-                                    ConnectedButton { position: "last"; implicitHeight: 40; text: "Pixiv"; selected: root.onlineSource === "pixiv"; onClicked: root.setSource("pixiv") }
+                                    icon: "auto_awesome"
+                                    text: "Ask AI"
+                                    size: "s"
+                                    style: "tonal"
+                                    checkable: true
+                                    checked: root.aiMode
+                                    onClicked: root.setAiMode(!root.aiMode)
+                                    Tooltip { text: root.aiMode ? "Exit AI curation" : "Curate wallpapers with Gemini"; keys: "A"; below: true }
                                 }
                             }
                         }
-
                         Collapse {
                             horizontal: true
-                            gap: 16
-                            open: root.online
+                            frameSpring: true
+                            open: root.online && (root.aiMode || root.onlineSource !== "pixiv")
+                            anchors.verticalCenter: parent ? parent.verticalCenter : undefined
                             Item {
-                                implicitWidth: sortButtons.implicitWidth
+                                implicitWidth: searchField.implicitWidth + 4
                                 implicitHeight: 40
-                                Row {
-                                    id: sortButtons
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    spacing: 2
-                                    ConnectedButton { position: "first"; implicitHeight: 40; icon: "trending_up"; text: root.onlineSource === "pixiv" ? "Daily" : "Top"; selected: root.onlineSort === "score"; onClicked: root.setSort("score") }
-                                    ConnectedButton { position: "middle"; implicitHeight: 40; icon: "shuffle"; text: root.onlineSource === "pixiv" ? "Weekly" : "Random"; selected: root.onlineSort === "random"; onClicked: root.setSort("random") }
-                                    ConnectedButton { position: "last"; implicitHeight: 40; icon: "schedule"; text: root.onlineSource === "pixiv" ? "Rookie" : "New"; selected: root.onlineSort === "new"; onClicked: root.setSort("new") }
+                                SpringValue {
+                                    id: searchW
+                                    target: root.aiMode ? (searchField.focused ? 440 : 380) : (searchField.focused ? 360 : 300)
+                                    stiffness: 500
+                                    ratio: 0.85
+                                    epsilon: 0.5
+                                    Component.onCompleted: value = target
+                                }
+                                TextField {
+                                    id: searchField
+                                    compact: true
+                                    key: "/"
+                                    implicitWidth: searchW.value
+                                    label: root.aiMode ? "Describe the vibe you want…" : "Search tags"
+                                    leadingIcon: root.aiMode ? "auto_awesome" : "search"
+                                    onCleared: {
+                                        if (root.aiMode) {
+                                            root.aiPrompt = "";
+                                            root.aiFromCurrent = false;
+                                            root.onlineError = "";
+                                        } else {
+                                            root.setQuery("");
+                                        }
+                                    }
+                                    Component.onCompleted: text = root.onlineQuery
+                                    onEdited: t => {
+                                        if (!root.aiMode)
+                                            root.suggestFor(t);
+                                    }
+                                    onAccepted: t => {
+                                        if (root.aiMode) {
+                                            root.aiSearch(t);
+                                        } else if (root.suggestIndex >= 0) {
+                                            root.pickSuggestion(root.suggestIndex);
+                                        } else {
+                                            root.setQuery(t);
+                                        }
+                                    }
+                                    onFocusedChanged: if (!focused) root.clearSuggest()
+                                    Keys.onPressed: event => {
+                                        const n = root.suggestions.length;
+                                        if (n === 0)
+                                            return;
+                                        if (event.key === Qt.Key_Down)
+                                            root.suggestIndex = (root.suggestIndex + 1) % n;
+                                        else if (event.key === Qt.Key_Up)
+                                            root.suggestIndex = root.suggestIndex <= 0 ? n - 1 : root.suggestIndex - 1;
+                                        else if (event.key === Qt.Key_Tab)
+                                            root.pickSuggestion(Math.max(0, root.suggestIndex));
+                                        else
+                                            return;
+                                        event.accepted = true;
+                                    }
+                                    // Esc closes the suggestions first, then leaves the field (and keeps the panel open)
+                                    Keys.onEscapePressed: event => {
+                                        if (root.suggestions.length > 0)
+                                            root.clearSuggest();
+                                        else
+                                            coverflow.forceActiveFocus();
+                                        event.accepted = true;
+                                    }
                                 }
                             }
                         }
-
                         Collapse {
                             horizontal: true
-                            gap: 16
-                            open: root.online && root.onlineSource !== "pixiv"
-                            TextField {
-                                id: searchField
-                                compact: true
-                                key: "/"
-                                implicitWidth: focused ? 360 : 300
-                                Behavior on implicitWidth { Spring {} }
-                                label: "Search tags"
-                                leadingIcon: "search"
-                                onCleared: root.setQuery("")
-                                Component.onCompleted: text = root.onlineQuery
-                                onEdited: t => root.suggestFor(t)
-                                onAccepted: t => {
-                                    if (root.suggestIndex >= 0)
-                                        root.pickSuggestion(root.suggestIndex);
-                                    else
-                                        root.setQuery(t);
-                                }
-                                onFocusedChanged: if (!focused) root.clearSuggest()
-                                Keys.onPressed: event => {
-                                    const n = root.suggestions.length;
-                                    if (n === 0)
-                                        return;
-                                    if (event.key === Qt.Key_Down)
-                                        root.suggestIndex = (root.suggestIndex + 1) % n;
-                                    else if (event.key === Qt.Key_Up)
-                                        root.suggestIndex = root.suggestIndex <= 0 ? n - 1 : root.suggestIndex - 1;
-                                    else if (event.key === Qt.Key_Tab)
-                                        root.pickSuggestion(Math.max(0, root.suggestIndex));
-                                    else
-                                        return;
-                                    event.accepted = true;
-                                }
-                                // Esc closes the suggestions first, then leaves the field (and keeps the panel open)
-                                Keys.onEscapePressed: event => {
-                                    if (root.suggestions.length > 0)
-                                        root.clearSuggest();
-                                    else
-                                        coverflow.forceActiveFocus();
-                                    event.accepted = true;
-                                }
+                            frameSpring: true
+                            open: root.online && root.aiMode && root.currentWallpaper !== ""
+                            anchors.verticalCenter: parent ? parent.verticalCenter : undefined
+                            IconButton {
+                                anchors.verticalCenter: parent ? parent.verticalCenter : undefined
+                                icon: "wallpaper"
+                                checkable: true
+                                checked: root.aiFromCurrent
+                                style: checked ? "tonal" : "standard"
+                                checkedRadius: height / 2
+                                onClicked: root.aiLikeCurrent()
+                                Tooltip { text: "Recommend like current wallpaper"; below: true }
                             }
                         }
-
                         Collapse {
                             horizontal: true
-                            gap: 16
-                            open: root.online && root.onlineSource === "wallhaven"
-                            ConnectedButton {
-                                position: "only"
-                                implicitHeight: 40
-                                icon: "palette"
-                                text: "Match my theme"
-                                selected: root.colorMatch
-                                onClicked: root.toggleColorMatch()
+                            frameSpring: true
+                            open: root.online && root.aiMode && (root.aiPrompt !== "" || root.aiFromCurrent) && !root.onlineLoading
+                            anchors.verticalCenter: parent ? parent.verticalCenter : undefined
+                            IconButton {
+                                anchors.verticalCenter: parent ? parent.verticalCenter : undefined
+                                icon: "refresh"
+                                style: "standard"
+                                onClicked: root.aiReroll()
+                                Tooltip { text: "Pick a fresh batch"; below: true }
+                            }
+                        }
+                        Collapse {
+                            horizontal: true
+                            frameSpring: true
+                            open: !root.online || !root.aiMode
+                            anchors.verticalCenter: parent ? parent.verticalCenter : undefined
+                            IconButton {
+                                id: sortButton
+                                anchors.verticalCenter: parent ? parent.verticalCenter : undefined
+                                icon: "sort"
+                                checkable: true
+                                checked: root.sortMenuOpen
+                                style: checked ? "tonal" : "standard"
+                                checkedRadius: height / 2
+                                onClicked: root.openSortMenu(sortButton)
+                                Tooltip { text: root.online ? "Source and sort" : "Sort"; below: true }
+                            }
+                        }
+                    }
+                }
+
+                // AI mood starter chips when Ask AI is open without a prompt yet
+                Collapse {
+                    frameSpring: true
+                    open: root.online && root.aiMode && root.aiPrompt === "" && !root.aiFromCurrent
+                    gap: 4
+                    Flow {
+                        spacing: 8
+                        Chip {
+                            visible: root.currentWallpaper !== ""
+                            kind: "suggestion"
+                            icon: "wallpaper"
+                            text: "Like current wallpaper"
+                            onClicked: root.aiLikeCurrent()
+                            Appear { frameSpring: true }
+                        }
+                        Repeater {
+                            model: root.aiStarters
+                            delegate: Chip {
+                                id: aiChip
+                                required property string modelData
+                                kind: "suggestion"
+                                icon: "auto_awesome"
+                                text: aiChip.modelData
+                                onClicked: root.aiSearch(aiChip.modelData)
+                                Appear { frameSpring: true }
                             }
                         }
                     }
@@ -1800,7 +2282,8 @@ Item {
 
                 // saved searches, the current one to save, and blocked tags
                 Collapse {
-                    open: root.online && root.onlineSource !== "pixiv"
+                    frameSpring: true
+                    open: root.online && !root.aiMode && root.onlineSource !== "pixiv"
                     gap: 4
                     Flow {
                         id: queryFlow
@@ -1817,11 +2300,12 @@ Item {
                                 trailingIcon: "close"
                                 onClicked: root.setQuery(qChip.modelData)
                                 onTrailingClicked: root.removeQuery(qChip.modelData)
-                                Appear {}
+                                Appear { frameSpring: true }
                             }
                         }
                         Collapse {
                             horizontal: true
+                            frameSpring: true
                             open: root.onlineQuery !== "" && root.savedQueries.indexOf(root.onlineQuery) < 0
                             Chip {
                                 icon: "push_pin"
@@ -1839,7 +2323,7 @@ Item {
                                 text: bChip.modelData
                                 trailingIcon: "close"
                                 onTrailingClicked: root.unblockTag(bChip.modelData)
-                                Appear {}
+                                Appear { frameSpring: true }
                             }
                         }
                     }
@@ -1920,7 +2404,7 @@ Item {
                         id: carouselDrag
                         target: null
                         yAxis.enabled: false
-                        enabled: root.isOpen && coverflow.count > 0
+                        enabled: root.isOpen && !root.styleOpen && coverflow.count > 0
                         property real startPos: 0
                         onActiveChanged: {
                             const pitch = Math.max(1, root.keyC[1]);
@@ -1954,6 +2438,10 @@ Item {
                                 return;
                             searchField.forceActiveFocus();
                             break;
+                        case Qt.Key_A:
+                            if (!event.isAutoRepeat && root.online)
+                                root.setAiMode(!root.aiMode);
+                            break;
                         case Qt.Key_Delete: if (!event.isAutoRepeat) root.deleteSelected(); break;
                         case Qt.Key_F: if (!event.isAutoRepeat && !root.online && !root.selectedIsTrial) root.toggleFavorite(root.selectedPath); break;
                         case Qt.Key_K: if (!event.isAutoRepeat) root.keepCurrent(); break;
@@ -1976,7 +2464,11 @@ Item {
                             if (!event.isAutoRepeat) root.toggleColorPreference();
                             break;
                         case Qt.Key_Escape:
-                            if (root.styleOpen)
+                            if (root.sortMenuOpen)
+                                root.sortMenuOpen = false;
+                            else if (root.dnPickingSlot !== "")
+                                root.dnPickingSlot = "";
+                            else if (root.styleOpen)
                                 root.styleOpen = false;
                             else
                                 root.isOpen = false;
@@ -1993,6 +2485,7 @@ Item {
                     }
                     WheelHandler {
                         id: wheelH
+                        enabled: root.isOpen && !root.styleOpen
                         acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
                         property int accum: 0
                         onWheel: event => {
@@ -2015,26 +2508,45 @@ Item {
                 }
 
                 // nothing to show: no files, or an online search that is running / found nothing
-                Column {
+                Item {
                     anchors.centerIn: parent
-                    spacing: 16
+                    implicitWidth: emptyCol.implicitWidth + 48
+                    implicitHeight: emptyCol.implicitHeight + 36
+                    width: implicitWidth
+                    height: implicitHeight
                     opacity: root.activeModel.count === 0 ? 1 : 0
                     visible: opacity > 0
                     Behavior on opacity { Fade {} }
-                    LoadingIndicator {
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        contained: true
-                        running: visible && root.online && root.onlineLoading
-                        opacity: root.online && root.onlineLoading ? 1 : 0
-                        Behavior on opacity { Fade {} }
+
+                    Elevation { anchors.fill: emptyCard; radius: emptyCard.radius; level: 2 }
+                    Rectangle {
+                        id: emptyCard
+                        anchors.fill: parent
+                        radius: Motion.shapeExtraLarge
+                        color: Colors.surface_container_high
                     }
-                    SwapText {
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        role: "titleMedium"
-                        color: "white"
-                        value: !root.online ? "No wallpapers found in " + root.wallpaperDir.replace("$HOME", "~")
-                            : root.onlineLoading ? "Searching " + root.sourceName(root.onlineSource) + "…"
-                            : root.onlineError !== "" ? root.onlineError + " \u00b7 try another search" : ""
+                    Column {
+                        id: emptyCol
+                        anchors.centerIn: parent
+                        spacing: 14
+                        LoadingIndicator {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            contained: true
+                            running: visible && root.online && root.onlineLoading
+                            opacity: root.online && root.onlineLoading ? 1 : 0
+                            visible: opacity > 0
+                            Behavior on opacity { Fade {} }
+                        }
+                        SwapText {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            role: "titleMedium"
+                            emphasized: true
+                            color: Colors.on_surface
+                            value: !root.online ? "No wallpapers found in " + root.wallpaperDir.replace("$HOME", "~")
+                                : root.onlineLoading ? (root.aiMode ? (root.aiStatus !== "" ? root.aiStatus : "Asking Gemini…") : "Searching " + root.sourceName(root.onlineSource) + "…")
+                                : root.onlineError !== "" ? root.onlineError + " \u00b7 try another search"
+                                : root.aiMode ? "Describe the vibe you want above" : ""
+                        }
                     }
                 }
             }
@@ -2054,121 +2566,108 @@ Item {
                     Behavior on opacity { Fade {} }
                     spacing: 16
 
-                    // source-color preference (matugen --prefer)
-                    Row {
-                        anchors.verticalCenter: parent.verticalCenter
-                        spacing: 2
-                        Item {
-                            width: 36
-                            height: 40
-                            KeyCap { x: parent.width - width - 8; anchors.verticalCenter: parent.verticalCenter; text: "X" }
-                        }
-                        ConnectedButton {
-                            position: "first"
-                            implicitHeight: 40
-                            icon: "light_mode"
-                            text: "Lightness"
-                            selected: root.colorPreference === "lightness"
-                            onClicked: root.setColorPreference("lightness")
-                        }
-                        ConnectedButton {
-                            position: "last"
-                            implicitHeight: 40
-                            icon: "contrast"
-                            text: "Darkness"
-                            selected: root.colorPreference === "darkness"
-                            onClicked: root.setColorPreference("darkness")
-                        }
-                    }
-
                     // name + position: a counter badge that morphs with the selection
-                    Rectangle {
+                    Item {
                         anchors.verticalCenter: parent.verticalCenter
                         height: 64
-                        width: nameRow.implicitWidth + 28
-                        radius: Motion.shapeFull
-                        color: Colors.surface_container_high
-                        Behavior on width {
-                            enabled: !root.snapNav
-                            Spring {}
+                        SpringValue {
+                            id: nameW
+                            target: nameRow.implicitWidth + 28
+                            stiffness: 500
+                            ratio: 0.85
+                            epsilon: 0.5
+                            instant: root.snapNav
+                            Component.onCompleted: value = target
                         }
-                        Row {
-                            id: nameRow
-                            anchors.centerIn: parent
-                            spacing: 14
+                        width: nameW.value
 
-                            Item {
+                        Elevation { anchors.fill: namePill; radius: namePill.radius; level: 3 }
+                        Rectangle {
+                            id: namePill
+                            anchors.fill: parent
+                            radius: Motion.shapeFull
+                            color: Colors.surface_container_high
+                            // the width springs after the name: content pinned to the left pad and clipped, so a
+                            // longer name is revealed instead of spilling over both ends (docs/m3e/README.md)
+                            clip: true
+                            MouseArea { anchors.fill: parent }
+
+                            Row {
+                                id: nameRow
                                 anchors.verticalCenter: parent.verticalCenter
-                                width: 52
-                                height: 52
-                                MorphShape {
-                                    anchors.fill: parent
-                                    shape: root.selShape
-                                    fromShape: root.selFrom
-                                    morph: root.selMorph
-                                    color: Colors.secondary_container
+                                x: 10
+                                spacing: 14
+
+                                Item {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: 52
+                                    height: 52
+                                    MorphShape {
+                                        anchors.fill: parent
+                                        shape: root.selShape
+                                        fromShape: root.selFrom
+                                        morph: root.selMorph
+                                        color: Colors.primary
+                                    }
+                                    RollingDigits {
+                                        anchors.centerIn: parent
+                                        text: String(root.currentIndex + 1)
+                                        role: "titleLarge"
+                                        preset: "clock"
+                                        color: Colors.on_primary
+                                    }
                                 }
-                                RollingDigits {
-                                    anchors.centerIn: parent
-                                    text: String(root.currentIndex + 1)
-                                    role: "titleLarge"
-                                    color: Colors.on_secondary_container
-                                }
-                            }
-                            Column {
-                                anchors.verticalCenter: parent.verticalCenter
-                                spacing: 0
-                                StyledText {
-                                    width: Math.min(implicitWidth, 420)
-                                    role: "titleMedium"
-                                    emphasized: true
-                                    elide: Text.ElideRight
-                                    text: root.isSelectedOnline ? root.sourceName(root.curEntry.source) + " #" + root.curEntry.postId : root.selectedName
-                                    // springs in with the morph
-                                    transformOrigin: Item.Left
-                                    scale: 0.9 + 0.1 * Math.min(1.15, root.selMorph)
-                                    opacity: Math.min(1, 0.3 + root.selMorph)
-                                }
-                                StyledText {
-                                    role: "labelMedium"
-                                    color: Colors.on_surface_variant
-                                    text: "of " + root.activeModel.count + (root.online && root.onlinePage < root.onlineLast ? "+" : "")
+                                Column {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    spacing: 2
+                                    StyledText {
+                                        width: Math.min(implicitWidth, 420)
+                                        role: "titleMedium"
+                                        emphasized: true
+                                        elide: Text.ElideRight
+                                        text: root.isSelectedOnline ? root.sourceName(root.curEntry.source) + " #" + root.curEntry.postId : root.selectedName
+                                        // springs in with the morph
+                                        transformOrigin: Item.Left
+                                        scale: 0.9 + 0.1 * Math.min(1.15, root.selMorph)
+                                        opacity: Math.min(1, 0.3 + root.selMorph)
+                                    }
+                                    Row {
+                                        spacing: 8
+                                        StyledText {
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            role: "labelMedium"
+                                            color: Colors.on_surface_variant
+                                            text: "of " + root.activeModel.count + (root.online && root.onlinePage < root.onlineLast ? "+" : "")
+                                        }
+                                        InfoPill {
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            visible: root.curEntry !== null && root.curEntry.aiPick === true
+                                            text: "Gemini pick"
+                                            container: Colors.tertiary_container
+                                            content: Colors.on_tertiary_container
+                                        }
+                                        InfoPill {
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            visible: root.curEntry !== null && ((root.curEntry.w > 0 && root.curEntry.h > 0) || root.selectedIsTrial || root.isSelectedOnline)
+                                            text: root.curEntry && root.curEntry.w > 0 && root.curEntry.h > 0
+                                                ? root.curEntry.w + "×" + root.curEntry.h
+                                                : root.selectedIsTrial ? "Trial"
+                                                : (root.curEntry && root.isSelectedOnline) ? root.sourceName(root.curEntry.source) : ""
+                                            container: root.selectedIsTrial ? Colors.tertiary_container : Colors.secondary_container
+                                            content: root.selectedIsTrial ? Colors.on_tertiary_container : Colors.on_secondary_container
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
 
-                    // color mode
-                    Row {
-                        anchors.verticalCenter: parent.verticalCenter
-                        spacing: 2
-                        ConnectedButton {
-                            position: "first"
-                            implicitHeight: 40
-                            icon: "dark_mode"
-                            text: "Dark"
-                            selected: root.colorMode === "dark"
-                            onClicked: root.setColorMode("dark")
-                        }
-                        ConnectedButton {
-                            position: "last"
-                            implicitHeight: 40
-                            icon: "light_mode"
-                            text: "Light"
-                            selected: root.colorMode === "light"
-                            onClicked: root.setColorMode("light")
-                        }
-                        Item {
-                            width: 36
-                            height: 40
-                            KeyCap { x: 8; anchors.verticalCenter: parent.verticalCenter; text: "D" }
-                        }
-                    }
                 }
 
                 // tags of the selected post: click to search for one, the block icon to leave it out
                 Collapse {
                     anchors.horizontalCenter: parent.horizontalCenter
+                    frameSpring: true
                     width: 900
                     gap: 16
                     open: root.isSelectedOnline && root.curTags.length > 0
@@ -2190,154 +2689,248 @@ Item {
                                     trailingIcon: "block"
                                     onClicked: root.setQuery(tagChip.modelData)
                                     onTrailingClicked: root.blockTag(tagChip.modelData)
-                                    Appear { delay: tagChip.index * 30 }
+                                    Appear { frameSpring: true; delay: tagChip.index * 30 }
                                 }
                             }
                         }
                     }
                 }
 
-                // keyboard actions as a floating toolbar: the main action, the ones for this wallpaper (they slide
-                // in and out), then the view controls; each carries its key as a keycap
+                // the actions as an M3E floating toolbar (docs/m3e/layout.md "Toolbar + FAB"): icon buttons for this
+                // wallpaper (they open and close as they apply), then Style; Apply leaves the toolbar as the FAB
+                // beside it. Every button names itself and its key in a tooltip.
                 Item {
                     id: actionBar
                     anchors.horizontalCenter: parent.horizontalCenter
-                    implicitWidth: bar.width
-                    implicitHeight: 56 + 16
+                    implicitWidth: barRow.implicitWidth
+                    implicitHeight: 80 + 16
 
                     readonly property bool hasWall: !root.online && root.selectedPath !== "" && !root.selectedIsTrial
                     readonly property bool canRemove: root.selectedIsTrial && root.currentIsTrial && root.history.length > 1
-                    // [Hide, Star, Delete, Keep, Remove, Back]: which of this group's actions are showing
-                    readonly property var group: [root.isSelectedOnline, hasWall, hasWall, root.currentIsTrial, canRemove, root.history.length > 1]
-                    readonly property bool groupOpen: group.indexOf(true) >= 0
-                    function pos(i) {
-                        const first = group.indexOf(true), last = group.lastIndexOf(true);
-                        if (!group[i] || first < 0)
-                            return "middle";
-                        return first === last ? "only" : i === first ? "first" : i === last ? "last" : "middle";
-                    }
 
-                    Rectangle {
-                        id: bar
+                    Row {
+                        id: barRow
                         y: 16
-                        height: 56
-                        width: barRow.implicitWidth + 16
-                        radius: Motion.shapeFull
-                        color: Colors.surface_container_high
-                        // follows the row frame by frame: its buttons already spring, and a spring of its own lags and undershoots them
-                        Appear { shown: root.isOpen; lift: 12 }
+                        height: 80
+                        spacing: 8
 
-                        Row {
-                            id: barRow
-                            x: 8
+                        Toolbar {
+                            id: bar
                             anchors.verticalCenter: parent.verticalCenter
-
-                            ConnectedButton {
-                                position: "only"
-                                implicitHeight: 40
-                                tone: "primary"
-                                icon: "check"
-                                text: root.isSelectedOnline ? "Try" : "Apply"
-                                key: "↵"
-                                onClicked: root.applySelected()
-                            }
+                            withFab: true
+                            elevation: 3
+                            shown: root.isOpen
+                            // the contextual buttons open and close with their own gap, so the row's spacing can't snap
+                            spacing: 0
 
                             Collapse {
                                 horizontal: true
-                                gap: 16
-                                open: actionBar.groupOpen
-                                Item {
-                                    implicitWidth: Math.max(0, wallRow.implicitWidth - 2)
-                                    implicitHeight: 40
-                                    Row {
-                                        id: wallRow
-                                        x: -2
-                                        Collapse { horizontal: true; gap: 2; open: root.isSelectedOnline; ConnectedButton { position: actionBar.pos(0); implicitHeight: 40; icon: "visibility_off"; text: "Hide"; key: "Del"; onClicked: root.dismissOnline(root.currentIndex) } }
-                                        Collapse { horizontal: true; gap: 2; open: actionBar.hasWall; ConnectedButton { position: actionBar.pos(1); implicitHeight: 40; icon: "star"; iconFilled: root.isFavorite(root.selectedPath); text: root.isFavorite(root.selectedPath) ? "Unstar" : "Star"; key: "F"; onClicked: root.toggleFavorite(root.selectedPath) } }
-                                        Collapse { horizontal: true; gap: 2; open: actionBar.hasWall; ConnectedButton { position: actionBar.pos(2); implicitHeight: 40; icon: "delete"; text: "Delete"; key: "Del"; onClicked: root.deleteSelected() } }
-                                        Collapse { horizontal: true; gap: 2; open: root.currentIsTrial; ConnectedButton { position: actionBar.pos(3); implicitHeight: 40; icon: "bookmark"; text: "Keep"; key: "K"; onClicked: root.keepCurrent() } }
-                                        Collapse { horizontal: true; gap: 2; open: actionBar.canRemove; ConnectedButton { position: actionBar.pos(4); implicitHeight: 40; icon: "close"; text: "Remove"; key: "Del"; onClicked: root.removeTrial() } }
-                                        Collapse { horizontal: true; gap: 2; open: root.history.length > 1; ConnectedButton { position: actionBar.pos(5); implicitHeight: 40; icon: "undo"; text: "Back"; key: "⌫"; onClicked: root.previousWallpaper() } }
-                                    }
+                                frameSpring: true
+                                open: root.isSelectedOnline
+                                anchors.verticalCenter: parent ? parent.verticalCenter : undefined
+                                IconButton {
+                                    icon: "visibility_off"
+                                    onClicked: root.dismissOnline(root.currentIndex)
+                                    Tooltip { text: "Hide this post"; keys: "Del" }
                                 }
                             }
-
-                            Item { width: 16; height: 1 }
-
-                            Row {
-                                spacing: 2
-                                ConnectedButton { position: "first"; implicitHeight: 40; icon: "tune"; text: "Style"; key: "S"; selected: root.styleOpen; showCheck: false; onClicked: root.styleOpen = !root.styleOpen }
-                                ConnectedButton { position: "last"; implicitHeight: 40; icon: root.online ? "image" : "public"; text: root.online ? "Local" : "Online"; key: "Tab"; onClicked: root.setOnline(!root._modeTarget) }
+                            Collapse {
+                                horizontal: true
+                                frameSpring: true
+                                open: actionBar.hasWall
+                                gap: root.isSelectedOnline ? 4 : 0
+                                anchors.verticalCenter: parent ? parent.verticalCenter : undefined
+                                IconButton {
+                                    icon: "star"
+                                    checkable: true
+                                    checked: root.isFavorite(root.selectedPath)
+                                    style: checked ? "tonal" : "standard"
+                                    checkedRadius: height / 2
+                                    onClicked: root.toggleFavorite(root.selectedPath)
+                                    Tooltip { text: parent.checked ? "Unstar" : "Star"; keys: "F" }
+                                }
                             }
+                            Collapse {
+                                horizontal: true
+                                frameSpring: true
+                                open: actionBar.hasWall
+                                gap: 4
+                                anchors.verticalCenter: parent ? parent.verticalCenter : undefined
+                                IconButton {
+                                    icon: "delete"
+                                    onClicked: root.deleteSelected()
+                                    Tooltip { text: "Delete"; keys: "Del" }
+                                }
+                            }
+                            Collapse {
+                                horizontal: true
+                                frameSpring: true
+                                open: root.currentIsTrial
+                                gap: actionBar.hasWall || root.isSelectedOnline ? 4 : 0
+                                anchors.verticalCenter: parent ? parent.verticalCenter : undefined
+                                IconButton {
+                                    icon: "bookmark"
+                                    onClicked: root.keepCurrent()
+                                    Tooltip { text: "Keep in library"; keys: "K" }
+                                }
+                            }
+                            Collapse {
+                                horizontal: true
+                                frameSpring: true
+                                open: actionBar.canRemove
+                                gap: actionBar.hasWall || root.isSelectedOnline || root.currentIsTrial ? 4 : 0
+                                anchors.verticalCenter: parent ? parent.verticalCenter : undefined
+                                IconButton {
+                                    icon: "close"
+                                    onClicked: root.removeTrial()
+                                    Tooltip { text: "Remove trial"; keys: "Del" }
+                                }
+                            }
+                            Collapse {
+                                horizontal: true
+                                frameSpring: true
+                                open: root.history.length > 1
+                                gap: actionBar.hasWall || root.isSelectedOnline || root.currentIsTrial || actionBar.canRemove ? 4 : 0
+                                anchors.verticalCenter: parent ? parent.verticalCenter : undefined
+                                IconButton {
+                                    icon: "undo"
+                                    onClicked: root.previousWallpaper()
+                                    Tooltip { text: "Previous wallpaper"; keys: "⌫" }
+                                }
+                            }
+                            // the group and Style are split by space, never a divider; the space goes with the group
+                            Collapse {
+                                horizontal: true
+                                frameSpring: true
+                                open: actionBar.hasWall || root.isSelectedOnline || root.currentIsTrial || actionBar.canRemove || root.history.length > 1
+                                Item { implicitWidth: 12; implicitHeight: 1 }
+                            }
+                            IconButton {
+                                anchors.verticalCenter: parent ? parent.verticalCenter : undefined
+                                icon: root.colorMode === "dark" ? "dark_mode" : "light_mode"
+                                checkable: true
+                                checked: root.colorMode === "light"
+                                style: checked ? "tonal" : "standard"
+                                checkedRadius: height / 2
+                                onClicked: root.toggleColorMode()
+                                Tooltip { text: root.colorMode === "dark" ? "Light theme" : "Dark theme"; keys: "M" }
+                            }
+                            Item { implicitWidth: 4; implicitHeight: 1 }
+                            IconButton {
+                                anchors.verticalCenter: parent ? parent.verticalCenter : undefined
+                                icon: "palette"
+                                checkable: true
+                                checked: root.styleOpen
+                                style: checked ? "tonal" : "standard"
+                                checkedRadius: height / 2
+                                onClicked: root.styleOpen = !root.styleOpen
+                                Tooltip { text: "Style"; keys: "S" }
+                            }
+                        }
+
+                        Fab {
+                            anchors.verticalCenter: parent.verticalCenter
+                            shown: root.isOpen
+                            icon: root.isSelectedOnline ? "download" : "check"
+                            onClicked: root.applySelected()
+                            Tooltip { text: root.isSelectedOnline ? "Try this one" : "Apply"; keys: "↵" }
                         }
                     }
                 }
             }
 
             // ---- tag suggestions (above everything, under the search field) ----
-            // an M3E menu: one vertical connected group on an extra-large surface_container_highest card
-            Rectangle {
+            // an M3E menu: one vertical connected group on an extra-large surface_container_high card
+            Item {
                 id: sugPanel
                 readonly property bool shown: root.suggestions.length > 0 && root.online
+                SpringValue {
+                    id: sugYSpring
+                    target: root.sugY + (sugPanel.shown ? 0 : -6)
+                    stiffness: 600
+                    ratio: 0.85
+                    epsilon: 0.5
+                    Component.onCompleted: value = target
+                }
+                SpringValue {
+                    id: sugScaleSpring
+                    target: sugPanel.shown ? 1 : 0.95
+                    stiffness: 700
+                    ratio: 0.8
+                    epsilon: 0.002
+                    Component.onCompleted: value = target
+                }
+                SpringValue {
+                    id: sugHSpring
+                    target: sugCol.implicitHeight + 16
+                    stiffness: 550
+                    ratio: 0.85
+                    epsilon: 0.5
+                    Component.onCompleted: value = target
+                }
                 x: root.sugX
-                y: root.sugY + (shown ? 0 : -6)
+                y: sugYSpring.value
                 width: Math.max(300, searchField.width)
-                height: sugCol.implicitHeight + 16
-                radius: Motion.shapeExtraLarge
-                color: Colors.surface_container_highest
+                height: sugHSpring.value
                 transformOrigin: Item.Top
                 opacity: shown ? 1 : 0
-                scale: shown ? 1 : 0.95
+                scale: sugScaleSpring.value
                 visible: opacity > 0.01
                 Behavior on opacity { Fade {} }
-                Behavior on scale { Spring {} }
-                Behavior on y { Spring {} }
-                Behavior on height { Spring {} }
 
-                Column {
-                    id: sugCol
-                    anchors.left: parent.left
-                    anchors.right: parent.right
-                    anchors.top: parent.top
-                    anchors.margins: 8
-                    spacing: 2
-                    Repeater {
-                        model: root.dropSug
-                        delegate: MenuItem {
-                            id: sugRow
-                            required property var modelData
-                            required property int index
-                            readonly property bool picked: root.suggestIndex === index
-                            width: sugCol.width
-                            position: root.dropSug.length === 1 ? "only" : index === 0 ? "first" : index === root.dropSug.length - 1 ? "last" : "middle"
-                            // the keyboard-picked row takes the selected colour and rounds off fully
-                            _inner: picked ? height / 2 : pressed ? Motion.shapeSmall : hovered ? Motion.shapeMedium : Motion.shapeExtraSmall
-                            color: picked ? Colors.secondary_container : Colors.surface_container_high
-                            contentColor: picked ? Colors.on_secondary_container : Colors.on_surface
-                            icon: sugRow.modelData.local ? (sugRow.modelData.kind === "saved" ? "push_pin" : "history") : ""
-                            text: sugRow.modelData.text.replace(/_/g, " ")
-                            Appear { delay: Math.min(sugRow.index * Motion.short1 / 2, Motion.short4) }
-                            onClicked: root.pickSuggestion(sugRow.index)
+                Elevation { anchors.fill: sugBg; radius: sugBg.radius; level: 3 }
+                Rectangle {
+                    id: sugBg
+                    anchors.fill: parent
+                    radius: Motion.shapeExtraLarge
+                    color: Colors.surface_container_high
+                    clip: true
 
-                            Row {
-                                anchors.right: parent.right
-                                anchors.rightMargin: 16
-                                anchors.verticalCenter: parent.verticalCenter
-                                spacing: 8
-                                StyledText {
-                                    visible: !sugRow.modelData.local && sugRow.modelData.kind !== "general"
+                    Column {
+                        id: sugCol
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.top: parent.top
+                        anchors.margins: 8
+                        spacing: 2
+                        Repeater {
+                            model: root.dropSug
+                            delegate: MenuItem {
+                                id: sugRow
+                                required property var modelData
+                                required property int index
+                                readonly property bool picked: root.suggestIndex === index
+                                width: sugCol.width
+                                position: root.dropSug.length === 1 ? "only" : index === 0 ? "first" : index === root.dropSug.length - 1 ? "last" : "middle"
+                                // the keyboard-picked row takes the selected colour and rounds off fully
+                                innerRadius: picked ? height / 2 : pressed ? Motion.shapeSmall : hovered ? Motion.shapeMedium : Motion.shapeExtraSmall
+                                color: picked ? Colors.secondary_container : "transparent"
+                                contentColor: picked ? Colors.on_secondary_container : Colors.on_surface
+                                icon: sugRow.modelData.local ? (sugRow.modelData.kind === "saved" ? "push_pin" : "history") : ""
+                                text: sugRow.modelData.text.replace(/_/g, " ")
+                                Appear { frameSpring: true; delay: Math.min(sugRow.index * Motion.short1 / 2, Motion.short4) }
+                                onClicked: root.pickSuggestion(sugRow.index)
+
+                                Row {
+                                    anchors.right: parent.right
+                                    anchors.rightMargin: 16
                                     anchors.verticalCenter: parent.verticalCenter
-                                    role: "labelMedium"
-                                    emphasized: true
-                                    color: sugRow.picked ? Colors.on_secondary_container : Colors.tertiary
-                                    text: sugRow.modelData.kind.charAt(0).toUpperCase() + sugRow.modelData.kind.slice(1)
-                                }
-                                StyledText {
-                                    visible: !sugRow.modelData.local
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    role: "labelMedium"
-                                    color: sugRow.picked ? Colors.on_secondary_container : Colors.on_surface_variant
-                                    text: root.compactCount(sugRow.modelData.count)
+                                    spacing: 8
+                                    StyledText {
+                                        visible: !sugRow.modelData.local && sugRow.modelData.kind !== "general"
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        role: "labelMedium"
+                                        emphasized: true
+                                        color: sugRow.picked ? Colors.on_secondary_container : Colors.tertiary
+                                        text: sugRow.modelData.kind.charAt(0).toUpperCase() + sugRow.modelData.kind.slice(1)
+                                    }
+                                    StyledText {
+                                        visible: !sugRow.modelData.local
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        role: "labelMedium"
+                                        color: sugRow.picked ? Colors.on_secondary_container : Colors.on_surface_variant
+                                        text: root.compactCount(sugRow.modelData.count)
+                                    }
                                 }
                             }
                         }
@@ -2345,103 +2938,1006 @@ Item {
                 }
             }
 
-            // ---- colour scheme and contrast ----
-            Rectangle {
+            // ---- style: colour scheme swatches, then the theme and rotation settings as segmented lists ----
+            // (Android 16's Wallpaper & style colours page and Settings rows; docs/m3e/foundations.md shell rules:
+            // a popup is surface_container, its list rows surface)
+            Item {
                 id: stylePanel
                 anchors.horizontalCenter: parent.horizontalCenter
                 anchors.bottom: parent.bottom
                 anchors.bottomMargin: 40
-                width: styleCol.implicitWidth + 48
-                height: styleCol.implicitHeight + 40
-                radius: Motion.shapeExtraLarge
-                color: Colors.surface_container_high
-                property real t: root.styleOpen && root.isOpen ? 1 : 0
-                Behavior on t { Spring { speed: "default" } }
-                opacity: Math.min(1, t)
+                width: Math.min(parent.width - 80, 1232)
+                height: styleCol.implicitHeight + 32
+                SpringValue {
+                    id: styleT
+                    target: root.styleOpen && root.isOpen ? 1 : 0
+                    stiffness: root.styleOpen ? 420 : 800
+                    ratio: root.styleOpen ? 0.8 : 0.95
+                    epsilon: 0.002
+                    Component.onCompleted: value = target
+                }
+                readonly property real t: styleT.value
+                opacity: Math.max(0, Math.min(1, t))
                 visible: opacity > 0.01
                 scale: 0.9 + 0.1 * Math.max(0, t)
                 transform: Translate { y: (1 - stylePanel.t) * 24 }
 
+                Elevation { anchors.fill: styleBg; radius: styleBg.radius; level: 3 }
+                Rectangle {
+                    id: styleBg
+                    anchors.fill: parent
+                    radius: Motion.shapeExtraLarge
+                    color: Colors.surface_container
+                    // clicks and wheel events inside the panel stay in the panel
+                    MouseArea {
+                        anchors.fill: parent
+                        onWheel: wheel => wheel.accepted = true
+                    }
+                }
+
                 Column {
                     id: styleCol
-                    anchors.centerIn: parent
-                    spacing: 16
-                    StyledText { role: "titleSmall"; emphasized: true; color: Colors.on_surface; text: "Color scheme" }
-                    Flow {
-                        width: 880
-                        spacing: 8
+                    x: 16
+                    y: 16
+                    width: parent.width - 32
+                    spacing: 0
+
+                    // the app bar: leading close, title, live Day & Night pill when active
+                    Row {
+                        height: 56
+                        spacing: 10
+                        IconButton {
+                            anchors.verticalCenter: parent.verticalCenter
+                            icon: "close"
+                            onClicked: root.styleOpen = false
+                            Tooltip { text: "Close"; keys: "S" }
+                        }
+                        StyledText { anchors.verticalCenter: parent.verticalCenter; role: "titleLarge"; emphasized: true; preset: "editorial"; color: Colors.on_surface; text: "Style" }
+                        InfoPill {
+                            anchors.verticalCenter: parent.verticalCenter
+                            visible: root.dayNight.enabled
+                            text: root.isDayPeriod ? "Day active" : "Night active"
+                            container: root.isDayPeriod ? Colors.tertiary_container : Colors.primary_container
+                            content: root.isDayPeriod ? Colors.on_tertiary_container : Colors.on_primary_container
+                        }
+                    }
+
+                    StyledText { x: 20; topPadding: 8; bottomPadding: 12; role: "titleSmall"; emphasized: true; color: Colors.primary; text: "Colors" }
+
+                    // one swatch per scheme: the picture's primary on top, secondary and tertiary below; the
+                    // picked one sits on a scalloped secondary_container shape that springs in
+                    Row {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        spacing: 0
                         Repeater {
                             model: root.schemes
-                            delegate: Chip {
-                                id: schemeChip
+                            delegate: Item {
+                                id: sw
                                 required property var modelData
-                                kind: "filter"
-                                text: schemeChip.modelData.label
-                                selected: root.schemeType === schemeChip.modelData.id
-                                onClicked: root.setScheme(schemeChip.modelData.id)
-                            }
-                        }
-                    }
-                    Row {
-                        spacing: 16
-                        StyledText { anchors.verticalCenter: parent.verticalCenter; role: "titleSmall"; emphasized: true; color: Colors.on_surface; text: "Contrast" }
-                        Slider {
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: 420
-                            from: -1
-                            to: 1
-                            stepSize: 0.1
-                            size: "m"
-                            valueIndicator: true
-                            valueText: root.contrast.toFixed(1)
-                            value: root.contrast
-                            onMoved: v => root.setContrast(v)
-                        }
-                    }
-                    Row {
-                        spacing: 16
-                        StyledText { anchors.verticalCenter: parent.verticalCenter; role: "titleSmall"; emphasized: true; color: Colors.on_surface; text: "Rotate wallpaper" }
-                        Button { anchors.verticalCenter: parent.verticalCenter; style: "tonal"; size: "xs"; icon: "sync"; text: "Rotate now"; onClicked: root.rotateNow() }
-                    }
-                    Row {
-                        spacing: 16
-                        StyledText { width: 48; anchors.verticalCenter: parent.verticalCenter; role: "labelLarge"; emphasized: true; color: Colors.on_surface_variant; text: "Every" }
-                        Row {
-                            anchors.verticalCenter: parent.verticalCenter
-                            spacing: 2
-                            Repeater {
-                                model: root.rotationSteps
-                                delegate: ConnectedButton {
-                                    id: stepBtn
-                                    required property var modelData
-                                    required property int index
-                                    implicitHeight: 40
-                                    position: stepBtn.index === 0 ? "first" : stepBtn.index === root.rotationSteps.length - 1 ? "last" : "middle"
-                                    text: stepBtn.modelData.label
-                                    selected: root.rotation.every === stepBtn.modelData.ms
-                                    onClicked: root.setRotation({ "every": stepBtn.modelData.ms })
+                                required property int index
+                                readonly property bool picked: root.schemeType === sw.modelData.id
+                                readonly property var pal: root.schemePals[sw.modelData.id]
+                                width: 78
+                                height: 104
+
+                                SpringValue {
+                                    id: pick
+                                    target: sw.picked ? 1 : 0
+                                    stiffness: 800
+                                    ratio: 0.6
+                                    epsilon: 0.002
+                                    Component.onCompleted: value = target
+                                }
+                                MorphShape {
+                                    x: (sw.width - 68) / 2
+                                    y: 2
+                                    width: 68
+                                    height: 68
+                                    shape: "cookie9"
+                                    fromShape: "cookie9"
+                                    color: Colors.secondary_container
+                                    opacity: Math.min(1, pick.value)
+                                    scale: 0.7 + 0.3 * pick.value
+                                    spin: (1 - pick.value) * -30
+                                }
+                                Clickable {
+                                    id: swBtn
+                                    x: (sw.width - 56) / 2
+                                    y: 8
+                                    width: 56
+                                    height: 56
+                                    restRadius: width / 2
+                                    scale: 1 - 0.14 * pick.value
+                                    onClicked: root.setScheme(sw.modelData.id)
+                                    Tooltip { text: sw.modelData.label }
+                                    Canvas {
+                                        id: swCanvas
+                                        anchors.fill: parent
+                                        opacity: sw.pal ? 1 : 0
+                                        Behavior on opacity { Fade {} }
+                                        readonly property var pal: sw.pal
+                                        onPalChanged: requestPaint()
+                                        onPaint: {
+                                            const c = getContext("2d");
+                                            c.reset();
+                                            if (!pal)
+                                                return;
+                                            const r = width / 2;
+                                            const seg = (a0, a1, col) => {
+                                                c.beginPath();
+                                                c.moveTo(r, r);
+                                                c.arc(r, r, r, a0, a1, false);
+                                                c.closePath();
+                                                c.fillStyle = col;
+                                                c.fill();
+                                            };
+                                            seg(Math.PI, 2 * Math.PI, pal.primary);
+                                            seg(Math.PI / 2, Math.PI, pal.secondary);
+                                            seg(0, Math.PI / 2, pal.tertiary);
+                                        }
+                                    }
+                                    // still working it out: a quiet disc in its place
+                                    Rectangle {
+                                        anchors.fill: parent
+                                        radius: width / 2
+                                        color: Colors.surface_container_highest
+                                        opacity: sw.pal ? 0 : 1
+                                        Behavior on opacity { Fade {} }
+                                    }
+                                    Icon {
+                                        anchors.centerIn: parent
+                                        name: "check"
+                                        size: 24
+                                        color: sw.pal && sw.pal.on_primary ? sw.pal.on_primary : Colors.on_primary
+                                        opacity: pick.value
+                                        scale: 0.5 + 0.5 * pick.value
+                                        visible: opacity > 0.01
+                                        Rectangle {
+                                            z: -1
+                                            anchors.centerIn: parent
+                                            width: 28
+                                            height: 28
+                                            radius: Motion.shapeFull
+                                            color: sw.pal ? sw.pal.primary : Colors.primary
+                                        }
+                                    }
+                                }
+                                StyledText {
+                                    anchors.horizontalCenter: parent.horizontalCenter
+                                    y: 78
+                                    width: parent.width - 4
+                                    horizontalAlignment: Text.AlignHCenter
+                                    role: "labelMedium"
+                                    elide: Text.ElideRight
+                                    color: sw.picked ? Colors.on_surface : Colors.on_surface_variant
+                                    Behavior on color { ColorFade {} }
+                                    text: sw.modelData.label
                                 }
                             }
                         }
                     }
+
+                    // the theme and rotation lists side by side, so the panel stays low over the carousel
                     Row {
+                        id: styleLists
+                        width: parent.width
                         spacing: 16
-                        StyledText { width: 48; anchors.verticalCenter: parent.verticalCenter; role: "labelLarge"; emphasized: true; color: Colors.on_surface_variant; text: "From" }
-                        Row {
-                            anchors.verticalCenter: parent.verticalCenter
+                        Column {
+                            width: (styleLists.width - 16) / 2
+                            StyledText { x: 20; topPadding: 16; bottomPadding: 12; role: "titleSmall"; emphasized: true; color: Colors.primary; text: "Theme" }
+                            Column {
+                                width: parent.width
+                                spacing: 2
+                                StyleRow {
+                                    first: true
+                                    title: "Dark theme"
+                                    hint: "Press D to switch"
+                                    Switch {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        checked: root.colorMode === "dark"
+                                        onToggled: root.toggleColorMode()
+                                    }
+                                }
+                                StyleRow {
+                                    title: "Colors from"
+                                    hint: "Auto matches Android · X"
+                                    ConnectedButton { anchors.verticalCenter: parent.verticalCenter; position: "first"; implicitHeight: 40; icon: "auto_awesome"; text: "Auto"; selected: root.colorPreference === "score"; onClicked: root.setColorPreference("score") }
+                                    ConnectedButton { anchors.verticalCenter: parent.verticalCenter; position: "middle"; implicitHeight: 40; icon: "light_mode"; text: "Light"; selected: root.colorPreference === "lightness"; onClicked: root.setColorPreference("lightness") }
+                                    ConnectedButton { anchors.verticalCenter: parent.verticalCenter; position: "last"; implicitHeight: 40; icon: "dark_mode"; text: "Dark"; selected: root.colorPreference === "darkness"; onClicked: root.setColorPreference("darkness") }
+                                }
+                                StyleRow {
+                                    title: "Contrast"
+                                    Repeater {
+                                        model: root.contrastLevels
+                                        delegate: ConnectedButton {
+                                            required property var modelData
+                                            required property int index
+                                            anchors.verticalCenter: parent ? parent.verticalCenter : undefined
+                                            implicitHeight: 40
+                                            position: index === 0 ? "first" : index === root.contrastLevels.length - 1 ? "last" : "middle"
+                                            text: modelData.label
+                                            selected: root.contrastLevel === modelData.v
+                                            onClicked: root.setContrast(modelData.v)
+                                        }
+                                    }
+                                }
+                                StyleRow {
+                                    last: true
+                                    title: "Color spec"
+                                    hint: "Quickshell palette · 2025 is Android 16 M3E"
+                                    ConnectedButton { anchors.verticalCenter: parent.verticalCenter; position: "first"; implicitHeight: 40; text: "2025"; selected: root.colorSpec === "2025"; onClicked: root.setColorSpec("2025") }
+                                    ConnectedButton { anchors.verticalCenter: parent.verticalCenter; position: "last"; implicitHeight: 40; text: "2021"; selected: root.colorSpec === "2021"; onClicked: root.setColorSpec("2021") }
+                                }
+                            }
+                        }
+                        Column {
+                            width: (styleLists.width - 16) / 2
+                            StyledText { x: 20; topPadding: 16; bottomPadding: 12; role: "titleSmall"; emphasized: true; color: Colors.primary; text: root.dayNight.enabled ? "Rotation · paused by Day & Night" : "Rotation" }
+                            Column {
+                            width: parent.width
                             spacing: 2
+                            opacity: root.dayNight.enabled ? 0.55 : 1
+                            Behavior on opacity { Fade {} }
+                            StyleRow {
+                                first: true
+                                title: "Change wallpaper"
+                                Repeater {
+                                    model: root.rotationSteps
+                                    delegate: ConnectedButton {
+                                        required property var modelData
+                                        required property int index
+                                        anchors.verticalCenter: parent ? parent.verticalCenter : undefined
+                                        implicitHeight: 40
+                                        position: index === 0 ? "first" : index === root.rotationSteps.length - 1 ? "last" : "middle"
+                                        text: modelData.label
+                                        selected: root.rotation.every === modelData.ms
+                                        onClicked: root.setRotation({ "every": modelData.ms })
+                                    }
+                                }
+                            }
+                            StyleRow {
+                                title: "From"
+                                Repeater {
+                                    model: root.rotationSources
+                                    delegate: ConnectedButton {
+                                        required property var modelData
+                                        required property int index
+                                        anchors.verticalCenter: parent ? parent.verticalCenter : undefined
+                                        implicitHeight: 40
+                                        position: index === 0 ? "first" : index === root.rotationSources.length - 1 ? "last" : "middle"
+                                        text: modelData.label
+                                        selected: root.rotation.source === modelData.id
+                                        onClicked: root.setRotation({ "source": modelData.id })
+                                    }
+                                }
+                            }
+                            StyleRow {
+                                last: true
+                                title: "Rotate now"
+                                hint: "The next wallpaper from that source"
+                                IconButton {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    icon: "sync"
+                                    style: "tonal"
+                                    onClicked: root.rotateNow()
+                                    Tooltip { text: "Rotate now" }
+                                }
+                            }
+                            }
+                        }
+                    }
+
+                    // ---- Day & Night wallpaper pair + schedule ----
+                    Row {
+                        width: parent.width
+                        topPadding: 16
+                        bottomPadding: 12
+                        leftPadding: 20
+                        spacing: 10
+                        StyledText {
+                            anchors.verticalCenter: parent.verticalCenter
+                            role: "titleSmall"
+                            emphasized: true
+                            color: Colors.primary
+                            text: "Day & Night"
+                        }
+                        StyledText {
+                            anchors.verticalCenter: parent.verticalCenter
+                            role: "bodySmall"
+                            color: Colors.on_surface_variant
+                            text: root.dayNightScheduleHint
+                        }
+                    }
+
+                    Row {
+                        id: dnCols
+                        width: parent.width
+                        spacing: 16
+
+                        // Left half: Day & Night full-bleed preview slot cards
+                        Row {
+                            id: dnPairRow
+                            width: (dnCols.width - 16) / 2
+                            spacing: 10
                             Repeater {
-                                model: root.rotationSources
-                                delegate: ConnectedButton {
-                                    id: srcBtn
+                                model: [
+                                    { "id": "day", "label": "Day", "icon": "sunny", "shape": "sunny", "activeShape": "sunny" },
+                                    { "id": "night", "label": "Night", "icon": "bedtime", "shape": "circle", "activeShape": "cookie9" }
+                                ]
+                                delegate: ClippingRectangle {
+                                    id: dnSlot
+                                    required property var modelData
+                                    readonly property bool isDaySlot: modelData.id === "day"
+                                    readonly property string slotPath: isDaySlot ? root.dayNight.dayPath : root.dayNight.nightPath
+                                    readonly property bool hasWp: slotPath !== ""
+                                    readonly property bool isActivePeriod: root.dayNight.enabled && (isDaySlot === root.isDayPeriod)
+                                    readonly property bool isPicking: root.dnPickingSlot === modelData.id
+                                    readonly property color slotAccent: isDaySlot ? Colors.tertiary : Colors.primary
+                                    readonly property color slotOnAccent: isDaySlot ? Colors.on_tertiary : Colors.on_primary
+
+                                    width: (dnPairRow.width - 10) / 2
+                                    height: 196
+                                    radius: isActivePeriod || isPicking ? Motion.shapeExtraLarge : Motion.shapeLarge
+                                    Behavior on radius { NumberAnimation { duration: Motion.short4; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.expressiveFastSpatial } }
+                                    color: Colors.surface
+
+                                    SpringValue {
+                                        id: slotHoverSv
+                                        target: slotMouse.containsMouse || dnSlot.isPicking ? 1 : 0
+                                        stiffness: 600
+                                        ratio: 0.78
+                                        epsilon: 0.002
+                                    }
+
+                                    // Full-bleed thumbnail with subtle zoom on hover/pick
+                                    Image {
+                                        anchors.fill: parent
+                                        source: dnSlot.hasWp ? root.localSrc(dnSlot.slotPath) : ""
+                                        fillMode: Image.PreserveAspectCrop
+                                        asynchronous: true
+                                        smooth: true
+                                        sourceSize: Qt.size(480, 320)
+                                        visible: dnSlot.hasWp
+                                        scale: 1 + 0.05 * slotHoverSv.value
+                                    }
+
+                                    // Flat tinted scrim over artwork for readable white text
+                                    Rectangle {
+                                        anchors.fill: parent
+                                        visible: dnSlot.hasWp
+                                        color: dnSlot.isPicking
+                                            ? Qt.tint(Qt.alpha(Colors.scrim, 0.52), Qt.alpha(dnSlot.slotAccent, 0.24))
+                                            : Qt.alpha(Colors.scrim, 0.44)
+                                        Behavior on color { ColorFade {} }
+                                    }
+
+                                    // Empty state glyph
+                                    Icon {
+                                        anchors.centerIn: parent
+                                        visible: !dnSlot.hasWp
+                                        name: dnSlot.modelData.icon
+                                        size: 40
+                                        filled: true
+                                        color: Qt.alpha(Colors.on_surface_variant, 0.32)
+                                    }
+
+                                    StateLayer {
+                                        hovered: slotMouse.containsMouse
+                                        pressed: slotMouse.pressed
+                                        color: dnSlot.hasWp ? "#FFFFFF" : Colors.on_surface
+                                    }
+
+                                    MouseArea {
+                                        id: slotMouse
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: root.dnPickingSlot = dnSlot.isPicking ? "" : dnSlot.modelData.id
+                                    }
+
+                                    // Top row: shape medallion + title + live/picking status pill
+                                    Row {
+                                        anchors.top: parent.top
+                                        anchors.left: parent.left
+                                        anchors.margins: 12
+                                        spacing: 8
+
+                                        ShapeBadge {
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            width: 30
+                                            height: 30
+                                            shapeRest: dnSlot.modelData.shape
+                                            shapeActive: dnSlot.modelData.activeShape
+                                            active: dnSlot.isActivePeriod || dnSlot.isPicking
+                                            ownHover: false
+                                            calmRest: false
+                                            color: dnSlot.slotAccent
+                                            Icon {
+                                                anchors.centerIn: parent
+                                                name: dnSlot.modelData.icon
+                                                size: 16
+                                                filled: true
+                                                color: dnSlot.slotOnAccent
+                                            }
+                                        }
+                                        StyledText {
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            role: "titleMedium"
+                                            emphasized: true
+                                            color: dnSlot.hasWp ? "#FFFFFF" : Colors.on_surface
+                                            text: dnSlot.modelData.label
+                                        }
+                                    }
+
+                                    InfoPill {
+                                        anchors.top: parent.top
+                                        anchors.right: parent.right
+                                        anchors.margins: 12
+                                        visible: dnSlot.isPicking || dnSlot.isActivePeriod
+                                        text: dnSlot.isPicking ? "Picking" : "Now"
+                                        container: dnSlot.slotAccent
+                                        content: dnSlot.slotOnAccent
+                                    }
+
+                                    // Bottom bar: filename + quick "Use selected" icon button
+                                    Row {
+                                        anchors.left: parent.left
+                                        anchors.right: parent.right
+                                        anchors.bottom: parent.bottom
+                                        anchors.margins: 12
+                                        spacing: 6
+
+                                        StyledText {
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            width: parent.width - (useSelBtn.visible ? 38 : 0) - (clearSlotBtn.visible ? 38 : 0)
+                                            role: "labelMedium"
+                                            elide: Text.ElideRight
+                                            color: dnSlot.hasWp ? Qt.alpha("#FFFFFF", 0.92) : Colors.on_surface_variant
+                                            text: dnSlot.hasWp ? root.baseName(dnSlot.slotPath) : "Tap to choose"
+                                        }
+                                        IconButton {
+                                            id: clearSlotBtn
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            size: "xs"
+                                            visible: dnSlot.hasWp
+                                            icon: "delete"
+                                            color: Qt.alpha(Colors.scrim, 0.48)
+                                            contentColor: "#FFFFFF"
+                                            onClicked: {
+                                                if (dnSlot.isDaySlot)
+                                                    root.setDayWallpaper("");
+                                                else
+                                                    root.setNightWallpaper("");
+                                            }
+                                            Tooltip { text: "Clear " + dnSlot.modelData.label }
+                                        }
+                                        IconButton {
+                                            id: useSelBtn
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            size: "xs"
+                                            visible: !root.online && root.selectedPath !== ""
+                                            icon: "wallpaper"
+                                            color: dnSlot.hasWp ? Qt.alpha(Colors.scrim, 0.48) : Colors.surface_container_high
+                                            contentColor: dnSlot.hasWp ? "#FFFFFF" : Colors.on_surface
+                                            onClicked: {
+                                                if (dnSlot.isDaySlot)
+                                                    root.setDayWallpaper(root.selectedPath);
+                                                else
+                                                    root.setNightWallpaper(root.selectedPath);
+                                            }
+                                            Tooltip { text: "Use selected for " + dnSlot.modelData.label }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Right half: Auto Day & Night switch, Theme sync switch, Schedule selector + Custom hours
+                        Column {
+                            width: (dnCols.width - 16) / 2
+                            spacing: 2
+
+                            StyleRow {
+                                first: true
+                                title: "Auto Day & Night"
+                                hint: root.dayNight.enabled
+                                    ? (root.isDayPeriod ? "Currently in Day mode" : "Currently in Night mode")
+                                    : "Switch wallpapers on schedule"
+                                Switch {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    checked: root.dayNight.enabled
+                                    onToggled: root.setDayNight({ "enabled": !root.dayNight.enabled }, true)
+                                }
+                            }
+                            StyleRow {
+                                title: "Sync light & dark"
+                                hint: "Light theme by day, dark at night"
+                                Switch {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    checked: root.dayNight.syncTheme
+                                    onToggled: root.setDayNight({ "syncTheme": !root.dayNight.syncTheme }, true)
+                                }
+                            }
+                            StyleRow {
+                                last: root.dayNight.schedule !== "custom"
+                                title: "Schedule"
+                                hint: root.dayNight.schedule === "sun" ? "Weather sunrise & sunset" : "Custom clock hours"
+                                ConnectedButton {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    position: "first"
+                                    implicitHeight: 40
+                                    icon: "wb_twilight"
+                                    text: "Sun"
+                                    selected: root.dayNight.schedule === "sun"
+                                    onClicked: root.setDayNight({ "schedule": "sun" }, true)
+                                }
+                                ConnectedButton {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    position: "last"
+                                    implicitHeight: 40
+                                    icon: "schedule"
+                                    text: "Custom"
+                                    selected: root.dayNight.schedule === "custom"
+                                    onClicked: root.setDayNight({ "schedule": "custom" }, true)
+                                }
+                            }
+                            Collapse {
+                                width: parent.width
+                                open: root.dayNight.schedule === "custom"
+                                gap: 0
+                                Rectangle {
+                                    implicitHeight: 56
+                                    color: Colors.surface
+                                    topLeftRadius: Motion.shapeExtraSmall
+                                    topRightRadius: Motion.shapeExtraSmall
+                                    bottomLeftRadius: Motion.shapeLarge
+                                    bottomRightRadius: Motion.shapeLarge
+
+                                    Row {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        anchors.left: parent.left
+                                        anchors.right: parent.right
+                                        anchors.leftMargin: 20
+                                        anchors.rightMargin: 16
+                                        spacing: 16
+
+                                        // Day start stepper
+                                        Row {
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            spacing: 6
+                                            Icon { anchors.verticalCenter: parent.verticalCenter; name: "sunny"; size: 16; filled: true; color: Colors.tertiary }
+                                            StyledText { anchors.verticalCenter: parent.verticalCenter; role: "labelMedium"; color: Colors.on_surface_variant; text: "Day" }
+                                            IconButton {
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                size: "xs"
+                                                icon: "remove"
+                                                style: "tonal"
+                                                onClicked: root.stepDayNightTime("day", -30)
+                                                Tooltip { text: "30 min earlier" }
+                                            }
+                                            StyledText {
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                role: "labelLarge"
+                                                emphasized: true
+                                                color: Colors.on_surface
+                                                text: root._fmtHm(root.dayNight.dayHour, root.dayNight.dayMin)
+                                            }
+                                            IconButton {
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                size: "xs"
+                                                icon: "add"
+                                                style: "tonal"
+                                                onClicked: root.stepDayNightTime("day", 30)
+                                                Tooltip { text: "30 min later" }
+                                            }
+                                        }
+
+                                        // Night start stepper
+                                        Row {
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            spacing: 6
+                                            Icon { anchors.verticalCenter: parent.verticalCenter; name: "bedtime"; size: 16; filled: true; color: Colors.primary }
+                                            StyledText { anchors.verticalCenter: parent.verticalCenter; role: "labelMedium"; color: Colors.on_surface_variant; text: "Night" }
+                                            IconButton {
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                size: "xs"
+                                                icon: "remove"
+                                                style: "tonal"
+                                                onClicked: root.stepDayNightTime("night", -30)
+                                                Tooltip { text: "30 min earlier" }
+                                            }
+                                            StyledText {
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                role: "labelLarge"
+                                                emphasized: true
+                                                color: Colors.on_surface
+                                                text: root._fmtHm(root.dayNight.nightHour, root.dayNight.nightMin)
+                                            }
+                                            IconButton {
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                size: "xs"
+                                                icon: "add"
+                                                style: "tonal"
+                                                onClicked: root.stepDayNightTime("night", 30)
+                                                Tooltip { text: "30 min later" }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Inline M3E keyline carousel (opens when clicking the Day or Night card)
+                    // Mask-don't-scale keylines: hero 208 -> 160 -> 116 -> 76 -> 48 px edge sliver -> 1 px gone, 8 px gap,
+                    // uniform Motion.shapeExtraLarge (28 px) corners on every item, full-size artwork centered inside each mask.
+                    Collapse {
+                        width: parent.width
+                        open: root.dnPickingSlot !== ""
+                        gap: 10
+                        Rectangle {
+                            id: dnPickerCard
+                            implicitHeight: 164
+                            radius: Motion.shapeLarge
+                            color: Colors.surface
+
+                            Column {
+                                anchors.fill: parent
+                                anchors.margins: 12
+                                spacing: 10
+
+                                Item {
+                                    width: parent.width
+                                    height: 32
+                                    Row {
+                                        anchors.left: parent.left
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        spacing: 8
+                                        Icon {
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            name: root.dnPickingSlot === "day" ? "sunny" : "bedtime"
+                                            size: 18
+                                            filled: true
+                                            color: root.dnPickingSlot === "day" ? Colors.tertiary : Colors.primary
+                                        }
+                                        StyledText {
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            role: "labelLarge"
+                                            emphasized: true
+                                            color: Colors.on_surface
+                                            text: root.dnPickingSlot === "day" ? "Choose Day wallpaper" : "Choose Night wallpaper"
+                                        }
+                                    }
+                                    Row {
+                                        anchors.right: parent.right
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        spacing: 6
+                                        IconButton {
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            size: "xs"
+                                            visible: (root.dnPickingSlot === "day" ? root.dayNight.dayPath : root.dayNight.nightPath) !== ""
+                                            icon: "delete"
+                                            onClicked: {
+                                                if (root.dnPickingSlot === "day")
+                                                    root.setDayWallpaper("");
+                                                else
+                                                    root.setNightWallpaper("");
+                                                root.dnPickingSlot = "";
+                                            }
+                                            Tooltip { text: "Clear slot" }
+                                        }
+                                        IconButton {
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            size: "xs"
+                                            icon: "close"
+                                            onClicked: root.dnPickingSlot = ""
+                                            Tooltip { text: "Close picker"; keys: "Esc" }
+                                        }
+                                    }
+                                }
+
+                                // M3E Keyline Carousel (mask, don't scale; 100 Hz SpringValue; wheel + drag)
+                                Item {
+                                    id: dnCarousel
+                                    width: parent.width
+                                    height: 100
+                                    clip: true
+
+                                    readonly property int heroW: 200
+                                    readonly property int gap: 8
+                                    readonly property var keyW: [200, 156, 114, 74, 48, 1]
+                                    readonly property var keyC: {
+                                        const w = keyW, c = [0];
+                                        for (let k = 1; k < w.length; k++)
+                                            c.push(c[k - 1] + w[k - 1] / 2 + gap + w[k] / 2);
+                                        return c;
+                                    }
+                                    function kWidth(a) {
+                                        const w = keyW, n = w.length - 1;
+                                        if (a >= n) return w[n];
+                                        const k = Math.floor(a), f = a - k;
+                                        return w[k] + (w[k + 1] - w[k]) * f;
+                                    }
+                                    function kCenter(a) {
+                                        const c = keyC, n = c.length - 1;
+                                        if (a >= n) return c[n] + (a - n) * (gap + 1);
+                                        const k = Math.floor(a), f = a - k;
+                                        return c[k] + (c[k + 1] - c[k]) * f;
+                                    }
+
+                                    property int targetIndex: 0
+                                    property bool dragging: false
+                                    property real dragStartPos: 0
+                                    property real dragPos: 0
+                                    readonly property real pos: dnCarSv.value
+
+                                    SpringValue {
+                                        id: dnCarSv
+                                        target: dnCarousel.dragging ? dnCarousel.dragPos : dnCarousel.targetIndex
+                                        instant: dnCarousel.dragging
+                                        stiffness: 420
+                                        ratio: 0.84
+                                        epsilon: 0.002
+                                    }
+
+                                    function clampIdx(i) {
+                                        return Math.max(0, Math.min(Math.max(0, wallpaperModel.count - 1), i));
+                                    }
+
+                                    // When opening for Day or Night, snap to that slot's current wallpaper if set
+                                    Connections {
+                                        target: root
+                                        function onDnPickingSlotChanged() {
+                                            if (root.dnPickingSlot === "")
+                                                return;
+                                            const p = root.dnPickingSlot === "day" ? root.dayNight.dayPath : root.dayNight.nightPath;
+                                            const idx = p !== "" ? root.indexOfPath(p) : root.currentIndex;
+                                            const clamped = dnCarousel.clampIdx(idx >= 0 ? idx : 0);
+                                            dnCarousel.targetIndex = clamped;
+                                            dnCarSv.snap();
+                                        }
+                                    }
+
+                                    Repeater {
+                                        model: wallpaperModel
+                                        delegate: ClippingRectangle {
+                                            id: dnItem
+                                            required property int index
+                                            required property string path
+                                            readonly property real dist: index - dnCarousel.pos
+                                            readonly property real adist: Math.abs(dist)
+                                            readonly property real maskW: dnCarousel.kWidth(adist)
+                                            readonly property real cx: dnCarousel.width / 2 + Math.sign(dist) * dnCarousel.kCenter(adist)
+                                            readonly property bool picked: root.samePath(path, root.dnPickingSlot === "day" ? root.dayNight.dayPath : root.dayNight.nightPath)
+                                            readonly property real overlayAlpha: Math.max(0, Math.min(1, (maskW - 64) / 48))
+
+                                            x: cx - maskW / 2
+                                            y: 0
+                                            width: maskW
+                                            height: dnCarousel.height
+                                            visible: maskW > 4 && adist < 5.6 && x + width > -4 && x < dnCarousel.width + 4
+                                            radius: Motion.shapeExtraLarge
+                                            color: Colors.surface_container_high
+
+                                            // Artwork stays fixed at heroW and is masked/unmasked as the item crosses keylines
+                                            Image {
+                                                anchors.centerIn: parent
+                                                width: dnCarousel.heroW
+                                                height: dnCarousel.height
+                                                source: dnItem.visible ? root.localSrc(dnItem.path) : ""
+                                                fillMode: Image.PreserveAspectCrop
+                                                asynchronous: true
+                                                smooth: true
+                                                sourceSize: Qt.size(400, 200)
+                                            }
+
+                                            StateLayer {
+                                                hovered: dnItemMouse.containsMouse
+                                                pressed: dnItemMouse.pressed
+                                                color: "#FFFFFF"
+                                            }
+
+                                            // Selected check medallion (fades with mask width per M3 Carousel spec)
+                                            ShapeBadge {
+                                                anchors.top: parent.top
+                                                anchors.right: parent.right
+                                                anchors.margins: 8
+                                                width: 26
+                                                height: 26
+                                                visible: dnItem.picked && dnItem.overlayAlpha > 0.05
+                                                opacity: dnItem.overlayAlpha
+                                                shapeRest: "cookie9"
+                                                shapeActive: "cookie9"
+                                                active: true
+                                                ownHover: false
+                                                color: root.dnPickingSlot === "day" ? Colors.tertiary : Colors.primary
+                                                Icon {
+                                                    anchors.centerIn: parent
+                                                    name: "check"
+                                                    size: 14
+                                                    color: root.dnPickingSlot === "day" ? Colors.on_tertiary : Colors.on_primary
+                                                }
+                                            }
+
+                                            MouseArea {
+                                                id: dnItemMouse
+                                                anchors.fill: parent
+                                                hoverEnabled: true
+                                                cursorShape: Qt.PointingHandCursor
+                                                onClicked: {
+                                                    if (dnItem.adist > 1.3) {
+                                                        dnCarousel.targetIndex = dnItem.index;
+                                                        return;
+                                                    }
+                                                    if (root.dnPickingSlot === "day")
+                                                        root.setDayWallpaper(dnItem.path);
+                                                    else
+                                                        root.setNightWallpaper(dnItem.path);
+                                                    root.dnPickingSlot = "";
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    // Smooth horizontal drag + fling + wheel stepping across keylines
+                                    DragHandler {
+                                        id: dnDrag
+                                        target: null
+                                        yAxis.enabled: false
+                                        enabled: root.dnPickingSlot !== "" && wallpaperModel.count > 0
+                                        onActiveChanged: {
+                                            const pitch = Math.max(1, dnCarousel.keyC[1]);
+                                            if (active) {
+                                                dnCarousel.dragStartPos = dnCarousel.pos;
+                                                dnCarousel.dragPos = dnCarousel.pos;
+                                                dnCarousel.dragging = true;
+                                            } else {
+                                                const v = -centroid.velocity.x / pitch;
+                                                const goal = dnCarousel.clampIdx(Math.round(dnCarousel.dragPos + v * 0.14));
+                                                dnCarousel.targetIndex = goal;
+                                                dnCarousel.dragging = false;
+                                            }
+                                        }
+                                        onTranslationChanged: {
+                                            if (active) {
+                                                const pitch = Math.max(1, dnCarousel.keyC[1]);
+                                                dnCarousel.dragPos = Math.max(-0.35, Math.min(Math.max(0, wallpaperModel.count - 1) + 0.35, dnCarousel.dragStartPos - translation.x / pitch));
+                                            }
+                                        }
+                                    }
+                                    WheelHandler {
+                                        onWheel: event => {
+                                            const d = event.angleDelta.y !== 0 ? event.angleDelta.y : event.angleDelta.x;
+                                            if (d === 0) return;
+                                            dnCarousel.targetIndex = dnCarousel.clampIdx(dnCarousel.targetIndex + (d < 0 ? 1 : -1));
+                                            event.accepted = true;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ---- the sort menu: an androidx expressive menu (groups 2 px apart, no card), growing from the sort button ----
+            Item {
+                id: sortMenu
+                anchors.fill: parent
+                visible: sortCard.opacity > 0.01
+                readonly property bool open: root.sortMenuOpen && root.isOpen
+
+                MouseArea {
+                    anchors.fill: parent
+                    enabled: sortMenu.open
+                    acceptedButtons: Qt.AllButtons
+                    onPressed: root.sortMenuOpen = false
+                }
+
+                Item {
+                    id: sortCard
+                    x: Math.max(8, Math.min(sortMenu.width - width - 8, root.sortMenuAt.x - width / 2))
+                    y: root.sortMenuAt.y
+                    width: 240
+                    height: sortCol.implicitHeight
+                    transformOrigin: Item.Top
+                    opacity: sortMenu.open ? 1 : 0
+                    scale: sortScale.value
+                    Behavior on opacity { Fade {} }
+                    SpringValue {
+                        id: sortScale
+                        target: sortMenu.open ? 1 : 0.9
+                        stiffness: 800
+                        ratio: 0.75
+                        epsilon: 0.001
+                    }
+                    MouseArea { anchors.fill: parent }
+
+                    Column {
+                        id: sortCol
+                        width: parent.width
+                        spacing: 2
+
+                        // local: the library's order
+                        MenuGroup {
+                            visible: !root.online
+                            width: sortCol.width
+                            position: "only"
+                            Repeater {
+                                model: [{ key: "name", label: "Name", icon: "sort_by_alpha" }, { key: "newest", label: "Newest", icon: "schedule" }, { key: "starred", label: "Starred first", icon: "star" }]
+                                delegate: MenuItem {
                                     required property var modelData
                                     required property int index
-                                    implicitHeight: 40
-                                    position: srcBtn.index === 0 ? "first" : srcBtn.index === root.rotationSources.length - 1 ? "last" : "middle"
-                                    text: srcBtn.modelData.label
-                                    selected: root.rotation.source === srcBtn.modelData.id
-                                    onClicked: root.setRotation({ "source": srcBtn.modelData.id })
+                                    x: 4
+                                    width: parent.width - 8
+                                    grouped: true
+                                    position: index === 0 ? "first" : index === 2 ? "last" : "middle"
+                                    text: modelData.label
+                                    icon: modelData.icon
+                                    selected: root.localSort === modelData.key
+                                    onClicked: {
+                                        root.setLocalSort(modelData.key);
+                                        root.sortMenuOpen = false;
+                                    }
                                 }
+                            }
+                        }
+                        // online: where the posts come from
+                        MenuGroup {
+                            visible: root.online
+                            width: sortCol.width
+                            position: "first"
+                            Repeater {
+                                model: [{ key: "konachan", label: "Konachan" }, { key: "yandere", label: "yande.re" }, { key: "wallhaven", label: "Wallhaven" }, { key: "pixiv", label: "Pixiv" }]
+                                delegate: MenuItem {
+                                    required property var modelData
+                                    required property int index
+                                    x: 4
+                                    width: parent.width - 8
+                                    grouped: true
+                                    position: index === 0 ? "first" : index === 3 ? "last" : "middle"
+                                    text: modelData.label
+                                    icon: "public"
+                                    selected: root.onlineSource === modelData.key
+                                    onClicked: root.setSource(modelData.key)
+                                }
+                            }
+                        }
+                        // online: their order (Pixiv's rankings take the same three slots)
+                        MenuGroup {
+                            visible: root.online
+                            width: sortCol.width
+                            position: root.onlineSource === "wallhaven" ? "middle" : "last"
+                            Repeater {
+                                model: [{ key: "score", label: root.onlineSource === "pixiv" ? "Daily" : "Top", icon: "trending_up" }, { key: "random", label: root.onlineSource === "pixiv" ? "Weekly" : "Random", icon: "shuffle" }, { key: "new", label: root.onlineSource === "pixiv" ? "Rookie" : "New", icon: "schedule" }]
+                                delegate: MenuItem {
+                                    required property var modelData
+                                    required property int index
+                                    x: 4
+                                    width: parent.width - 8
+                                    grouped: true
+                                    position: index === 0 ? "first" : index === 2 ? "last" : "middle"
+                                    text: modelData.label
+                                    icon: modelData.icon
+                                    selected: root.onlineSort === modelData.key
+                                    onClicked: root.setSort(modelData.key)
+                                }
+                            }
+                        }
+                        // Wallhaven can match the posts to the current theme's colours
+                        MenuGroup {
+                            visible: root.online && root.onlineSource === "wallhaven"
+                            width: sortCol.width
+                            position: "last"
+                            MenuItem {
+                                x: 4
+                                width: parent.width - 8
+                                grouped: true
+                                position: "only"
+                                text: "Match my theme"
+                                icon: "colorize"
+                                selected: root.colorMatch
+                                onClicked: root.toggleColorMatch()
                             }
                         }
                     }

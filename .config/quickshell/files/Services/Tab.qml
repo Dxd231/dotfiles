@@ -35,8 +35,14 @@ QtObject {
     // every file with one tag (path "tags:<name>", Services/Tags)
     readonly property bool isTag: Tags.isTagPath(path)
     readonly property string tagName: isTag ? Tags.nameOfPath(path) : ""
+    // what one LocalSend device sent us, newest first (path "device:<fingerprint>", Services/Nearby)
+    readonly property bool isDevice: Nearby.isDevicePath(path)
+    readonly property string deviceFp: Nearby.fingerprintOf(path)
+    readonly property string deviceName: isDevice ? (Nearby.aliasOf(deviceFp) || "Device") : ""
+    // listed in an order of their own (opened / received, newest first), not the folder sort
+    readonly property bool ownOrder: isRecents || isDevice
     // not a folder on disk: nothing to drop or paste into, no parent
-    readonly property bool isVirtual: isRecents || isTag
+    readonly property bool isVirtual: isRecents || isTag || isDevice
     readonly property bool inTrash: Places.trash !== "" && path === Places.trash
     // a file chooser's card (Ui/PickerCard) shows this tab: it narrows the listing (`narrow(list)`) and takes
     // the item that was opened (`activate(entry)`)
@@ -85,14 +91,15 @@ QtObject {
 
     // the layout: "grid" | "list" | "gallery" or a media layout ("pictures" | "videos" | "music" | "manga"). The
     // folder's own choice wins; else what the folder is (autoView, read when its listing lands). Search results
-    // are always rows with their folder under the name.
+    // are always rows with their folder under the name. The file chooser's card has no gallery: tiles instead.
     readonly property string chosenView: Places.viewFor(path)
     property string autoView: "grid"
     // items from many folders (search results, Recents): rows with their folder under the name, and no place
     // to drop or paste
     readonly property bool scattered: deepActive || isVirtual
-    readonly property string view: deepActive ? "list" : chosenView !== "" ? chosenView : autoView
-    readonly property string name: isRecents ? "Recents" : isTag ? tagName : path === "/" ? "/" : path === Places.home ? "Home" : path.slice(path.lastIndexOf("/") + 1)
+    readonly property string _folderView: chosenView !== "" ? chosenView : autoView
+    readonly property string view: deepActive ? "list" : picker && _folderView === "gallery" ? "grid" : _folderView
+    readonly property string name: isRecents ? "Recents" : isTag ? tagName : isDevice ? deviceName : path === "/" ? "/" : path === Places.home ? "Home" : path.slice(path.lastIndexOf("/") + 1)
     readonly property string parentPath: isVirtual || path === "/" ? "" : (path.slice(0, path.lastIndexOf("/")) || "/")
 
     // Clear-then-set on a new folder or order: ScriptModel's reorder diff is quadratic (10k items took 72 s).
@@ -102,6 +109,34 @@ QtObject {
     }
     property var entries: []
     property int _req: 0
+
+    // A fresh listing reaches the views a slice a frame, each slice held to a few ms: the first screen of
+    // tiles built at once took 35-115 ms, and every glide on screen (the sidebar pill) froze for it. Rows off
+    // screen cost nothing, so the slices grow quickly once the screen is full. `feeding` while it runs (the
+    // tiles arriving then fade and rise in, so the folder fills from the top).
+    property bool feeding: false
+    property var _feed: []
+    property int _fedN: 0
+    property int _step: 4
+    property FrameAnimation _feeder: FrameAnimation {
+        running: tab.feeding
+        onTriggered: tab._feedMore(frameTime)
+    }
+    function _feedMore(frame) {
+        const t0 = Date.now();
+        const n = Math.min(_feed.length, _fedN + _step);
+        model.values = _feed.slice(0, n);
+        _fedN = n;
+        // a long slice or a long last frame: smaller slices; quick ones: bigger
+        const dt = Date.now() - t0;
+        _step = dt > 6 || frame > 0.014 ? Math.max(2, _step >> 1) : dt < 3 ? _step * 2 : _step;
+        if (n >= _feed.length)
+            _stopFeed();
+    }
+    function _stopFeed() {
+        feeding = false;
+        _feed = [];
+    }
 
     // ---- list-view disclosure: a folder row opens in place, its contents indented under it. `expanded` is
     // the folders that are open, `kids` what the helper last listed in each; the shown `entries` are the
@@ -310,6 +345,7 @@ QtObject {
         loading = true;
         // Recents comes already in the order it wants (newest opened first), whatever the folder sort is
         const ask = isRecents ? { op: "recents", state: Paths.state, hidden: Places.prefs.hidden, limit: 200 }
+                  : isDevice ? { op: "received", state: Paths.state, fingerprint: deviceFp, hidden: Places.prefs.hidden }
                   : isTag ? { op: "tags_files", tag: tagName, hidden: Places.prefs.hidden, sort: Places.prefs.sort, desc: Places.prefs.desc,
                               foldersFirst: Places.prefs.foldersFirst }
                               : { op: "list", path: p, hidden: Places.prefs.hidden, sort: Places.prefs.sort, desc: Places.prefs.desc,
@@ -328,6 +364,7 @@ QtObject {
                 error = r.error;
                 listing = [];
                 entries = [];
+                _stopFeed();
                 model.values = [];
                 count = 0;
                 current = "";
@@ -340,14 +377,23 @@ QtObject {
             free = r.free || 0;
             total = r.total || 0;
             listing = r.entries;
-            autoView = isVirtual ? "list" : _detectView(r.entries);
+            const auto = isVirtual ? "list" : _detectView(r.entries);
             // while a walk shows results the folder's own listing waits behind them
-            if (deepActive)
+            if (deepActive) {
+                autoView = auto;
                 return;
+            }
             _withKids(() => {
-                if (id !== _req || deepActive)
+                if (id !== _req)
                     return;
+                if (deepActive) {
+                    autoView = auto;
+                    return;
+                }
+                // the listing first, then the layout: a view coming on show binds the new folder's first
+                // slice, not the old folder's whole listing (it built tiles for those, never shown)
                 _setEntries(_filtered(), fresh, select || current);
+                autoView = auto;
                 if (fresh)
                     listed(travel);
             });
@@ -377,11 +423,24 @@ QtObject {
         const list = _expand(base);
         entries = list;
         count = list.length;
-        if (fresh)
-            model.values = [];
-        model.values = list;
         const want = select || current;
         const i = want ? list.findIndex(e => e.path === want) : -1;
+        _stopFeed();
+        if (fresh) {
+            model.values = [];
+            const first = 4;
+            if (list.length > first) {
+                _feed = list;
+                _fedN = first;
+                _step = 4;
+                feeding = true;
+                model.values = list.slice(0, first);
+            } else {
+                model.values = list;
+            }
+        } else {
+            model.values = list;
+        }
         current = i >= 0 ? want : "";
         currentIndex = i;
         // keep what is still there; a new folder starts with just the item it came back to
@@ -917,6 +976,14 @@ QtObject {
                 tab.reload(false);
             else if (tab.deepActive && !tab.searching)
                 tab._startWalk(true);
+        }
+    }
+    // a device's view lists again when it sends something
+    property Connections _nearby: Connections {
+        target: Nearby
+        function onReceived(fingerprint) {
+            if (tab.isDevice && fingerprint === tab.deviceFp)
+                tab.reload(false);
         }
     }
     property Connections _prefs: Connections {

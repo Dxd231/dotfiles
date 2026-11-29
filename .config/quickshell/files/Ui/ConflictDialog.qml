@@ -5,7 +5,7 @@ import qs.Components
 import qs.Services
 import "Format.js" as Format
 
-// "This name is taken" during a copy or move (Ops.conflict), as an M3 basic dialog (docs/m3e.md "Dialogs"):
+// "This name is taken" during a copy or move (Ops.conflict), as an M3 basic dialog (docs/m3e/components.md "Dialogs"):
 // a 32 % scrim that blocks the window (a choice is needed, so a click on it does nothing), a
 // surface_container_high container, 28 corners, 24 padding; the icon (24, secondary) heads a centred headline
 // and supporting text, then both items as a connected pair of two-line rows (thumbnail, where it is, size and
@@ -137,21 +137,34 @@ Item {
                 width: parent.width - 48
                 spacing: 0
 
-                // ---- icon, headline, supporting text (centred under the icon)
+                // ---- icon, headline, supporting text (centred under the badge)
                 ColumnLayout {
                     Layout.fillWidth: true
-                    spacing: 16
+                    spacing: 12
                     opacity: dlg._k
                     transform: Translate { y: (1 - dlg._k) * 6 }
-                    Icon {
+                    ShapeBadge {
                         Layout.alignment: Qt.AlignHCenter
-                        name: dlg.folder ? "folder_copy" : "file_copy"
-                        size: 24
-                        color: Colors.secondary
+                        Layout.preferredWidth: 48
+                        Layout.preferredHeight: 48
+                        width: 48
+                        height: 48
+                        shapeRest: "cookie9"
+                        shapeActive: "cookie9"
+                        calmRest: false
+                        ownHover: false
+                        color: Colors.secondary_container
+                        Icon {
+                            anchors.centerIn: parent
+                            name: dlg.folder ? "folder_copy" : "file_copy"
+                            size: 24
+                            color: Colors.on_secondary_container
+                        }
                     }
                     StyledText {
                         Layout.fillWidth: true
                         role: "headlineSmall"
+                        preset: "editorial"
                         horizontalAlignment: Text.AlignHCenter
                         elide: Text.ElideMiddle
                         color: Colors.on_surface
@@ -189,7 +202,7 @@ Item {
                             topRightRadius: topLeftRadius
                             bottomLeftRadius: index === 1 ? Motion.shapeLarge : Motion.shapeExtraSmall
                             bottomRightRadius: bottomLeftRadius
-                            color: Colors.surface_container
+                            color: Colors.surface
 
                             Thumb {
                                 id: pic
@@ -230,8 +243,8 @@ Item {
                                 anchors.rightMargin: 16
                                 anchors.verticalCenter: parent.verticalCenter
                                 text: "Newer"
-                                container: Colors.tertiary_container
-                                content: Colors.on_tertiary_container
+                                container: Colors.tertiary
+                                content: Colors.on_tertiary
                                 opacity: row.newer ? 1 : 0
                                 visible: opacity > 0.01
                                 Behavior on opacity { Fade {} }
@@ -246,12 +259,14 @@ Item {
                     Layout.fillWidth: true
                     open: dlg.remaining > 0
                     frameSpring: true
-                    gap: 8
-                    Item {
+                    gap: 10
+                    Rectangle {
                         implicitHeight: 56
+                        radius: Motion.shapeLarge
+                        color: Colors.surface
                         StyledText {
                             anchors.left: parent.left
-                            anchors.leftMargin: 4
+                            anchors.leftMargin: 16
                             anchors.right: sw.left
                             anchors.rightMargin: 16
                             anchors.verticalCenter: parent.verticalCenter
@@ -268,6 +283,7 @@ Item {
                         Switch {
                             id: sw
                             anchors.right: parent.right
+                            anchors.rightMargin: 14
                             anchors.verticalCenter: parent.verticalCenter
                             checked: dlg.all
                             onToggled: dlg.all = !dlg.all
@@ -275,10 +291,10 @@ Item {
                     }
                 }
 
-                // ---- actions: text buttons on the trailing edge, 8 apart, the confirming one last
+                // ---- actions: text Skip, tonal Keep both, filled Replace
                 RowLayout {
-                    // 24 to the actions, 8 under the switch row (it moves with the row's reveal)
-                    Layout.topMargin: 24 - 16 * allRow.reveal
+                    // 24 to the actions, 14 under the switch row (it moves with the row's reveal)
+                    Layout.topMargin: 24 - 10 * allRow.reveal
                     Layout.fillWidth: true
                     spacing: 8
                     Item { Layout.fillWidth: true }
@@ -288,12 +304,13 @@ Item {
                         onClicked: dlg.choose("skip")
                     }
                     Button {
-                        style: "text"
+                        style: "tonal"
                         text: "Keep both"
                         onClicked: dlg.choose("keep")
                     }
                     Button {
-                        style: "text"
+                        style: "filled"
+                        icon: "swap_horiz"
                         text: "Replace"
                         onClicked: dlg.choose("replace")
                     }

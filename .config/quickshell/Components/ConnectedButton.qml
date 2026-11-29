@@ -21,13 +21,26 @@ Clickable {
     property string tone: "tonal"
 
     readonly property real _outer: height / 2
-    property real _inner: selected ? height / 2 : pressed ? Motion.shapeExtraSmall : Motion.shapeSmall
-    Behavior on _inner { Spring {} }
+    SpringValue {
+        id: innerSpring
+        target: segment.selected ? segment.height / 2 : segment.pressed ? Motion.shapeExtraSmall : Motion.shapeSmall
+        stiffness: 800
+        ratio: 0.6
+        epsilon: 0.05
+        instant: !segment.animate
+    }
+    readonly property real _inner: Math.max(0, innerSpring.value)
 
     implicitHeight: 32
-    implicitWidth: Math.max(0, _w)
-    property real _w: row.implicitWidth + 24
-    Behavior on _w { Spring { speed: "fast" } }
+    implicitWidth: Math.max(0, wSpring.value)
+    SpringValue {
+        id: wSpring
+        target: row.implicitWidth + 24
+        stiffness: 800
+        ratio: 0.6
+        epsilon: 0.2
+        instant: !segment.animate
+    }
     restRadius: _outer
     pressedRadius: _outer
     topLeftRadius: position === "first" || position === "only" ? _outer : _inner
@@ -54,6 +67,7 @@ Clickable {
             visible: segment.text !== ""
             anchors.verticalCenter: parent.verticalCenter
             role: "labelLarge"
+            active: segment.selected || segment.pressed
             value: segment.text
             color: segment.contentColor
             fadeColor: false

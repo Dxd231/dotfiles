@@ -42,25 +42,39 @@ Item {
         _pop = 1;
     }
 
-    Shape {
+    // Default (geometry) renderer in a layer drawn at 4x the icon's size with 4x MSAA, then mipmapped
+    // down: 64 samples a pixel, box-filtered. Measured against a 16x reference on the GTX 1660
+    // (2026-11-13, /tmp/claude-icons2): edge error ~1% (worst pixel <= 6%), against ~8% (worst ~30%,
+    // stair-stepped big glyphs) for a plain 4x MSAA layer. CurveRenderer is off by up to 50% on thin
+    // strokes (two edges inside one pixel, overlaps merged or not) and the CPU-drawn SVG went soft at
+    // half-pixel positions. 16x MSAA = 8x on this driver; no mipmap = aliased. Redraws only on a fade or pop.
+    Item {
+        anchors.fill: parent
         visible: icon._path !== "" && icon._pop > 0
-        width: 960
-        height: 960
-        x: (icon.width - icon.size * Math.max(0, icon._pop)) / 2
-        // glyph grid spans y ∈ [-960, 0]
-        y: (icon.height + icon.size * Math.max(0, icon._pop)) / 2
-        scale: icon.size / 960 * Math.max(0, icon._pop)
-        transformOrigin: Item.TopLeft
-        preferredRendererType: Shape.CurveRenderer
+        layer.enabled: visible
+        layer.samples: 4
+        layer.textureSize: Qt.size(Math.ceil(width * 4), Math.ceil(height * 4))
+        layer.mipmap: true
+        layer.smooth: true
 
-        ShapePath {
-            // glyphs are font outlines, drawn non-zero like a font: crossing strokes (the slash of
-            // link_off, the middle of x) are separate contours, and the default OddEvenFill cut holes there
-            fillRule: ShapePath.WindingFill
-            strokeWidth: -1
-            strokeColor: "transparent"
-            fillColor: icon.color
-            PathSvg { path: icon._path }
+        Shape {
+            width: 960
+            height: 960
+            x: (icon.width - icon.size * Math.max(0, icon._pop)) / 2
+            // glyph grid spans y ∈ [-960, 0]
+            y: (icon.height + icon.size * Math.max(0, icon._pop)) / 2
+            scale: icon.size / 960 * Math.max(0, icon._pop)
+            transformOrigin: Item.TopLeft
+
+            ShapePath {
+                // glyphs are font outlines, drawn non-zero like a font: crossing strokes (the slash of
+                // link_off, the middle of x) are separate contours, and the default OddEvenFill cut holes there
+                fillRule: ShapePath.WindingFill
+                strokeWidth: -1
+                strokeColor: "transparent"
+                fillColor: icon.color
+                PathSvg { path: icon._path }
+            }
         }
     }
 }

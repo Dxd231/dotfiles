@@ -1,7 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Effects
-import QtQuick.Shapes
 import Quickshell
 import Quickshell.Hyprland
 import Quickshell.Services.Mpris
@@ -17,7 +16,9 @@ PanelWindow {
     id: win
 
     property var player: null
+    property var players: []
     property bool hasPlayer: !!player
+    signal selectPlayer(var target)
     property real discSpinSpeed: 0.62
     property bool isOpen: false
     // the bar chip it drops from; the panel lines up under it (picked when it opens) and the lyrics
@@ -25,7 +26,14 @@ PanelWindow {
     property Item anchorItem: null
     property real anchorX: width / 2
     property bool showLyrics: false
+    property bool pickerOpen: false
+    readonly property bool multiPlayer: !!players && players.length > 1
     readonly property bool playing: hasPlayer && player.playbackState === MprisPlaybackState.Playing
+    readonly property string artUrl: hasPlayer && player.trackArtUrl ? player.trackArtUrl : ""
+    readonly property bool hasArt: artA.status === Image.Ready || artB.status === Image.Ready
+    readonly property color fgMain: hasArt ? "#FFFFFF" : textOnAccentContainer
+    readonly property color fgSub: Qt.alpha(fgMain, 0.78)
+    readonly property color chipBg: hasArt ? Qt.alpha(Colors.scrim, 0.42) : Qt.alpha(textOnAccentContainer, 0.14)
 
     function formatTime(seconds) {
         if (isNaN(seconds) || seconds < 0)
@@ -48,7 +56,7 @@ PanelWindow {
         }
     }
 
-    // ---- track change: disc outline and halo morph with overshoot, the text slides over ----
+    // ---- track change: cover shape morphs with overshoot, the text slides over ----
     readonly property string titleNow: hasPlayer && player.trackTitle ? player.trackTitle : "No media"
     readonly property string artistNow: hasPlayer ? (player.trackArtist || "") : ""
     readonly property string trackKey: titleNow + "\n" + artistNow
@@ -56,23 +64,12 @@ PanelWindow {
     property string shownArtist: artistNow
     property int slideDir: 1                 // 1 sends the old text left, -1 right
     property int nextDir: 1                  // set by "previous" so the next change slides the other way
-    readonly property var discLobes: [12, 9, 7, 10, 8]
-    readonly property var haloShapes: ["cookie4", "flower", "softBurst", "clover4", "squircle", "cookie9"]
-    property int trackCount: 0
-    property int lobes: 12
-    property int fromLobes: 12
-    property var haloShape: "cookie9"
-    property var haloFrom: "cookie9"
-    property real shapeMorph: 1
-    property bool shapeSpring: true
-    property real haloSpin: 0
-    // a quarter turn per change, accumulated so the outline never jumps back
-    readonly property real shapeTurn: trackCount * 90 + shapeMorph * 90
 
-    Behavior on shapeMorph {
-        enabled: win.shapeSpring
-        SpringAnimation { spring: 3.4; damping: 0.17; epsilon: 0.001 }
-    }
+    // cover-art-derived paired M3E palette (falls back to Colors.primary* on grey/missing art)
+    readonly property color accent: MediaPalette.accent
+    readonly property color textOnAccent: MediaPalette.textOnAccent
+    readonly property color accentContainer: MediaPalette.accentContainer
+    readonly property color textOnAccentContainer: MediaPalette.textOnAccentContainer
 
     onTrackKeyChanged: {
         if (!isOpen) {
@@ -83,35 +80,32 @@ PanelWindow {
         slideDir = nextDir;
         nextDir = 1;
         textSwap.restart();
-        trackCount += 1;
-        fromLobes = lobes;
-        lobes = discLobes[trackCount % discLobes.length];
-        haloFrom = haloShape;
-        haloShape = haloShapes[trackCount % haloShapes.length];
-        shapeSpring = false;
-        shapeMorph = 0;
-        shapeSpring = true;
-        shapeMorph = 1;
-        discContainer.squishSpring = false;
-        discContainer.squish = 0.78;
-        discContainer.squishSpring = true;
-        discContainer.squish = 1;
+        discSquishSpring.jump(0.86);
+        discSquishSpring.target = 1;
     }
 
-    FrameAnimation {
-        running: win.playing && win.isOpen
-        onTriggered: win.haloSpin = (win.haloSpin - frameTime * 9) % 360
+    SpringValue {
+        id: playRotSpring
+        target: 0
+        stiffness: 500
+        ratio: 0.7
+        epsilon: 0.2
+    }
+    SpringValue {
+        id: playIconScaleSpring
+        target: 1
+        stiffness: 500
+        ratio: 0.7
+        epsilon: 0.002
     }
 
     onPlayingChanged: {
         if (!isOpen)
             return;
-        play.spinSpring = false;
-        play.iconRotation = -90;
-        play.iconScale = 0.4;
-        play.spinSpring = true;
-        play.iconRotation = 0;
-        play.iconScale = 1;
+        playRotSpring.jump(-90);
+        playRotSpring.target = 0;
+        playIconScaleSpring.jump(0.4);
+        playIconScaleSpring.target = 1;
     }
 
     onIsOpenChanged: {
@@ -122,8 +116,10 @@ PanelWindow {
             shownArtist = artistNow;
             stage = 0;
             stageTimer.restart();
+            pickerOpen = false;
             showLyrics = lyricViewer.hasLyrics && !lyricViewer.loading;
         } else {
+            pickerOpen = false;
             // commit any in-flight scrub so the seek isn't lost and playback resumes
             if (discMouseArea.wheelSeeking)
                 discMouseArea.commitWheel();
@@ -135,16 +131,36 @@ PanelWindow {
     WlrLayershell.namespace: "quickshell:mpris_popup"
     WlrLayershell.layer: WlrLayer.Overlay
     WlrLayershell.keyboardFocus: isOpen ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
-    visible: (isOpen || panel.opacity > 0) && hasPlayer
+    readonly property real _alpha: Math.max(0, Math.min(1, alphaSv.value))
+    readonly property real _scaleX: 0.84 + 0.16 * openSv.value
+    readonly property real _scaleY: 0.78 + 0.22 * openSv.value
+    readonly property real _dropY: (1 - openSv.value) * -14
+    readonly property real anchorOriginX: Math.max(24, Math.min(panel.width - 24, win.anchorX - panel.x))
+    visible: (isOpen || _alpha > 0.01 || openSv.moving || alphaSv.moving) && hasPlayer
     color: "transparent"
     anchors { top: true; left: true; right: true }
     exclusiveZone: 0
-    implicitHeight: panel.height + 32
+    implicitHeight: panel.height + 56
     mask: Region {
         x: Math.round(panel.x)
         y: Math.round(panel.y)
         width: Math.round(panel.width)
         height: Math.round(panel.height)
+    }
+
+    SpringValue {
+        id: openSv
+        target: win.isOpen ? 1 : 0
+        stiffness: win.isOpen ? 460 : 880
+        ratio: win.isOpen ? 0.75 : 1.0
+        epsilon: 0.002
+    }
+    SpringValue {
+        id: alphaSv
+        target: win.isOpen ? 1 : 0
+        stiffness: win.isOpen ? 2200 : 3200
+        ratio: 1.0
+        epsilon: 0.005
     }
 
     HyprlandFocusGrab {
@@ -153,43 +169,69 @@ PanelWindow {
         onCleared: win.isOpen = false
     }
 
-    Elevation {
-        anchors.fill: panel
-        radius: panel.radius
-        level: 3
-        opacity: panel.opacity
-        scale: panel.scale
-        transformOrigin: Item.Top
+    // Grounded cinema drop shadow (soft wide ambient + crisp key contact), matching BarPopup Expressive Anchor Bloom
+    Item {
+        x: panel.x
+        y: panel.y
+        width: panel.width
+        height: panel.height
+        opacity: win._alpha
+        transform: [
+            Scale {
+                origin.x: win.anchorOriginX
+                origin.y: 0
+                xScale: win._scaleX
+                yScale: win._scaleY
+            },
+            Translate {
+                y: win._dropY
+            }
+        ]
+
+        RectangularShadow {
+            anchors.fill: parent
+            radius: panel.radius
+            offset.y: 12
+            blur: 32
+            spread: 2
+            color: Qt.alpha(Colors.shadow, 0.28)
+        }
+        RectangularShadow {
+            anchors.fill: parent
+            radius: panel.radius
+            offset.y: 4
+            blur: 10
+            spread: 0
+            color: Qt.alpha(Colors.shadow, 0.36)
+        }
     }
 
     ClippingRectangle {
         id: panel
-        x: Math.max(16, Math.min(win.width - width - 16, win.anchorX - 180))
-        y: 4
-        width: 360 + (win.showLyrics ? 400 : 0)
-        height: 520
-        radius: Motion.shapeExtraLarge
-        color: Colors.surface_container
-        transformOrigin: Item.Top
-        opacity: 0
-        scale: 0.9
-        Behavior on width { Spring { speed: "default" } }
-
-        states: State {
-            name: "open"
-            when: win.isOpen
-            PropertyChanges { panel.opacity: 1; panel.scale: 1 }
+        SpringValue {
+            id: widthSv
+            target: 368 + (win.showLyrics ? 400 : 0)
+            stiffness: 380
+            ratio: 0.85
+            epsilon: 0.5
         }
-        transitions: [
-            Transition {
-                to: "open"
-                Spring { property: "scale"; speed: "default" }
-                Fade { property: "opacity"; speed: "default" }
+        x: Math.max(32, Math.min(win.width - width - 32, win.anchorX - 184))
+        y: 6
+        width: Math.max(368, widthSv.value)
+        height: 548
+        radius: Math.max(Motion.shapeExtraLargeIncreased, Motion.shapeExtraLargeIncreased + (1 - openSv.value) * 10)
+        color: win.hasArt ? "transparent" : Qt.alpha(win.accentContainer, 0.84)
+        Behavior on color { ColorFade { speed: "slow" } }
+        opacity: win._alpha
+        transform: [
+            Scale {
+                origin.x: win.anchorOriginX
+                origin.y: 0
+                xScale: win._scaleX
+                yScale: win._scaleY
             },
-            Transition {
-                from: "open"
-                NumberAnimation { property: "scale"; duration: Motion.short4; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.emphasizedAccelerate }
-                NumberAnimation { property: "opacity"; duration: Motion.short3; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.standardAccelerate }
+            Translate {
+                y: win._dropY
             }
         ]
 
@@ -202,22 +244,20 @@ PanelWindow {
         Item {
             anchors.fill: parent
             focus: win.isOpen
-            Keys.onEscapePressed: win.isOpen = false
+            Keys.onEscapePressed: {
+                if (win.pickerOpen)
+                    win.pickerOpen = false;
+                else
+                    win.isOpen = false;
+            }
         }
 
-        // ---- blurred artwork backdrop, cross-faded between tracks ----
+        // ---- crisp full-bleed album artwork backdrop, cross-faded between tracks ----
         Item {
             id: backdrop
             anchors.fill: parent
-            layer.enabled: true
-            layer.effect: MultiEffect {
-                blurEnabled: true
-                blur: 0.9
-                blurMax: 32
-                saturation: 0.3
-            }
 
-            readonly property string target: win.hasPlayer && win.player.trackArtUrl ? win.player.trackArtUrl : ""
+            readonly property string target: win.artUrl
             property bool useA: true
             onTargetChanged: {
                 const next = useA ? artB : artA;
@@ -232,8 +272,9 @@ PanelWindow {
                 anchors.fill: parent
                 fillMode: Image.PreserveAspectCrop
                 asynchronous: true
-                sourceSize: Qt.size(256, 256)
-                opacity: backdrop.useA && source != "" ? 1 : 0
+                smooth: true
+                sourceSize: Qt.size(512, 512)
+                opacity: backdrop.useA && source != "" ? 0.78 : 0
                 Behavior on opacity { Fade { speed: "slow" } }
                 onStatusChanged: if (status === Image.Ready && !backdrop.useA && source == backdrop.target) backdrop.useA = true
             }
@@ -242,258 +283,431 @@ PanelWindow {
                 anchors.fill: parent
                 fillMode: Image.PreserveAspectCrop
                 asynchronous: true
-                sourceSize: Qt.size(256, 256)
-                opacity: !backdrop.useA && source != "" ? 1 : 0
+                smooth: true
+                sourceSize: Qt.size(512, 512)
+                opacity: !backdrop.useA && source != "" ? 0.78 : 0
                 Behavior on opacity { Fade { speed: "slow" } }
                 onStatusChanged: if (status === Image.Ready && backdrop.useA && source == backdrop.target) backdrop.useA = false
             }
         }
-        // surface scrim keeps on-surface content legible over any artwork
+        // Flat dimmed tonal scrim across the full artwork (translucent so Hyprland blur breathes through)
         Rectangle {
             anchors.fill: parent
-            gradient: Gradient {
-                GradientStop { position: 0.0; color: Qt.alpha(Colors.surface_container, 0.35) }
-                GradientStop { position: 0.5; color: Qt.alpha(Colors.surface_container, 0.6) }
-                GradientStop { position: 1.0; color: Qt.alpha(Colors.surface_container, 0.85) }
-            }
+            color: win.hasArt
+                ? Qt.tint(Qt.alpha(Colors.scrim, 0.52), Qt.alpha(win.accentContainer, 0.22))
+                : "transparent"
+            Behavior on color { ColorFade { speed: "slow" } }
         }
 
         // ---------------------------------------------------------------- player
         Item {
             id: playerPane
-            width: 360
+            width: 368
             height: parent.height
 
-            IconButton {
+            Row {
                 anchors.top: parent.top
                 anchors.right: parent.right
-                anchors.margins: 12
-                z: 10
-                icon: "lyrics"
-                checkable: true
-                checked: win.showLyrics
-                enabled: lyricViewer.hasLyrics && !lyricViewer.loading
+                anchors.margins: 16
+                z: 20
+                spacing: 8
                 opacity: win.stage >= 2 ? 1 : 0
-                iconScale: win.stage >= 2 ? 1 : 0.4
                 Behavior on opacity { Fade { speed: "default" } }
-                Behavior on iconScale { Spring {} }
-                onClicked: win.showLyrics = !win.showLyrics
+
+                IconButton {
+                    icon: Lyrics.pillEnabled ? "subtitles" : "subtitles_off"
+                    checkable: true
+                    checked: Lyrics.pillEnabled
+                    color: Lyrics.pillEnabled ? win.accent : win.chipBg
+                    contentColor: Lyrics.pillEnabled ? win.textOnAccent : win.fgMain
+                    enabled: lyricViewer.hasLyrics && Lyrics.synced && !lyricViewer.loading
+                    opacity: enabled ? 1 : 0.45
+                    onClicked: {
+                        Lyrics.pillEnabled = !Lyrics.pillEnabled;
+                        UiCues.play(Lyrics.pillEnabled ? "toggle_on" : "toggle_off");
+                    }
+                    Tooltip { below: true; text: Lyrics.pillEnabled ? "Hide floating lyrics" : "Floating lyrics" }
+                }
+
+                IconButton {
+                    icon: "lyrics"
+                    checkable: true
+                    checked: win.showLyrics
+                    color: win.showLyrics ? win.accent : win.chipBg
+                    contentColor: win.showLyrics ? win.textOnAccent : win.fgMain
+                    enabled: lyricViewer.hasLyrics && !lyricViewer.loading
+                    opacity: enabled ? 1 : 0.45
+                    onClicked: win.showLyrics = !win.showLyrics
+                    Tooltip { below: true; text: win.showLyrics ? "Hide lyrics" : "Show lyrics" }
+                }
             }
 
-            // which player this is
+            // Interactive player switcher pill (plain Rectangle so StateLayer never bleeds corners)
             Rectangle {
-                x: 12
-                y: 12
-                z: 10
-                height: 40
-                width: Math.min(176, chipRow.implicitWidth + 28)
+                id: playerPill
+                x: 16
+                y: 16
+                z: 20
+                height: 38
+                width: Math.min(216, chipRow.implicitWidth + 20)
                 radius: height / 2
-                color: Colors.surface_container_highest
+                clip: true
+                color: win.pickerOpen ? win.accent : win.chipBg
+                Behavior on color { ColorFade {} }
                 visible: win.hasPlayer
                 opacity: win.stage >= 2 ? 1 : 0
-                scale: win.stage >= 2 ? 1 : 0.7
-                transformOrigin: Item.Left
                 Behavior on opacity { Fade { speed: "default" } }
-                Behavior on scale { Spring {} }
+
+                StateLayer {
+                    hovered: win.multiPlayer && playerPillMouse.containsMouse
+                    pressed: win.multiPlayer && playerPillMouse.pressed
+                    color: win.pickerOpen ? win.textOnAccent : win.fgMain
+                }
+
                 Row {
                     id: chipRow
-                    anchors.centerIn: parent
-                    spacing: 6
-                    Icon { anchors.verticalCenter: parent.verticalCenter; name: "music_note"; size: 18; color: Colors.primary }
+                    anchors.verticalCenter: parent.verticalCenter
+                    x: 7
+                    spacing: 8
+
+                    ShapeBadge {
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 24
+                        height: 24
+                        shapeRest: "circle"
+                        shapeActive: "sunny"
+                        calmRest: false
+                        ownHover: false
+                        active: win.playing
+                        color: win.pickerOpen ? win.textOnAccent : win.accent
+                        Icon {
+                            anchors.centerIn: parent
+                            name: win.playing ? "graphic_eq" : "music_note"
+                            size: 14
+                            filled: true
+                            color: win.pickerOpen ? win.accent : win.textOnAccent
+                        }
+                    }
                     StyledText {
                         anchors.verticalCenter: parent.verticalCenter
-                        width: Math.min(implicitWidth, 176 - 28 - 24)
+                        width: Math.min(implicitWidth, 168)
                         elide: Text.ElideRight
                         role: "labelLarge"
                         emphasized: true
-                        color: Colors.on_surface
-                        text: win.hasPlayer ? win.player.identity : ""
+                        preset: win.playing ? "live" : "badge"
+                        active: win.playing
+                        color: win.pickerOpen ? win.textOnAccent : win.fgMain
+                        text: win.hasPlayer ? (win.player.identity || "Player") : ""
+                    }
+                    Row {
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: 2
+                        visible: win.multiPlayer
+                        StyledText {
+                            anchors.verticalCenter: parent.verticalCenter
+                            role: "labelSmall"
+                            emphasized: true
+                            color: Qt.alpha(win.pickerOpen ? win.textOnAccent : win.fgMain, 0.78)
+                            text: (Math.max(0, win.players.indexOf(win.player)) + 1) + "/" + win.players.length
+                        }
+                        Icon {
+                            anchors.verticalCenter: parent.verticalCenter
+                            name: "expand_more"
+                            size: 16
+                            color: win.pickerOpen ? win.textOnAccent : win.fgMain
+                            SpringValue {
+                                id: chevronSv
+                                target: win.pickerOpen ? 180 : 0
+                                stiffness: 450
+                                ratio: 0.78
+                            }
+                            rotation: chevronSv.value
+                        }
                     }
                 }
-            }
 
-            // turning halo behind the disc; takes the next shape on every track change
-            MorphShape {
-                id: halo
-                width: 296
-                height: 296
-                anchors.horizontalCenter: discContainer.horizontalCenter
-                anchors.verticalCenter: discContainer.verticalCenter
-                shape: win.haloShape
-                fromShape: win.haloFrom
-                morph: win.shapeMorph
-                spin: win.haloSpin + win.trackCount * 90
-                color: Qt.alpha(Colors.primary_container, 0.55)
-                opacity: win.stage >= 1 ? 1 : 0
-                scale: (win.stage >= 1 ? (win.playing ? (discMouseArea.isScrubbing ? 1.04 : 1) : 0.92) : 0.5)
-                Behavior on opacity { Fade { speed: "slow" } }
-                Behavior on scale { Spring { speed: "default" } }
-            }
-
-            Item {
-                id: discContainer
-                width: 248
-                height: 248
-                anchors.horizontalCenter: parent.horizontalCenter
-                y: 28
-                // entrance pop, track-change squish and drag press are separate so they don't smooth each other
-                property real pop: win.stage >= 1 ? 1 : 0.6
-                property real squish: 1
-                property bool squishSpring: true
-                property real press: discMouseArea.isDragging ? 0.96 : 1
-                scale: pop * squish * press
-                rotation: (1 - pop) * -150
-                opacity: win.stage >= 1 ? 1 : 0
-                Behavior on pop { Spring { speed: "default" } }
-                Behavior on press { Spring {} }
-                Behavior on opacity { Fade { speed: "default" } }
-                Behavior on squish {
-                    enabled: discContainer.squishSpring
-                    Spring {}
-                }
-
-                // M3 Expressive cookie shape, used as the artwork mask
-                Item {
-                    id: discMask
+                MouseArea {
+                    id: playerPillMouse
                     anchors.fill: parent
-                    visible: false
-                    layer.enabled: true
-                    layer.smooth: true
+                    hoverEnabled: win.multiPlayer
+                    enabled: win.multiPlayer
+                    cursorShape: win.multiPlayer ? Qt.PointingHandCursor : Qt.ArrowCursor
+                    onClicked: win.pickerOpen = !win.pickerOpen
+                }
+            }
 
-                    Shape {
-                        id: waveShape
-                        anchors.fill: parent
-                        preferredRendererType: Shape.CurveRenderer
-                        transform: Rotation {
-                            origin.x: waveShape.width / 2
-                            origin.y: waveShape.height / 2
-                            angle: discMouseArea.stretch + win.shapeTurn
-                        }
+            // Inline multi-player switcher dropdown card (only visible when 2+ players & user clicked header pill)
+            Item {
+                id: pickerWrap
+                x: 16
+                y: 60
+                z: 40
+                width: playerPane.width - 32
+                SpringValue {
+                    id: pickerSv
+                    target: win.pickerOpen && win.multiPlayer ? 1 : 0
+                    stiffness: 420
+                    ratio: 0.82
+                    epsilon: 0.002
+                }
+                height: pickerCol.implicitHeight * pickerSv.value
+                opacity: Math.max(0, Math.min(1, pickerSv.value * 1.4))
+                visible: pickerSv.value > 0.01
+                clip: true
 
-                        property real amp: discMouseArea.isScrubbing ? (discMouseArea.isAtBoundary ? 3 : 8) : (win.playing ? 6 : 2)
-                        Behavior on amp { Spring {} }
+                Elevation {
+                    anchors.fill: pickerCard
+                    radius: pickerCard.radius
+                    level: 3
+                }
+                Rectangle {
+                    id: pickerCard
+                    width: parent.width
+                    height: pickerCol.implicitHeight
+                    radius: Motion.shapeLargeIncreased
+                    color: Qt.tint(Qt.alpha(Colors.surface_container_high, 0.96), Qt.alpha(win.accentContainer, 0.16))
 
-                        ShapePath {
-                            fillColor: "white"
-                            strokeColor: "transparent"
-                            strokeWidth: 0
-                            PathPolyline {
-                                path: {
-                                    const cx = waveShape.width / 2, cy = waveShape.height / 2;
-                                    const base = Math.min(cx, cy) - waveShape.amp - 1;
-                                    const pts = [];
-                                    for (let i = 0; i <= 240; i++) {
-                                        const t = i / 240 * Math.PI * 2;
-                                        const m = win.shapeMorph;
-                                        const r = base + waveShape.amp * ((1 - m) * Math.cos(win.fromLobes * t) + m * Math.cos(win.lobes * t));
-                                        pts.push(Qt.point(cx + r * Math.cos(t), cy + r * Math.sin(t)));
+                    Column {
+                        id: pickerCol
+                        width: parent.width
+                        padding: 6
+                        spacing: 4
+
+                        Repeater {
+                            model: win.players
+                            delegate: Rectangle {
+                                id: pRow
+                                required property var modelData
+                                required property int index
+                                readonly property bool isSel: modelData === win.player
+                                width: pickerCol.width - 12
+                                height: 42
+                                radius: height / 2
+                                clip: true
+                                color: isSel ? win.accent : "transparent"
+                                Behavior on color { ColorFade {} }
+
+                                StateLayer {
+                                    hovered: pRowMouse.containsMouse
+                                    pressed: pRowMouse.pressed
+                                    color: pRow.isSel ? win.textOnAccent : Colors.on_surface
+                                }
+
+                                Row {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 12
+                                    anchors.rightMargin: 12
+                                    spacing: 10
+
+                                    Icon {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        name: pRow.modelData && pRow.modelData.playbackState === MprisPlaybackState.Playing ? "graphic_eq" : "music_note"
+                                        size: 18
+                                        filled: true
+                                        color: pRow.isSel ? win.textOnAccent : win.accent
                                     }
-                                    return pts;
+                                    Column {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: parent.width - 28 - (pRow.isSel ? 24 : 0)
+                                        StyledText {
+                                            width: parent.width
+                                            elide: Text.ElideRight
+                                            role: "labelLarge"
+                                            emphasized: true
+                                            color: pRow.isSel ? win.textOnAccent : Colors.on_surface
+                                            text: pRow.modelData ? (pRow.modelData.identity || "Player") : ""
+                                        }
+                                        StyledText {
+                                            width: parent.width
+                                            elide: Text.ElideRight
+                                            role: "bodySmall"
+                                            jp: true
+                                            visible: text !== ""
+                                            color: Qt.alpha(pRow.isSel ? win.textOnAccent : Colors.on_surface_variant, 0.85)
+                                            text: pRow.modelData ? (pRow.modelData.trackTitle || "") : ""
+                                        }
+                                    }
+                                    Icon {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        visible: pRow.isSel
+                                        name: "check"
+                                        size: 18
+                                        color: win.textOnAccent
+                                    }
+                                }
+
+                                MouseArea {
+                                    id: pRowMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: {
+                                        win.selectPlayer(pRow.modelData);
+                                        win.pickerOpen = false;
+                                    }
                                 }
                             }
                         }
                     }
                 }
+            }
 
-                Item {
+            Item {
+                id: discContainer
+                width: 260
+                height: 260
+                anchors.horizontalCenter: parent.horizontalCenter
+                y: 60
+
+                // 100 Hz springs for entrance pop, track-change squish, and drag press
+                SpringValue {
+                    id: discPopSpring
+                    target: win.stage >= 1 ? 1 : 0.72
+                    stiffness: 380
+                    ratio: 0.78
+                    epsilon: 0.002
+                }
+                SpringValue {
+                    id: discSquishSpring
+                    target: 1
+                    stiffness: 500
+                    ratio: 0.72
+                    epsilon: 0.002
+                }
+                SpringValue {
+                    id: discPressSpring
+                    target: discMouseArea.isDragging ? 0.96 : win.playing ? 1 : 0.94
+                    stiffness: 420
+                    ratio: 0.8
+                    epsilon: 0.002
+                }
+                scale: discPopSpring.value * discSquishSpring.value * discPressSpring.value
+                rotation: (1 - discPopSpring.value) * -60
+                opacity: win.stage >= 1 ? 1 : 0
+                Behavior on opacity { Fade { speed: "default" } }
+
+                // Grounded elevation shadow under the vinyl platter
+                Elevation {
                     anchors.fill: parent
-                    layer.enabled: true
-                    layer.smooth: true
-                    layer.effect: MultiEffect {
-                        maskEnabled: true
-                        maskSource: discMask
-                        maskThresholdMin: 0.5
-                        maskSpreadAtMin: 1.0
+                    radius: width / 2
+                    level: discMouseArea.isDragging ? 5 : win.playing ? 4 : 2
+                }
+
+                // Classic spinning vinyl record: dark grooved platter, circular/cookie center cover label,
+                // and center spindle hole. Outer discImage carries interactive scrub rotation + rubber-band stretch;
+                // inner discSpinner runs a render-thread RotationAnimator for silky-smooth vsync spin.
+                Item {
+                    id: discImage
+                    anchors.fill: parent
+                    antialiasing: true
+                    transform: Rotation {
+                        origin.x: discImage.width / 2
+                        origin.y: discImage.height / 2
+                        angle: discMouseArea.stretch
                     }
 
                     Item {
-                        id: discImage
-                        anchors.centerIn: parent
-                        width: Math.ceil(discContainer.width * 1.42)
-                        height: Math.ceil(discContainer.height * 1.42)
-                        transform: Rotation {
-                            origin.x: discImage.width / 2
-                            origin.y: discImage.height / 2
-                            angle: discMouseArea.stretch
+                        id: discSpinner
+                        anchors.fill: parent
+                        antialiasing: true
+                        readonly property color vinylBase: Qt.tint("#141418", Qt.alpha(win.accentContainer, 0.22))
+
+                        RotationAnimator on rotation {
+                            from: 0
+                            to: 360
+                            duration: Math.max(1000, Math.round(360 / (win.discSpinSpeed / 0.030) * 1000))
+                            loops: Animation.Infinite
+                            running: win.isOpen
+                            paused: win.isOpen && (!win.playing || discMouseArea.isScrubbing)
                         }
 
+                        // Vinyl disc body
                         Rectangle {
                             anchors.fill: parent
-                            z: 5
-                            color: Colors.primary_container
-                            opacity: discImage.target === "" ? 1 : 0
+                            radius: width / 2
+                            color: discSpinner.vinylBase
+                        }
+                        // Concentric tonal vinyl grooves
+                        Repeater {
+                            model: [0.94, 0.87, 0.80, 0.74]
+                            delegate: Rectangle {
+                                required property real modelData
+                                required property int index
+                                anchors.centerIn: parent
+                                width: discSpinner.width * modelData
+                                height: width
+                                radius: width / 2
+                                color: "transparent"
+                                Rectangle {
+                                    anchors.fill: parent
+                                    radius: width / 2
+                                    color: Qt.alpha("#FFFFFF", index % 2 ? 0.05 : 0.09)
+                                }
+                                Rectangle {
+                                    anchors.centerIn: parent
+                                    width: parent.width - 2.5
+                                    height: width
+                                    radius: width / 2
+                                    color: discSpinner.vinylBase
+                                }
+                            }
+                        }
+
+                        // Center artwork label (morphs circle <-> cookie9 while playing)
+                        ShapeMask {
+                            id: coverLabel
+                            anchors.centerIn: parent
+                            width: discSpinner.width * 0.66
+                            height: width
+                            shape: "circle"
+                            activeShape: "cookie9"
+                            active: win.playing
+                            source: win.artUrl
+                            sourceWidth: 512
+                            placeholder: win.accentContainer
+                        }
+                        // music_note fallback when track has no artwork
+                        SpringValue {
+                            id: fallbackMorphSv
+                            target: win.playing ? 1 : 0
+                            stiffness: Motion.landingStiffness
+                            ratio: Motion.landingRatio
+                            epsilon: 0.001
+                        }
+                        MorphShape {
+                            anchors.centerIn: parent
+                            width: discSpinner.width * 0.66
+                            height: width
+                            fromShape: "circle"
+                            shape: "cookie9"
+                            morph: fallbackMorphSv.value
+                            color: win.accentContainer
+                            opacity: win.artUrl === "" ? 1 : 0
                             visible: opacity > 0
                             Behavior on opacity { Fade {} }
                             Icon {
                                 anchors.centerIn: parent
                                 name: "music_note"
-                                size: 64
-                                color: Colors.on_primary_container
+                                size: 48
+                                color: win.textOnAccentContainer
                             }
                         }
 
-                        // two covers: the new one fades in over the old one once it has loaded
-                        readonly property string target: win.hasPlayer && win.player.trackArtUrl ? win.player.trackArtUrl : ""
-                        property bool topIsA: true
-                        property var pending: null
-                        function swapIn(next) {
-                            const prev = next === coverA ? coverB : coverA;
-                            pending = null;
-                            prev.z = 1;
-                            next.z = 2;
-                            next.opacity = 0;
-                            coverFade.target = next;
-                            coverFade.restart();
-                            topIsA = next === coverA;
-                        }
-                        onTargetChanged: {
-                            if (target === "") {
-                                pending = null;
-                                return;
+                        // Center vinyl spindle hole
+                        Rectangle {
+                            anchors.centerIn: parent
+                            width: 24
+                            height: 24
+                            radius: 12
+                            color: Qt.alpha(discSpinner.vinylBase, 0.92)
+                            Rectangle {
+                                anchors.centerIn: parent
+                                width: 12
+                                height: 12
+                                radius: 6
+                                color: Colors.scrim
                             }
-                            const next = topIsA ? coverB : coverA;
-                            pending = next;
-                            next.source = target;
-                            if (next.status === Image.Ready)
-                                swapIn(next);
                         }
-                        Component.onCompleted: if (target !== "") coverA.source = target
-                        NumberAnimation {
-                            id: coverFade
-                            property: "opacity"
-                            to: 1
-                            duration: Motion.expressiveDefaultEffectsDuration
-                            easing.type: Easing.BezierSpline
-                            easing.bezierCurve: Motion.expressiveDefaultEffects
-                        }
-
-                        Image {
-                            id: coverA
-                            anchors.fill: parent
-                            z: 2
-                            sourceSize: Qt.size(512, 512)
-                            fillMode: Image.PreserveAspectCrop
-                            asynchronous: true
-                            onStatusChanged: if (status === Image.Ready && discImage.pending === coverA) discImage.swapIn(coverA)
-                        }
-                        Image {
-                            id: coverB
-                            anchors.fill: parent
-                            z: 1
-                            sourceSize: Qt.size(512, 512)
-                            fillMode: Image.PreserveAspectCrop
-                            asynchronous: true
-                            onStatusChanged: if (status === Image.Ready && discImage.pending === coverB) discImage.swapIn(coverB)
-                        }
-                    }
-                }
-
-                // spin while playing and visible; wave rotates the other way
-                FrameAnimation {
-                    running: win.playing && win.isOpen && !discMouseArea.isScrubbing
-                    onTriggered: {
-                        discImage.rotation = (discImage.rotation + frameTime * win.discSpinSpeed / 0.030) % 360;
-                        waveShape.rotation = (waveShape.rotation - frameTime * 14) % 360;
                     }
                 }
 
@@ -507,7 +721,6 @@ PanelWindow {
 
                     property real lastAngle: 0
                     property real initialRotation: 0
-                    property real initialWaveRotation: 0
                     // Raw (capped) drag rotation; any excess past a boundary drives the rubber-band stretch
                     property real accumulatedDelta: 0
                     property real startPosition: 0
@@ -621,7 +834,6 @@ PanelWindow {
 
                     function rotateBy(deg) {
                         discImage.rotation = wrap360(discImage.rotation + deg);
-                        waveShape.rotation = wrap360(waveShape.rotation + deg);
                     }
 
                     function commitWheel() {
@@ -733,7 +945,6 @@ PanelWindow {
                         isDragging = true;
                         // Fold any in-flight spring-back into the base rotation so grabbing never jumps
                         initialRotation = discImage.rotation + stretch;
-                        initialWaveRotation = waveShape.rotation + stretch;
                         stretch = 0;
 
                         // Pausing waits for the drag to actually move, so a plain click doesn't interrupt playback
@@ -792,7 +1003,6 @@ PanelWindow {
                             previewPosition = Math.max(0, Math.min(totalLen, startPosition + clamped / degPerSec));
 
                         discImage.rotation = wrap360(initialRotation + clamped);
-                        waveShape.rotation = wrap360(initialWaveRotation + clamped);
                         stretch = rubberBand(accumulatedDelta - clamped);
                     }
 
@@ -800,30 +1010,48 @@ PanelWindow {
                     onCanceled: endDrag()
                 }
 
-                // scrub readout
+                // scrub readout (100 Hz SpringValue)
                 Item {
                     anchors.centerIn: parent
                     width: scrubBadge.width
                     height: scrubBadge.height
                     z: 30
                     opacity: discMouseArea.isScrubbing ? 1 : 0
-                    scale: (discMouseArea.isScrubbing ? 1 : 0.75) * discMouseArea.boundaryPulse
+                    SpringValue {
+                        id: scrubScaleSv
+                        target: discMouseArea.isScrubbing ? 1 : 0.75
+                        stiffness: 800
+                        ratio: 0.65
+                        epsilon: 0.002
+                    }
+                    scale: scrubScaleSv.value * discMouseArea.boundaryPulse
                     visible: opacity > 0.001
                     Behavior on opacity { Fade {} }
-                    Behavior on scale { Spring {} }
 
                     Elevation { anchors.fill: scrubBadge; radius: scrubBadge.radius; level: 2 }
                     Rectangle {
                         id: scrubBadge
                         height: 40
-                        width: scrubRow.implicitWidth + 24
+                        SpringValue {
+                            id: scrubWidthSv
+                            target: scrubRow.implicitWidth + 24
+                            stiffness: 650
+                            ratio: 0.78
+                            epsilon: 0.2
+                        }
+                        width: Math.max(40, scrubWidthSv.value)
                         // full pill normally, 12px square at a boundary (clamped so overshoot can't invert it)
-                        property real morph: discMouseArea.isAtBoundary ? 1 : 0
-                        Behavior on morph { Spring {} }
-                        radius: Math.max(Motion.shapeSmall, Math.min(height / 2, height / 2 + (Motion.shapeMedium - height / 2) * morph))
-                        color: discMouseArea.isAtBoundary ? Colors.tertiary_container : Colors.surface_container_highest
+                        SpringValue {
+                            id: scrubMorphSv
+                            target: discMouseArea.isAtBoundary ? 1 : 0
+                            stiffness: 800
+                            ratio: 0.65
+                            epsilon: 0.002
+                        }
+                        radius: Math.max(Motion.shapeSmall, Math.min(height / 2, height / 2 + (Motion.shapeMedium - height / 2) * scrubMorphSv.value))
+                        // a slider value indicator (androidx SliderTokens.ValueIndicatorContainerColor: inverse surface)
+                        color: discMouseArea.isAtBoundary ? Colors.tertiary_container : Colors.inverse_surface
                         Behavior on color { ColorFade {} }
-                        Behavior on width { Spring {} }
 
                         Row {
                             id: scrubRow
@@ -833,12 +1061,14 @@ PanelWindow {
                                 anchors.verticalCenter: parent.verticalCenter
                                 size: 18
                                 name: discMouseArea.isAtBeginning ? "skip_previous" : discMouseArea.isAtEnd ? "skip_next" : discMouseArea.seekDeltaSec < 0 ? "fast_rewind" : "fast_forward"
-                                color: discMouseArea.isAtBoundary ? Colors.on_tertiary_container : Colors.primary
+                                color: discMouseArea.isAtBoundary ? Colors.on_tertiary_container : Colors.inverse_primary
                             }
                             StyledText {
                                 anchors.verticalCenter: parent.verticalCenter
                                 role: "titleSmall"
-                                color: discMouseArea.isAtBoundary ? Colors.on_tertiary_container : Colors.on_surface
+                                preset: "clock"
+                                active: true
+                                color: discMouseArea.isAtBoundary ? Colors.on_tertiary_container : Colors.inverse_on_surface
                                 text: win.formatTime(discMouseArea.previewPosition)
                             }
                             Rectangle {
@@ -855,6 +1085,7 @@ PanelWindow {
                                     anchors.centerIn: parent
                                     role: "labelSmall"
                                     emphasized: true
+                                    preset: "badge"
                                     color: discMouseArea.isAtBoundary ? Colors.on_tertiary : Colors.on_primary_container
                                     text: discMouseArea.isAtBeginning ? "START" : discMouseArea.isAtEnd ? "END" : discMouseArea.formatDelta(discMouseArea.seekDeltaSec)
                                 }
@@ -864,39 +1095,45 @@ PanelWindow {
                 }
             }
 
-            // ---- track info: slides out and in on a track change ----
+            // ---- track info: slides out and springs in (100 Hz) on a track change ----
             Column {
                 id: info
                 anchors.top: discContainer.bottom
-                anchors.topMargin: 20
+                anchors.topMargin: 16
                 anchors.horizontalCenter: parent.horizontalCenter
-                width: 296
+                width: 312
                 spacing: 2
 
-                property real shift: 0
+                property real outShift: 0
                 property real textOp: 1
                 property real enter: win.stage >= 2 ? 1 : 0
                 Behavior on enter { Fade { speed: "default" } }
+                SpringValue {
+                    id: shiftSv
+                    target: 0
+                    stiffness: 380
+                    ratio: 0.8
+                    epsilon: 0.2
+                }
                 opacity: enter * textOp
-                transform: Translate { x: info.shift; y: (1 - info.enter) * 16 }
+                transform: Translate { x: info.outShift + shiftSv.value; y: (1 - info.enter) * 16 }
 
                 SequentialAnimation {
                     id: textSwap
                     ParallelAnimation {
-                        NumberAnimation { target: info; property: "shift"; to: -42 * win.slideDir; duration: Motion.short3; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.emphasizedAccelerate }
+                        NumberAnimation { target: info; property: "outShift"; to: -42 * win.slideDir; duration: Motion.short3; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.emphasizedAccelerate }
                         NumberAnimation { target: info; property: "textOp"; to: 0; duration: Motion.short3 }
                     }
                     ScriptAction {
                         script: {
                             win.shownTitle = win.titleNow;
                             win.shownArtist = win.artistNow;
-                            info.shift = 42 * win.slideDir;
+                            info.outShift = 0;
+                            shiftSv.jump(42 * win.slideDir);
+                            shiftSv.target = 0;
                         }
                     }
-                    ParallelAnimation {
-                        Spring { target: info; property: "shift"; to: 0; speed: "default" }
-                        Fade { target: info; property: "textOp"; to: 1; speed: "default" }
-                    }
+                    Fade { target: info; property: "textOp"; to: 1; speed: "default" }
                 }
 
                 Marquee {
@@ -905,6 +1142,7 @@ PanelWindow {
                     emphasized: true
                     jp: true
                     running: win.isOpen
+                    color: win.fgMain
                     text: win.shownTitle
                 }
                 Marquee {
@@ -915,24 +1153,24 @@ PanelWindow {
                     role: "bodyLarge"
                     jp: true
                     running: win.isOpen
-                    color: Colors.on_surface_variant
+                    color: win.fgSub
                     text: win.shownArtist
                 }
             }
 
-            // ---- wavy progress / seek ----
+            // ---- M3E 100 Hz WavyProgress scrubber ----
             Item {
                 id: seekBar
                 anchors.top: info.bottom
-                anchors.topMargin: 12
+                anchors.topMargin: 14
                 anchors.horizontalCenter: parent.horizontalCenter
-                width: 296
-                height: 24
+                width: 312
+                height: 26
                 opacity: win.stage >= 3 ? 1 : 0
                 Behavior on opacity { Fade { speed: "default" } }
 
                 readonly property real length: win.hasPlayer ? win.player.length : 0
-                readonly property real targetProgress: {
+                readonly property real progress: {
                     if (length <= 0)
                         return 0;
                     if (seekMouse.pressed)
@@ -941,84 +1179,19 @@ PanelWindow {
                         return Math.max(0, Math.min(1, discMouseArea.previewPosition / length));
                     return Math.max(0, Math.min(1, win.player.position / length));
                 }
-                property real progress: targetProgress
-                Behavior on progress {
-                    enabled: !seekMouse.pressed && !discMouseArea.isScrubbing
-                    Spring { expressive: false }
-                }
 
-                // M3 Expressive wavy progress tokens: 4px stroke, 3px amplitude, 40px wavelength, 4px gaps
-                readonly property real thickness: 4
-                readonly property real wavelength: 40
-                readonly property real handleWidth: 4
-                readonly property real gap: 4
-                readonly property real splitX: width * progress
-                property real amplitude: win.playing ? 3 : 0
-                Behavior on amplitude { Spring { speed: "default" } }
-                property real phase: 0
-                FrameAnimation {
-                    running: win.playing && win.isOpen
-                    onTriggered: seekBar.phase = (seekBar.phase + frameTime * 40) % seekBar.wavelength
-                }
-
-                Rectangle {
-                    id: track
-                    readonly property real startX: Math.min(seekBar.width, seekBar.splitX + seekBar.handleWidth / 2 + seekBar.gap)
-                    x: startX
-                    width: Math.max(0, seekBar.width - startX)
-                    height: seekBar.thickness
-                    radius: height / 2
-                    anchors.verticalCenter: parent.verticalCenter
-                    color: Colors.secondary_container
-                    visible: width > 0.5
-                }
-                Rectangle {
-                    width: seekBar.thickness
-                    height: width
-                    radius: width / 2
-                    x: seekBar.width - width
-                    anchors.verticalCenter: parent.verticalCenter
-                    color: Colors.primary
-                    visible: track.width > width * 3
-                }
-                Shape {
-                    id: wave
+                WavyProgress {
+                    id: waveBar
                     anchors.fill: parent
-                    preferredRendererType: Shape.CurveRenderer
-                    readonly property real cap: seekBar.thickness / 2
-                    readonly property real endX: Math.max(cap, seekBar.splitX - seekBar.handleWidth / 2 - seekBar.gap - cap)
-                    // ease the amplitude in over the first wavelength so short progress stays flat
-                    readonly property real amp: {
-                        const t = Math.max(0, Math.min(1, (endX - cap) / seekBar.wavelength));
-                        return seekBar.amplitude * t * t * (3 - 2 * t);
-                    }
-                    visible: seekBar.splitX - seekBar.handleWidth / 2 - seekBar.gap > seekBar.thickness
-
-                    ShapePath {
-                        strokeColor: Colors.primary
-                        strokeWidth: seekBar.thickness
-                        fillColor: "transparent"
-                        capStyle: ShapePath.RoundCap
-                        joinStyle: ShapePath.RoundJoin
-                        PathPolyline {
-                            path: {
-                                const mid = wave.height / 2, k = 2 * Math.PI / seekBar.wavelength, pts = [];
-                                for (let x = wave.cap; x < wave.endX; x += 1.5)
-                                    pts.push(Qt.point(x, mid + wave.amp * Math.sin(k * (x - seekBar.phase))));
-                                pts.push(Qt.point(wave.endX, mid + wave.amp * Math.sin(k * (wave.endX - seekBar.phase))));
-                                return pts;
-                            }
-                        }
-                    }
-                }
-                Rectangle {
-                    x: Math.max(0, Math.min(seekBar.width - width, seekBar.splitX - width / 2))
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: seekMouse.pressed ? 2 : seekBar.handleWidth
-                    height: 24
-                    radius: width / 2
-                    color: Colors.primary
-                    Behavior on width { Spring {} }
+                    value: seekBar.progress
+                    thickness: 6
+                    amplitude: 3
+                    wavelength: 36
+                    waving: win.playing && win.isOpen
+                    handle: true
+                    handlePressed: seekMouse.pressed
+                    activeColor: win.accent
+                    trackColor: Qt.alpha(win.fgMain, 0.26)
                 }
 
                 MouseArea {
@@ -1063,6 +1236,7 @@ PanelWindow {
             Item {
                 id: times
                 anchors.top: seekBar.bottom
+                anchors.topMargin: 2
                 anchors.left: seekBar.left
                 anchors.right: seekBar.right
                 height: 18
@@ -1070,131 +1244,183 @@ PanelWindow {
                 Behavior on opacity { Fade { speed: "default" } }
                 RollingDigits {
                     role: "labelMedium"
-                    color: Colors.on_surface_variant
+                    preset: "clock"
+                    active: seekMouse.pressed || discMouseArea.isScrubbing
+                    color: win.fgSub
                     text: win.formatTime(seekBar.progress * seekBar.length)
                 }
                 RollingDigits {
                     anchors.right: parent.right
                     role: "labelMedium"
-                    color: Colors.on_surface_variant
+                    preset: "clock"
+                    active: seekMouse.pressed || discMouseArea.isScrubbing
+                    color: win.fgSub
                     text: win.formatTime(seekBar.length)
                 }
             }
 
-            // ---- transport: M3 Expressive standard button group ----
-            // the pressed button widens ~15% and its neighbours give way; shuffle and loop flank it
-            Row {
-                id: transport
+            // ---- floating translucent M3E transport dock ----
+            Rectangle {
                 anchors.top: times.bottom
-                anchors.topMargin: 16
+                anchors.topMargin: 12
                 anchors.horizontalCenter: parent.horizontalCenter
-                spacing: 8
-                readonly property int pressedIndex: prev.pressed ? 0 : play.pressed ? 1 : next.pressed ? 2 : -1
-                function widthFor(i, base) {
-                    if (pressedIndex < 0)
-                        return base;
-                    if (pressedIndex === i)
-                        return base * 1.15;
-                    return base - (pressedIndex === 1 ? 96 : 56) * 0.15 / 2;
-                }
+                height: 68
+                width: transport.implicitWidth + 14
+                radius: height / 2
+                color: win.chipBg
+                Behavior on color { ColorFade {} }
 
-                IconButton {
-                    id: shuffle
-                    anchors.verticalCenter: parent.verticalCenter
-                    size: "s"
-                    style: "outlined"
-                    icon: "shuffle"
-                    checkable: true
-                    visible: win.hasPlayer && win.player.shuffleSupported
-                    checked: win.hasPlayer && win.player.shuffle
-                    enabled: win.hasPlayer && win.player.canControl
-                    opacity: win.stage >= 4 ? 1 : 0
-                    iconScale: win.stage >= 4 ? 1 : 0.3
-                    Behavior on opacity { Fade { speed: "default" } }
-                    Behavior on iconScale { Spring {} }
-                    onClicked: win.player.shuffle = !win.player.shuffle
-                }
-                IconButton {
-                    id: prev
-                    size: "m"
-                    style: "tonal"
-                    icon: "skip_previous"
-                    width: transport.widthFor(0, 56)
-                    Behavior on width { Spring {} }
-                    opacity: win.stage >= 4 ? 1 : 0
-                    scale: win.stage >= 4 ? 1 : 0.5
-                    Behavior on opacity { Fade { speed: "default" } }
-                    Behavior on scale { Spring {} }
-                    enabled: win.hasPlayer && win.player.canGoPrevious
-                    onClicked: {
-                        win.nextDir = -1;
-                        win.player.previous();
+                Row {
+                    id: transport
+                    anchors.centerIn: parent
+                    spacing: 6
+                    readonly property int pressedIndex: prev.pressed ? 0 : play.pressed ? 1 : next.pressed ? 2 : -1
+                    function widthFor(i, base) {
+                        if (pressedIndex < 0)
+                            return base;
+                        if (pressedIndex === i)
+                            return base * 1.15;
+                        return base - (pressedIndex === 1 ? 92 : 52) * 0.15 / 2;
                     }
-                }
-                IconButton {
-                    id: play
-                    size: "m"
-                    style: "filled"
-                    icon: win.playing ? "pause" : "play_arrow"
-                    iconSize: 28
-                    width: transport.widthFor(1, 96)
-                    Behavior on width { Spring {} }
-                    property bool spinSpring: true
-                    iconKick: false
-                    Behavior on iconRotation { enabled: play.spinSpring; Spring {} }
-                    Behavior on iconScale { enabled: play.spinSpring; Spring {} }
-                    opacity: win.stage >= 5 ? 1 : 0
-                    scale: win.stage >= 5 ? 1 : 0.5
-                    Behavior on opacity { Fade { speed: "default" } }
-                    Behavior on scale { Spring {} }
-                    // round while paused, square while playing
-                    restRadius: win.playing ? Motion.shapeLarge : height / 2
-                    enabled: win.hasPlayer && win.player.canTogglePlaying
-                    onClicked: win.player.togglePlaying()
-                }
-                IconButton {
-                    id: next
-                    size: "m"
-                    style: "tonal"
-                    icon: "skip_next"
-                    width: transport.widthFor(2, 56)
-                    Behavior on width { Spring {} }
-                    opacity: win.stage >= 6 ? 1 : 0
-                    scale: win.stage >= 6 ? 1 : 0.5
-                    Behavior on opacity { Fade { speed: "default" } }
-                    Behavior on scale { Spring {} }
-                    enabled: win.hasPlayer && win.player.canGoNext
-                    onClicked: win.player.next()
-                }
-                IconButton {
-                    id: loop
-                    anchors.verticalCenter: parent.verticalCenter
-                    size: "s"
-                    style: "outlined"
-                    icon: win.hasPlayer && win.player.loopState === MprisLoopState.Track ? "repeat_one" : "repeat"
-                    checkable: true
-                    visible: win.hasPlayer && win.player.loopSupported
-                    checked: win.hasPlayer && win.player.loopState !== MprisLoopState.None
-                    enabled: win.hasPlayer && win.player.canControl
-                    opacity: win.stage >= 6 ? 1 : 0
-                    iconScale: win.stage >= 6 ? 1 : 0.3
-                    Behavior on opacity { Fade { speed: "default" } }
-                    Behavior on iconScale { Spring {} }
-                    onClicked: win.player.loopState = win.player.loopState === MprisLoopState.None ? MprisLoopState.Playlist
-                        : win.player.loopState === MprisLoopState.Playlist ? MprisLoopState.Track : MprisLoopState.None
+
+                    IconButton {
+                        id: shuffle
+                        anchors.verticalCenter: parent.verticalCenter
+                        size: "s"
+                        style: "standard"
+                        icon: "shuffle"
+                        checkable: true
+                        visible: win.hasPlayer && win.player.shuffleSupported
+                        checked: win.hasPlayer && win.player.shuffle
+                        color: checked ? win.accent : "transparent"
+                        contentColor: checked ? win.textOnAccent : win.fgSub
+                        enabled: win.hasPlayer && win.player.canControl
+                        opacity: win.stage >= 4 ? 1 : 0
+                        Behavior on opacity { Fade { speed: "default" } }
+                        onClicked: win.player.shuffle = !win.player.shuffle
+                        Tooltip { text: "Shuffle" }
+                    }
+                    IconButton {
+                        id: prev
+                        size: "m"
+                        style: "standard"
+                        icon: "skip_previous"
+                        color: "transparent"
+                        contentColor: win.fgMain
+                        SpringValue {
+                            id: prevWSv
+                            target: transport.widthFor(0, 52)
+                            stiffness: 650
+                            ratio: 0.78
+                            epsilon: 0.2
+                        }
+                        width: prevWSv.value
+                        opacity: win.stage >= 4 ? 1 : 0
+                        Behavior on opacity { Fade { speed: "default" } }
+                        enabled: win.hasPlayer && win.player.canGoPrevious
+                        onClicked: {
+                            win.nextDir = -1;
+                            win.player.previous();
+                        }
+                        Tooltip { text: "Previous" }
+                    }
+                    IconButton {
+                        id: play
+                        size: "m"
+                        style: "filled"
+                        icon: win.playing ? "pause" : "play_arrow"
+                        iconSize: 28
+                        color: win.accent
+                        contentColor: win.textOnAccent
+                        SpringValue {
+                            id: playWSv
+                            target: transport.widthFor(1, 92)
+                            stiffness: 650
+                            ratio: 0.78
+                            epsilon: 0.2
+                        }
+                        width: playWSv.value
+                        iconKick: false
+                        iconRotation: playRotSpring.value
+                        iconScale: playIconScaleSpring.value
+                        opacity: win.stage >= 5 ? 1 : 0
+                        Behavior on opacity { Fade { speed: "default" } }
+                        // round while paused, squircle while playing
+                        restRadius: win.playing ? Motion.shapeLarge : height / 2
+                        enabled: win.hasPlayer && win.player.canTogglePlaying
+                        onClicked: win.player.togglePlaying()
+                        Tooltip { text: win.playing ? "Pause" : "Play" }
+                    }
+                    IconButton {
+                        id: next
+                        size: "m"
+                        style: "standard"
+                        icon: "skip_next"
+                        color: "transparent"
+                        contentColor: win.fgMain
+                        SpringValue {
+                            id: nextWSv
+                            target: transport.widthFor(2, 52)
+                            stiffness: 650
+                            ratio: 0.78
+                            epsilon: 0.2
+                        }
+                        width: nextWSv.value
+                        opacity: win.stage >= 6 ? 1 : 0
+                        Behavior on opacity { Fade { speed: "default" } }
+                        enabled: win.hasPlayer && win.player.canGoNext
+                        onClicked: win.player.next()
+                        Tooltip { text: "Next" }
+                    }
+                    IconButton {
+                        id: loop
+                        anchors.verticalCenter: parent.verticalCenter
+                        size: "s"
+                        style: "standard"
+                        icon: win.hasPlayer && win.player.loopState === MprisLoopState.Track ? "repeat_one" : "repeat"
+                        checkable: true
+                        visible: win.hasPlayer && win.player.loopSupported
+                        checked: win.hasPlayer && win.player.loopState !== MprisLoopState.None
+                        color: checked ? win.accent : "transparent"
+                        contentColor: checked ? win.textOnAccent : win.fgSub
+                        enabled: win.hasPlayer && win.player.canControl
+                        opacity: win.stage >= 6 ? 1 : 0
+                        Behavior on opacity { Fade { speed: "default" } }
+                        onClicked: win.player.loopState = win.player.loopState === MprisLoopState.None ? MprisLoopState.Playlist
+                            : win.player.loopState === MprisLoopState.Playlist ? MprisLoopState.Track : MprisLoopState.None
+                        Tooltip { text: "Repeat" }
+                    }
                 }
             }
         }
 
-        // ---------------------------------------------------------------- lyrics
-        LyricViewer {
-            id: lyricViewer
-            x: 360
-            width: 400
-            height: parent.height
+        // ---------------------------------------------------------------- lyrics (attached tonal well)
+        Rectangle {
+            id: lyricWell
+            x: 368
+            anchors.top: parent.top
+            anchors.bottom: parent.bottom
+            anchors.topMargin: 12
+            anchors.bottomMargin: 12
+            width: 388
+            radius: Motion.shapeLargeIncreased
+            clip: true
+            color: win.hasArt ? Qt.alpha(Colors.scrim, 0.32) : Colors.surface_container_low
+            Behavior on color { ColorFade {} }
             opacity: win.showLyrics ? 1 : 0
-            visible: opacity > 0
+            visible: opacity > 0.01
             Behavior on opacity { Fade { speed: "default" } }
+
+            LyricViewer {
+                id: lyricViewer
+                anchors.fill: parent
+                textColor: win.fgMain
+                accent: win.accent
+                textOnAccent: win.textOnAccent
+                container: win.accentContainer
+                textOnContainer: win.textOnAccentContainer
+                track: Qt.alpha(win.fgMain, 0.24)
+            }
         }
         Connections {
             target: Lyrics

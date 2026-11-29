@@ -11,6 +11,7 @@
 //! A `size` (info.rs, Get Info) answers at once and then pushes `size` events (running totals, then done).
 //! Tags (tags.rs) push {"event": "tags"} when the start-up walk of $HOME found tags the index didn't know.
 //! An `archive` (archive.rs: compress to zip, extract) is a job like a transfer; `complete` lists folders for Go to folder.
+//! Windows programs (win.rs): `winrun` starts one through qs-winrun and pushes `winrun_failed` if it dies at once.
 //! On start it prints {"ready": true, "version": "..."}. It exits when stdin closes.
 
 mod archive;
@@ -28,8 +29,10 @@ mod recents;
 mod search;
 mod tags;
 mod thumbs;
+mod tools;
 mod trash;
 mod watch;
+mod win;
 mod xfer;
 
 use std::io::{self, BufRead};

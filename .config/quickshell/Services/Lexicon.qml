@@ -438,17 +438,25 @@ Singleton {
             return;
         const term = tok.term;
         request({ op: "recheck", term: term, reading: tok.reading || "", rank: tok.rank || 0 }, r => {
-            if (r.error || !r.changed)
+            if (r.error)
+                return;
+            if (!r.noteId) {
+                const st = lex.mineState[term] || "";
+                if (st === "done" || st === "partial" || st === "dup") {
+                    const m = Object.assign({}, lex.mineState);
+                    delete m[term];
+                    lex.mineState = m;
+                    const n = Object.assign({}, lex.mineNote);
+                    delete n[term];
+                    lex.mineNote = n;
+                    const l = Object.assign({}, lex.mineLines);
+                    delete l[term];
+                    lex.mineLines = l;
+                }
+            }
+            if (!r.changed)
                 return;
             lex._override(term, r.status);
-            if (!r.noteId) {
-                const m = Object.assign({}, lex.mineState);
-                delete m[term];
-                lex.mineState = m;
-                const n = Object.assign({}, lex.mineNote);
-                delete n[term];
-                lex.mineNote = n;
-            }
             statsDebounce.restart();
         });
     }

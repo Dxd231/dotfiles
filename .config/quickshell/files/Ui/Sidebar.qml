@@ -19,7 +19,8 @@ Rectangle {
 
     required property var tab
     signal go(string path)
-    // a right-click: place = { path, name, kind: "builtin" | "pin" | "disk" | "tag" | "section" }, at = in this item
+    // a right-click: place = { path, name, kind: "builtin" | "pin" | "disk" | "tag" | "device" | "section", device },
+    // at = in this item
     signal menuAsked(var place, point at)
     // a pin's rename ended (the window takes the keys back)
     signal editDone()
@@ -40,6 +41,8 @@ Rectangle {
             const p = mapToItem(r, x, y);
             if (p.x >= 0 && p.y >= 0 && p.x < r.width && p.y < r.height && r.tagName !== "")
                 return { key: "place:" + r.path, path: r.path, label: r.label, tag: r.tagName, spring: false };
+            if (p.x >= 0 && p.y >= 0 && p.x < r.width && p.y < r.height && r.device !== "")
+                return { key: "place:" + r.path, path: r.path, label: r.label, device: r.device, spring: false };
             if (p.x >= 0 && p.y >= 0 && p.x < r.width && p.y < r.height)
                 return { key: "place:" + r.path, path: r.path, label: r.label, trash: r.path === Places.trash, spring: r.path !== Places.trash };
         }
@@ -109,7 +112,10 @@ Rectangle {
     function rowsOf(item) {
         return itemsOf(item, "isPlaceRow");
     }
-    Component.onCompleted: Qt.callLater(_scan)
+    Component.onCompleted: {
+        Qt.callLater(_scan);
+        _syncDevices();
+    }
     onTabChanged: Qt.callLater(_scan)
     Connections {
         target: bar.tab
@@ -132,6 +138,31 @@ Rectangle {
     property string leaving: ""
     // the pin whose name is being edited
     property string renaming: ""
+
+    // the device rows: Nearby's remembered devices nearby, plus the ones that just went (`leaving`) until their
+    // row has folded away
+    property var devRows: []
+    function _syncDevices() {
+        const now = Nearby.nearbyKnown;
+        const out = [];
+        for (const d of devRows)
+            out.push(Object.assign({}, now.find(x => x.fingerprint === d.fingerprint) || d, { leaving: !now.some(x => x.fingerprint === d.fingerprint) }));
+        for (const d of now)
+            if (!out.some(x => x.fingerprint === d.fingerprint))
+                out.push(Object.assign({}, d, { leaving: false }));
+        devRows = out;
+        if (out.some(d => d.leaving))
+            devGone.restart();
+    }
+    Connections {
+        target: Nearby
+        function onNearbyKnownChanged() { bar._syncDevices(); }
+    }
+    Timer {
+        id: devGone
+        interval: 450
+        onTriggered: bar.devRows = bar.devRows.filter(d => !d.leaving)
+    }
 
     function startLift(row, at, grab) {
         lift = { index: row.pinIndex, path: row.path, name: row.label };
@@ -201,6 +232,11 @@ Rectangle {
         clip: true
         interactive: !bar.lift
 
+        ScrollBar {
+            view: flick
+            rightInset: 0
+        }
+
         // a right-click on the sidebar itself: which built-in rows show
         MouseArea {
             width: col.width
@@ -215,8 +251,9 @@ Rectangle {
             id: pill
             readonly property var r: bar._rev >= 0 && bar.activeRow ? bar.activeRow.mapToItem(col, 0, 0) : null
             shown: !!bar.activeRow && !(bar.lift && bar.lift.path === bar.activeRow.path)
-            target: r ? Qt.rect(0, r.y, col.width, 40) : Qt.rect(0, 0, 0, 0)
+            target: r ? Qt.rect(0, r.y, col.width, bar.activeRow.height) : Qt.rect(0, 0, 0, 0)
             radius: Math.min(width, height) / 2
+            color: Colors.primary_container
         }
 
         Column {
@@ -284,7 +321,31 @@ Rectangle {
                         label: modelData.name
                         icon: modelData.icon
                         detail: modelData.total > 0 ? Format.size(modelData.free) + " free" : ""
+                        usedFrac: modelData.total > 0 ? Math.max(0, Math.min(1, (modelData.total - modelData.free) / modelData.total)) : -1
                         shown: locs.open
+                    }
+                }
+                // remembered LocalSend devices while they're nearby, like a plugged-in drive: a drop sends to
+                // it, a click shows what it sent us
+                Repeater {
+                    model: bar.devRows
+                    delegate: Fold {
+                        id: df
+                        required property var modelData
+                        open: !modelData.leaving
+                        grow: true
+                        readonly property var s: Nearby.byDevice[modelData.fingerprint] || null
+                        PlaceRow {
+                            sidebar: bar
+                            path: Nearby.pathOf(df.modelData.fingerprint)
+                            label: df.modelData.alias
+                            icon: Nearby.iconOf(df.modelData.deviceType)
+                            device: df.modelData.fingerprint
+                            // a send on its way: how far it got
+                            detail: df.s && df.s.state === "sending" && df.s.total > 0 ? Math.floor(100 * df.s.done / df.s.total) + "%"
+                                  : df.s && df.s.state === "waiting" ? "Asking…" : ""
+                            shown: locs.open && df.open
+                        }
                     }
                 }
                 PlaceRow {
@@ -438,7 +499,7 @@ Rectangle {
             width: parent.width
             height: 32
             restRadius: height / 2
-            contentColor: Colors.on_surface_variant
+            contentColor: Colors.primary
             acceptedButtons: Qt.LeftButton | Qt.RightButton
             onClicked: m => {
                 if (m.button === Qt.RightButton)
@@ -449,9 +510,11 @@ Rectangle {
             StyledText {
                 x: 12
                 anchors.verticalCenter: parent.verticalCenter
-                role: "labelMedium"
+                role: "titleSmall"
+                preset: "eyebrow"
+                emphasized: true
                 text: sec.title
-                color: Colors.on_surface_variant
+                color: Colors.primary
                 opacity: bar.rail ? 0 : 1
                 visible: opacity > 0.01
                 Behavior on opacity { Fade {} }
@@ -462,7 +525,7 @@ Rectangle {
                 anchors.verticalCenter: parent.verticalCenter
                 name: "keyboard_arrow_down"
                 size: 18
-                color: Colors.on_surface_variant
+                color: Colors.primary
                 rotation: sec.open ? 0 : -90
                 Behavior on rotation { Spring { speed: "fast" } }
                 opacity: !bar.rail && (headRow.hovered || !sec.open) ? 1 : 0
@@ -549,6 +612,7 @@ Rectangle {
         property string label
         property string icon
         property string detail
+        property real usedFrac: -1
         property bool shown: true
         property bool builtin: false
         // a user pin: its place among the shown pins (-1: not a pin)
@@ -557,15 +621,17 @@ Rectangle {
         property bool missing: false
         // a tag's row: its colour dot instead of an icon
         property string tagName: ""
+        // a LocalSend device's row: its fingerprint
+        property string device: ""
         readonly property color tint: tagName !== "" ? Tags.colorOf(tagName) : "transparent"
         property var sidebar
         readonly property bool active: sidebar && sidebar.activeRow === row
         readonly property bool dropping: sidebar && sidebar.dropKey === "place:" + path
         readonly property bool editing: (pinIndex >= 0 || tagName !== "") && sidebar.renaming === path
         width: parent ? parent.width : 0
-        height: 40
+        height: usedFrac >= 0 && (!sidebar || !sidebar.rail) ? 52 : 40
         restRadius: height / 2
-        contentColor: dropping ? Colors.on_primary_container : active ? Colors.on_secondary_container : Colors.on_surface
+        contentColor: dropping || active ? Colors.on_primary_container : Colors.on_surface
         tactile: !active
         opacity: missing ? 0.5 : 1
         acceptedButtons: Qt.LeftButton | Qt.RightButton
@@ -579,7 +645,7 @@ Rectangle {
             if (row._dragged)
                 return;
             if (m.button === Qt.RightButton)
-                sidebar.menuAsked({ path: path, name: tagName || label, kind: tagName !== "" ? "tag" : pinIndex >= 0 ? "pin" : builtin ? "builtin" : "disk" }, mapToItem(sidebar, m.x, m.y));
+                sidebar.menuAsked({ path: path, name: tagName || label, kind: tagName !== "" ? "tag" : device !== "" ? "device" : pinIndex >= 0 ? "pin" : builtin ? "builtin" : "disk", device: device }, mapToItem(sidebar, m.x, m.y));
             else
                 sidebar.go(path);
         }
@@ -636,7 +702,7 @@ Rectangle {
             anchors.centerIn: glyph
             width: 12
             height: 12
-            radius: 6
+            radius: Motion.shapeFull
             color: row.tint.a === 0 ? "transparent" : row.tint
             border.width: row.tint.a === 0 ? 1.5 : 0
             border.color: glyph.color
@@ -654,33 +720,79 @@ Rectangle {
             name: row.icon || "label"
             size: 20
             filled: row.active || row.dropping
-            color: row.dropping ? Colors.on_primary_container : row.active ? Colors.on_secondary_container : Colors.on_surface_variant
+            color: row.dropping || row.active ? Colors.on_primary_container : Colors.on_surface_variant
         }
-        StyledText {
+        Column {
             anchors.left: glyph.right
             anchors.leftMargin: 12
-            anchors.right: info.left
-            anchors.rightMargin: 8
-            anchors.verticalCenter: parent.verticalCenter
-            role: "labelLarge"
-            elide: Text.ElideRight
-            text: row.label
-            color: row.contentColor
-            opacity: row.editing || row.sidebar.rail ? 0 : 1
-            visible: opacity > 0.01
-            Behavior on opacity { Fade {} }
-        }
-        StyledText {
-            id: info
-            opacity: row.sidebar.rail ? 0 : 1
-            visible: opacity > 0.01
-            Behavior on opacity { Fade {} }
             anchors.right: parent.right
             anchors.rightMargin: 12
             anchors.verticalCenter: parent.verticalCenter
-            role: "labelSmall"
-            text: row.detail
-            color: row.dropping ? Colors.on_primary_container : row.active ? Colors.on_secondary_container : Colors.on_surface_variant
+            spacing: 3
+            opacity: row.sidebar.rail ? 0 : 1
+            visible: opacity > 0.01
+            Behavior on opacity { Fade {} }
+            Item {
+                width: parent.width
+                height: Math.max(labelText.implicitHeight, inlineInfo.visible ? inlineInfo.implicitHeight : 0)
+                StyledText {
+                    id: labelText
+                    anchors.left: parent.left
+                    anchors.right: inlineInfo.visible ? inlineInfo.left : parent.right
+                    anchors.rightMargin: inlineInfo.visible ? 6 : 0
+                    anchors.verticalCenter: parent.verticalCenter
+                    role: "labelLarge"
+                    emphasized: row.active
+                    elide: Text.ElideRight
+                    text: row.label
+                    color: row.contentColor
+                    opacity: row.editing ? 0 : 1
+                    visible: opacity > 0.01
+                    Behavior on opacity { Fade {} }
+                }
+                StyledText {
+                    id: inlineInfo
+                    visible: row.usedFrac < 0 && row.detail !== ""
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    role: "labelSmall"
+                    preset: "clock"
+                    text: row.detail
+                    color: row.dropping || row.active ? Colors.on_primary_container : Colors.on_surface_variant
+                }
+            }
+            Row {
+                visible: row.usedFrac >= 0
+                width: parent.width
+                spacing: 8
+                Rectangle {
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: Math.max(24, parent.width - (diskInfo.visible ? diskInfo.implicitWidth + parent.spacing : 0))
+                    height: 4
+                    radius: 2
+                    clip: true
+                    color: row.active || row.dropping
+                        ? Qt.rgba(Colors.on_primary_container.r, Colors.on_primary_container.g, Colors.on_primary_container.b, 0.24)
+                        : Colors.surface_container_highest
+                    Rectangle {
+                        height: parent.height
+                        width: row.usedFrac > 0 ? Math.max(parent.height, parent.width * row.usedFrac) : 0
+                        radius: parent.radius
+                        color: row.usedFrac > 0.9 ? Colors.error
+                             : (row.active || row.dropping) ? Colors.on_primary_container
+                             : Colors.primary
+                    }
+                }
+                StyledText {
+                    id: diskInfo
+                    visible: row.detail !== ""
+                    anchors.verticalCenter: parent.verticalCenter
+                    role: "labelSmall"
+                    preset: "clock"
+                    text: row.detail
+                    color: row.dropping || row.active ? Colors.on_primary_container : Colors.on_surface_variant
+                }
+            }
         }
         // the pin's name, edited in place (Enter keeps, an empty name = the folder's own)
         Loader {

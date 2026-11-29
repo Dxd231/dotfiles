@@ -9,6 +9,11 @@ Item {
     id: gb
 
     property bool ring: true            // false: just the badge, no ring
+    property bool wavy: false           // true: M3E squiggle WavyRing instead of plain circle arc
+    property bool waving: false         // animates wave drift when wavy is true
+    property real amplitude: 1.6
+    property int waves: 10
+    property real gap: 16
     property real progress: 0           // 0..1
     property real over: 0               // 0..1, how far the second lap is
     property color arcColor: Colors.primary
@@ -26,6 +31,7 @@ Item {
     property bool hovered: false
     property real spinSpeed: 22
     property color color: Colors.primary_container
+    property real badgeSize: Math.max(24, Math.round(Math.min(width, height) - (ring ? thickness * 2 + (wavy ? amplitude * 2 + 8 : 8) : 0)))
     property alias badgeScale: badge.badgeScale
     default property alias content: badge.content
 
@@ -47,8 +53,24 @@ Item {
             badge._go(badge._target());
     }
 
+    WavyRing {
+        visible: gb.ring && gb.wavy
+        anchors.fill: parent
+        thickness: gb.thickness
+        amplitude: gb.amplitude
+        waves: gb.waves
+        gap: gb.gap
+        value: Math.min(1, Math.max(0, gb.progress))
+        overdrive: gb.over > 0.004
+        overValue: Math.min(1, Math.max(0, gb.over))
+        waving: gb.waving
+        activeColor: gb.arcColor
+        overColor: gb.overColor
+        trackColor: gb.trackColor
+    }
+
     Shape {
-        visible: gb.ring
+        visible: gb.ring && !gb.wavy
         anchors.fill: parent
         preferredRendererType: Shape.CurveRenderer
 
@@ -99,8 +121,8 @@ Item {
     ShapeBadge {
         id: badge
         anchors.centerIn: parent
-        width: 24
-        height: 24
+        width: gb.badgeSize
+        height: gb.badgeSize
         calmRest: gb.calmRest
         hovered: gb.hovered
         shapeRest: gb.shapeRest

@@ -32,7 +32,8 @@ Lazy {
         if (want)
             return;
         _keep = true;
-        _drop.restart();
+        if (keepMs > 0)
+            _drop.restart();
     }
 
     function toggle() { isOpen = !isOpen; }

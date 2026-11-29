@@ -20,11 +20,18 @@ Item {
 
     Component.onCompleted: value = target
 
+    // NOTE: jump() assigns `target`, which cuts a bound target. To start a bound spring at rest, use snap().
     function jump(v) {
         anim.stop();
         velocity = 0;
         target = v;
         value = v;
+    }
+    // snap to the current (possibly bound) target without breaking its binding
+    function snap() {
+        anim.stop();
+        velocity = 0;
+        value = target;
     }
     // aim at `t` with a push already in flight (a fling)
     function fling(t, v) {

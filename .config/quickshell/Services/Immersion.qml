@@ -5,6 +5,7 @@ import Quickshell.Io
 import Quickshell.Wayland
 import qs
 import qs.Services
+import "ImmersionInsights.js" as Insights
 
 // Immersion tracker. mpv (through ~/.config/mpv/scripts/immersion.lua) appends one line per
 // playback segment to mpv.jsonl and keeps live.json current; reading is logged by hand. This
@@ -37,6 +38,11 @@ Singleton {
     property string goalDay: ""
     // the source the panel's left card is pinned to (mpv | ttu | kavita), "" to follow the context
     property string pane: ""
+    // adaptive rhythm mode: "adaptive" | "gentle" | "fixed"
+    property string rhythmMode: "adaptive"
+    // AniList IDs the user marked "Not my vibe"
+    property var dismissedRecs: []
+    property int recIndex: 0
     property var entries: []
     // seriesKey -> true / false, beating the language rule
     property var overrides: ({})
@@ -197,6 +203,51 @@ Singleton {
     readonly property real overLaps: Math.max(0, todayMinutes / Math.max(1, todayGoal) - 1)
     readonly property bool overdrive: todayMinutes > todayGoal
 
+    // ---- adaptive rhythm, unfinished rotation & taste-ranked recommendations ----
+    readonly property var unfinishedRotation: {
+        const filtered = seriesList.filter(s => s && s.kind !== "book" && onShelf(s.key, s.last));
+        return Insights.pickUnfinishedRotation(filtered, (k, s) => AniList.entryFor(k, s), nowSec);
+    }
+    readonly property var insights: {
+        const r = Insights.computeRhythm(days, todayKey, todayMinutes, rhythmMode, goal, DayMarks.marks);
+        const near = unfinishedRotation.find(x => x.nearFinish && !x.isManga) || null;
+        const liveTitle = liveOn && liveCounted && liveInfo
+            ? liveInfo.name
+            : (kavitaNow && mangaSeries ? mangaSeries.work : "");
+        r.nearFinish = near;
+        r.encouragement = Insights.pickEncouragement({
+            todayMinutes: todayMinutes,
+            target: r.target,
+            tier: r.tier,
+            isWeekend: r.isWeekend,
+            isBusy: r.isBusy,
+            yesterdayMinutes: r.yesterdayMinutes,
+            daysSinceLast: r.daysSinceLast,
+            weekActiveDays: r.weekActiveDays,
+            liveTitle: liveTitle,
+            nearFinish: near
+        });
+        return r;
+    }
+    readonly property int rhythmTarget: insights ? insights.target : todayGoal
+    readonly property string rhythmTier: insights ? insights.tier : "resting"
+    readonly property var tasteProfile: Insights.buildTasteProfile(seriesList, AniList.details, (k, s) => AniList.entryFor(k, s), nowSec)
+    readonly property var rankedRecs: Insights.rankRecommendations(AniList.recommendations, tasteProfile, dismissedRecs)
+    readonly property var currentRec: rankedRecs.length > 0 ? rankedRecs[Math.abs(recIndex) % rankedRecs.length] : null
+
+    function rhythmLevelOf(minutes, key) {
+        if (minutes <= 0)
+            return 0;
+        const g = Math.max(15, DayMarks.marks[key] === "busy" ? Math.round(rhythmTarget * 0.5) : rhythmTarget);
+        if (minutes >= g)
+            return 4;
+        if (minutes >= g * 0.65)
+            return 3;
+        if (minutes >= g * 0.35)
+            return 2;
+        return 1;
+    }
+
     // ---- the goal chime ----
     // It sounds when time being *added* takes today across the goal, once a day. Not on a restart that finds
     // the goal met, not when the goal itself is lowered, and not while the logs are still being read in.
@@ -331,7 +382,7 @@ Singleton {
     }
     // a show is made of parts: its seasons ("1", "2"..), "ova", "sp" and one "movie:<slug>" per movie
     function partOf(s, id) {
-        return s.parts[id] || (s.parts[id] = { id: id, secs: 0, last: 0, path: "", watchedEp: 0, eps: {}, disk: 0, first: "", label: "", kind: "" });
+        return s.parts[id] || (s.parts[id] = { id: id, secs: 0, last: 0, path: "", watchedEp: 0, currentEp: 0, lastPos: 0, lastDur: 0, eps: {}, disk: 0, first: "", label: "", kind: "" });
     }
     function inAnimeRoots(path) {
         return !!path && animeRoots.some(r => String(path).startsWith(r.replace(/\/+$/, "") + "/"));
@@ -346,6 +397,7 @@ Singleton {
                      name: p.label || (kind === "season" ? "Season " + id : kind === "ova" ? "OVA" : kind === "sp" ? "Specials" : id),
                      minutes: p.secs / 60, last: p.last, path: path, secs: p.secs, length: p.length, hintYear: s.year || 0,
                      episodes: Math.max(Object.keys(p.eps).length, p.disk), watchedEp: p.watchedEp,
+                     currentEp: p.currentEp, lastPos: p.lastPos, lastDur: p.lastDur,
                      title: al ? (al.native || al.romaji) : "", total: al && al.episodes ? al.episodes : 0,
                      progress: al && al.episodes && p.watchedEp > 0 ? Math.min(1, p.watchedEp / al.episodes) : null,
                      alId: al ? al.id : 0, related: al && al.related ? al.related : [], year: al && al.year ? al.year : 0,
@@ -410,7 +462,8 @@ Singleton {
         return { key: base.key, memberKeys: members.map(m => m.key), name: base.name, minutes: secs / 60,
                  counted: members.some(m => m.counted), episodes: cur.episodes, last: last, path: cur.path,
                  season: cur.season, matchKey: cur.key, partKind: cur.partKind, partName: cur.name,
-                 watchedEp: cur.watchedEp, watched: watched, title: cur.title, total: cur.total,
+                 watchedEp: cur.watchedEp, currentEp: cur.currentEp, lastPos: cur.lastPos, lastDur: cur.lastDur,
+                 watched: watched, title: cur.title, total: cur.total,
                  progress: cur.progress, cover: cur.cover, partCount: parts.length, parts: parts, face: cur };
     }
 
@@ -439,16 +492,16 @@ Singleton {
             token = m[0];
         }
         const home = (Quickshell.env("HOME") || "").split("/").pop();
-        const seasonRe = /^(season\s*\d+|s\d+|specials?|extras?|ova|oad|movies?)$/i;
+        const seasonRe = /^(season\s*\d+|\d+(?:st|nd|rd|th)\s+season|s\d+|specials?|extras?|ova|oad|movies?)$/i;
         const genericRe = /^(videos?|downloads?|animes?|tv|tmp|anime|media|shows?)$/i;
         let folder = stripTags(parts.length >= 2 ? parts[parts.length - 2] : "");
-        const folderSeason = folder.match(/(?:^|[\s\-–]+)(?:S|Season\s*)(\d{1,2})$/i);
+        const folderSeason = folder.match(/(?:^|[\s\-–]+)(?:(?:S|Season\s*)(\d{1,2})|(\d{1,2})(?:st|nd|rd|th)\s+Season)$/i);
         if (folderSeason && season === 0)
-            season = Number(folderSeason[1]);
-        folder = folder.replace(/(?:^|[\s\-–]+)(?:S|Season\s*)\d{1,2}$/i, "").trim();
+            season = Number(folderSeason[1] || folderSeason[2]);
+        folder = folder.replace(/(?:^|[\s\-–]+)(?:(?:S|Season\s*)\d{1,2}|\d{1,2}(?:st|nd|rd|th)\s+Season)$/i, "").trim();
         if ((folder === "" || seasonRe.test(folder)) && parts.length >= 3) {
             const up = stripTags(parts[parts.length - 3]);
-            folder = up.replace(/(?:^|[\s\-–]+)(?:S|Season\s*)\d{1,2}$/i, "").trim();
+            folder = up.replace(/(?:^|[\s\-–]+)(?:(?:S|Season\s*)\d{1,2}|\d{1,2}(?:st|nd|rd|th)\s+Season)$/i, "").trim();
         }
         let name;
         if (ep !== "" && folder !== "" && !genericRe.test(folder) && folder !== home && !seasonRe.test(folder))
@@ -559,7 +612,12 @@ Singleton {
             if (seg.end >= pt.last) {
                 pt.last = seg.end;
                 pt.path = seg.path;
+                pt.currentEp = epN > 0 ? epN : info.epNum;
+                pt.lastPos = seg.pos || 0;
+                pt.lastDur = seg.dur || 0;
             }
+            if (!fi && inAnimeRoots(seg.path))
+                imm._rescanAnimeSoon();
             if (seg.end >= s.last) {
                 s.last = seg.end;
                 s.path = seg.path;
@@ -835,7 +893,39 @@ Singleton {
         adapter.shelved = shelved;
         adapter.goalDay = goalDay;
         adapter.pane = pane;
+        adapter.rhythmMode = rhythmMode;
+        adapter.dismissedRecs = dismissedRecs;
         store.writeAdapter();
+    }
+    function setRhythmMode(mode) {
+        rhythmMode = (mode === "gentle" || mode === "fixed") ? mode : "adaptive";
+        _save();
+    }
+    function cycleRhythmMode() {
+        const order = ["adaptive", "gentle", "fixed"];
+        const idx = order.indexOf(rhythmMode);
+        setRhythmMode(order[(idx + 1) % order.length]);
+    }
+    function nextRec() {
+        AniList.refreshGuide(false);
+        if (rankedRecs.length > 1)
+            recIndex = (recIndex + 1) % rankedRecs.length;
+    }
+    function dismissRec(id) {
+        if (!id)
+            return;
+        const sid = Number(id);
+        if (dismissedRecs.indexOf(sid) >= 0)
+            return;
+        dismissedRecs = dismissedRecs.concat([sid]);
+        _undo = { type: "dismissRec", id: sid };
+        _save();
+        imm.undoable("Skipped recommendation");
+    }
+    function resetDismissedRecs() {
+        dismissedRecs = [];
+        recIndex = 0;
+        _save();
     }
     function togglePin(key) {
         pins = pins.indexOf(key) >= 0 ? pins.filter(k => k !== key) : [key].concat(pins);
@@ -914,6 +1004,8 @@ Singleton {
             shelved = o;
             if (u.pinned)
                 pins = [u.key].concat(pins);
+        } else if (u.type === "dismissRec") {
+            dismissedRecs = dismissedRecs.filter(x => Number(x) !== Number(u.id));
         }
         _save();
         rebuild();
@@ -1063,6 +1155,14 @@ Singleton {
         target: AniList
         function onMatchesChanged() { imm.rebuild(); }
     }
+    property real _lastAnimeScan: 0
+    function _rescanAnimeSoon() {
+        const now = Date.now();
+        if (animeScan.running || now - _lastAnimeScan < 60000)
+            return;
+        _lastAnimeScan = now;
+        animeScan.running = true;
+    }
     Process {
         id: animeScan
         command: ["python3", "-I", Quickshell.shellDir + "/scripts/anime_scan.py"].concat(imm.animeRoots)
@@ -1166,6 +1266,8 @@ Singleton {
             imm.shelved = adapter.shelved || ({});
             imm.goalDay = adapter.goalDay || "";
             imm.pane = adapter.pane || "";
+            imm.rhythmMode = (adapter.rhythmMode === "gentle" || adapter.rhythmMode === "fixed") ? adapter.rhythmMode : "adaptive";
+            imm.dismissedRecs = Array.isArray(adapter.dismissedRecs) ? adapter.dismissedRecs : [];
             imm.rebuild();
         }
 
@@ -1179,6 +1281,8 @@ Singleton {
             property var shelved: ({})
             property string goalDay: ""
             property string pane: ""
+            property string rhythmMode: "adaptive"
+            property var dismissedRecs: []
         }
     }
 }

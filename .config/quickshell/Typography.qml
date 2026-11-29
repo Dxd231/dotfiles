@@ -5,7 +5,7 @@ import QtQuick
 // androidx compose material3 TypeScaleTokens. Sizes/line heights in px (1dp = 1px at scale 1).
 // Google Sans Flex is the M3 Expressive typeface (variable: opsz follows the rendered size, ROND 0).
 // "classic" keeps the static Google Sans as a switchable fallback (`qs ipc call font toggle`).
-// Zen Maru Gothic is used for Japanese-heavy text (track titles, artists, lyrics).
+// M PLUS Rounded 1c ("Rounded Mplus 1c") is used for Japanese-heavy text (track titles, artists, lyrics).
 QtObject {
     id: typography
 
@@ -18,7 +18,7 @@ QtObject {
     readonly property string familyBrand: family
     readonly property string familyNumbers: family
     readonly property string familyMono: "JetBrains Mono NF"
-    readonly property string familyJp: "Zen Maru Gothic"
+    readonly property string familyJp: "Rounded Mplus 1c"
 
     readonly property int weightRegular: boldText ? 500 : 400
     readonly property int weightMedium: boldText ? 700 : 500
@@ -48,20 +48,141 @@ QtObject {
     // Flex follows the M3E weights as specified (400/500/700); classic keeps the heavy floor.
     readonly property bool boldText: !flex
 
-    // Variable-font axes for text of `px` pixels: optical size tracks the size, no rounding.
-    // GRAD 50 thickens strokes without widening glyphs: 400 alone reads thin on the dark palette
-    // through Qt's distance-field text (compared side by side 2026-11-11).
-    readonly property int grade: 50
-    function axes(px) { return flex ? ({ "opsz": px, "ROND": 0, "GRAD": grade }) : ({}); }
+    // Variable-font axes for Google Sans Flex (opsz 6..144, wdth 25..151, wght 1..1000, GRAD 0..100, ROND 0..100, slnt -10..0).
+    // GRAD 65 thickens strokes without widening glyphs so text reads plump and crisp on the dark palette.
+    readonly property int grade: 65
+
+    // Android 16 Editorial + Playful expressive presets (opt-in via StyledText/RollingDigits `preset`).
+    readonly property var presets: ({
+        hero:         { wdth: 126, ROND: 70,  wght: 860, GRAD: 70, slnt: 0,  tracking: -0.4 },
+        cinematic:    { wdth: 132, ROND: 16,  wght: 950, GRAD: 100, slnt: 0,  tracking: -0.6 },
+        cinematicSub: { wdth: 112, ROND: 20,  wght: 520, GRAD: 45, slnt: 0,  tracking: 0.5  },
+        clock:        { wdth: 120, ROND: 100, wght: 860, GRAD: 60, slnt: 0,  tracking: -0.5 },
+        editorial:    { wdth: 116, ROND: 45,  wght: 820, GRAD: 65, slnt: 0,  tracking: -0.2 },
+        eyebrow:      { wdth: 92,  ROND: 40,  wght: 800, GRAD: 70, slnt: 0,  tracking: 0.9  },
+        badge:        { wdth: 98,  ROND: 100, wght: 820, GRAD: 75, slnt: 0,  tracking: 0.25 },
+        live:         { wdth: 106, ROND: 80,  wght: 840, GRAD: 90, slnt: -6, tracking: 0.2  }
+    })
+
+    // Per-role baseline + emphasized expressive axis defaults: [wdth, ROND, GRAD, emphWdth, emphROND, emphGRAD, emphWght]
+    readonly property var roleExpressive: ({
+        displayLarge:   [114, 50, 65, 120, 75, 70, 820],
+        displayMedium:  [114, 50, 65, 120, 75, 70, 820],
+        displaySmall:   [112, 45, 65, 118, 70, 70, 800],
+        headlineLarge:  [108, 35, 65, 114, 55, 75, 780],
+        headlineMedium: [107, 30, 65, 112, 50, 75, 780],
+        headlineSmall:  [106, 30, 65, 110, 45, 75, 760],
+        titleLarge:     [104, 25, 65, 110, 45, 75, 740],
+        titleMedium:    [103, 20, 65, 105, 45, 80, 0],
+        titleSmall:     [103, 20, 65, 105, 45, 80, 0],
+        bodyLarge:      [102, 0,  65, 103, 15, 80, 0],
+        bodyMedium:     [102, 0,  65, 103, 15, 80, 0],
+        bodySmall:      [102, 0,  65, 103, 15, 80, 0],
+        labelLarge:     [103, 60, 70, 104, 85, 85, 0],
+        labelMedium:    [103, 60, 70, 104, 85, 85, 0],
+        labelSmall:     [102, 65, 70, 102, 90, 85, 0]
+    })
+
+    function _clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+
+    function axes(px, opts) {
+        if (!flex) return ({});
+        const o = opts || ({});
+        const res = {
+            "opsz": _clamp(px, 6, 144),
+            "ROND": _clamp(o.ROND !== undefined ? o.ROND : 0, 0, 100),
+            "GRAD": _clamp(o.GRAD !== undefined ? o.GRAD : grade, 0, 100)
+        };
+        if (o.wdth !== undefined) res["wdth"] = _clamp(o.wdth, 25, 151);
+        if (o.wght !== undefined && o.wght > 0) res["wght"] = _clamp(o.wght, 1, 1000);
+        if (o.slnt !== undefined && o.slnt !== 0) res["slnt"] = _clamp(o.slnt, -10, 0);
+        return res;
+    }
+
+    // Role-aware expressive axes with optional preset, smooth emphT (0..1) and tactile activeT (0..1) morphs.
+    function roleAxes(role, emphasized, preset, overrides) {
+        if (!flex) return ({});
+        const ov = overrides || ({});
+        const px = ov.px > 0 ? ov.px : (scale[role] ? scale[role][0] : 14);
+        const p = preset && presets[preset] ? presets[preset] : null;
+        const r = roleExpressive[role] || roleExpressive.bodyMedium;
+        const et = ov.emphT !== undefined ? _clamp(ov.emphT, 0, 1) : (emphasized ? 1 : 0);
+
+        const baseWght = weight(role, false, false) + 80;
+        const targetEmphWght = r[6] > 0 ? r[6] : (weight(role, true, false) + 60);
+
+        let wdth = p ? p.wdth : (r[0] + (r[3] - r[0]) * et);
+        let rond = p ? p.ROND : (r[1] + (r[4] - r[1]) * et);
+        let grad = p ? p.GRAD : (r[2] + (r[5] - r[2]) * et);
+        let wght = p ? p.wght : (baseWght + (targetEmphWght - baseWght) * et);
+        let slnt = p ? p.slnt : 0;
+
+        if (ov.wdth !== undefined && ov.wdth >= 0) wdth = ov.wdth;
+        if (ov.ROND !== undefined && ov.ROND >= 0) rond = ov.ROND;
+        if (ov.GRAD !== undefined && ov.GRAD >= 0) grad = ov.GRAD;
+        if (ov.wght !== undefined && ov.wght > 0) wght = ov.wght;
+        if (ov.slnt !== undefined && ov.slnt !== 0) slnt = ov.slnt;
+
+        // Tactile state morph: continuous layout-safe GRAD + ROND lift.
+        const act = ov.activeT > 0 ? _clamp(ov.activeT, 0, 1) : 0;
+        if (act > 0) {
+            grad = _clamp(grad + act * 40, 0, 100);
+            rond = _clamp(rond + act * 35, 0, 100);
+        }
+
+        const out = {
+            "opsz": _clamp(px, 6, 144),
+            "wdth": _clamp(Math.round(wdth * 2) / 2, 25, 151),
+            "ROND": _clamp(Math.round(rond), 0, 100),
+            "GRAD": _clamp(Math.round(grad), 0, 100),
+            "wght": _clamp(Math.round(wght), 1, 1000)
+        };
+        if (slnt !== 0) out["slnt"] = _clamp(slnt, -10, 0);
+        return out;
+    }
 
     function size(role) { return scale[role][0]; }
     function lineHeight(role) { return scale[role][1]; }
     function tracking(role, emphasized) { return scale[role][emphasized ? 4 : 2]; }
-    // Zen Maru Gothic (static, no grade) reads thin at the spec weights, so Japanese text always takes the heavy
-    // mapping: regular → Medium, medium/bold → Bold (user, 2026-11-11).
+    function trackingFor(role, emphasized, preset) {
+        if (flex && preset && presets[preset] && presets[preset].tracking !== undefined)
+            return presets[preset].tracking;
+        return tracking(role, emphasized);
+    }
+    function lerpTracking(role, emphT, preset) {
+        if (flex && preset && presets[preset] && presets[preset].tracking !== undefined)
+            return presets[preset].tracking;
+        const s = scale[role];
+        const et = _clamp(emphT, 0, 1);
+        return s[2] + (s[4] - s[2]) * et;
+    }
+    // M PLUS Rounded 1c ("Rounded Mplus 1c", static: Thin..Black, no grade) is merged into Google Sans Flex
+    // via ~/.config/fontconfig/fonts.conf. `fallbackWeight` maps the active variable-font `wght` (+ GRAD)
+    // onto Rounded Mplus 1c's clean static weights (Medium 500 / Bold 700). ExtraBold (800) and Black (900)
+    // lack FT_STYLE_FLAG_BOLD in their TTF headers, which makes Qt apply synthetic embolden on fallback.
+    function fallbackWeight(role, emphT, preset, weightAxis) {
+        const p = preset && presets[preset] ? presets[preset] : null;
+        const r = roleExpressive[role] || roleExpressive.bodyMedium;
+        const et = _clamp(emphT, 0, 1);
+        const baseWght = weight(role, false, false) + 80;
+        const targetEmphWght = r[6] > 0 ? r[6] : (weight(role, true, false) + 60);
+        let wght = p ? p.wght : (baseWght + (targetEmphWght - baseWght) * et);
+        if (weightAxis !== undefined && weightAxis > 0)
+            wght = weightAxis;
+        if (wght >= 560)
+            return 700;
+        return 500;
+    }
     function weight(role, emphasized, jp) {
         const w = scale[role][emphasized ? 5 : 3];
-        return boldText || jp ? (w >= 500 ? 700 : 500) : w;
+        if (jp)
+            return w >= 500 ? 700 : 500;
+        return boldText ? (w >= 500 ? 700 : 500) : w;
+    }
+    function lerpWeight(role, emphT, jp) {
+        const w0 = weight(role, false, jp);
+        const w1 = weight(role, true, jp);
+        return Math.round(w0 + (w1 - w0) * _clamp(emphT, 0, 1));
     }
 
     // Flat size accessors (legacy call sites).

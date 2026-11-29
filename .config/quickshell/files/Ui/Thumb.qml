@@ -37,6 +37,17 @@ Item {
     readonly property bool _paged: _head.trim() !== ""
     readonly property var _tone: Format.tone(entry.kind)
     readonly property bool _shown: pic.status === Image.Ready && _src !== ""
+    // a program's thumbnail is its icon: drawn whole in the kind's well at its own size (a 32 px icon doubles,
+    // pixel-sharp; a big one shrinks to fit), never cropped to fill the tile
+    readonly property bool _icon: entry && entry.kind === "program"
+    readonly property real _native: Math.max(pic.implicitWidth, pic.implicitHeight)
+    readonly property real _side: {
+        // list rows are small: the icon takes more of them
+        const side = Math.min(width, height), box = side * (side < 48 ? 0.82 : 0.62);
+        if (_native <= 0 || _native >= box)
+            return box;
+        return _native * Math.max(1, Math.min(2, Math.floor(box / _native)));
+    }
     // a folder big enough to draw (small ones, list rows, keep the glyph in its well)
     readonly property bool _drawn: entry && entry.kind === "folder" && width >= 64 && !_shown
 
@@ -76,7 +87,23 @@ Item {
         interval: 200
         onTriggered: thumb._ask()
     }
-    onEntryChanged: _ask()
+    // a delegate reused for another file (a new folder) takes its new look at once: the view's own slide and
+    // fade carry the change, and fading every tile's parts again only costs frames; a picture that arrives
+    // later still fades in
+    property bool _snap: false
+    property string _was: ""
+    onEntryChanged: {
+        const p = entry ? entry.path : "";
+        if (p !== _was && _was !== "") {
+            _snap = true;
+            Qt.callLater(() => {
+                if (thumb)
+                    thumb._snap = false;
+            });
+        }
+        _was = p;
+        _ask();
+    }
     onCoverChanged: _ask()
     onBigChanged: _ask()
     Component.onCompleted: _ask()
@@ -87,8 +114,8 @@ Item {
         radius: thumb.radius
         // stays under a picture (transparent PNGs need a backing) and turns neutral once it has one; a text
         // page keeps its kind's tint around it; a drawn folder has none
-        color: thumb._drawn ? Qt.alpha(Colors[thumb._tone[0]], 0) : thumb._shown ? Colors.surface_container_high : Colors[thumb._tone[0]]
-        Behavior on color { ColorFade { speed: "default" } }
+        color: thumb._drawn ? Qt.alpha(Colors[thumb._tone[0]], 0) : thumb._shown && !thumb._icon ? Colors.surface_container_high : Colors[thumb._tone[0]]
+        Behavior on color { enabled: !thumb._snap; ColorFade { speed: "default" } }
         // the page: a light (inverse) portrait sheet inset in the well, its lines in small type, cut off at
         // the bottom
         Rectangle {
@@ -101,9 +128,9 @@ Item {
             clip: true
             opacity: thumb._paged ? 1 : 0
             visible: opacity > 0.01
-            Behavior on opacity { Fade { speed: "default" } }
+            Behavior on opacity { enabled: !thumb._snap; Fade { speed: "default" } }
             scale: thumb._paged ? 1 : 0.94
-            Behavior on scale { Spring { speed: "fast" } }
+            Behavior on scale { enabled: !thumb._snap; Spring { speed: "fast" } }
             Text {
                 x: page.width * 0.1
                 y: page.width * 0.1
@@ -123,15 +150,17 @@ Item {
         Icon {
             anchors.centerIn: parent
             opacity: thumb._shown || thumb._paged || thumb._drawn ? 0 : 1
-            Behavior on opacity { Fade { speed: "default" } }
+            Behavior on opacity { enabled: !thumb._snap; Fade { speed: "default" } }
+            kick: !thumb._snap
+            fadeColor: !thumb._snap
             name: Format.glyph(thumb.entry.kind)
             size: thumb.glyphSize
             color: Colors[thumb._tone[1]]
         }
     }
 
-    // the drawn folder: the back with its tab (primary_container) and the front panel (primary), which
-    // tips forward on its bottom edge to open
+    // the drawn folder: the back with its tab (primary_container), a crisp paper sheet that peeks out on
+    // hover/drop, and the front panel (primary), which tips forward on its bottom edge to open
     Item {
         id: folder
         anchors.centerIn: parent
@@ -140,12 +169,12 @@ Item {
         readonly property real r: width * 0.09
         opacity: thumb._drawn ? 1 : 0
         visible: opacity > 0.01
-        Behavior on opacity { Fade { speed: "default" } }
+        Behavior on opacity { enabled: !thumb._snap; Fade { speed: "default" } }
         SpringValue {
             id: tip
-            target: thumb.dropping ? 1 : thumb.hovered ? 0.4 : 0
-            stiffness: 700
-            ratio: 0.55
+            target: thumb.dropping ? 1 : thumb.hovered ? 0.55 : 0
+            stiffness: 650
+            ratio: 0.52
             epsilon: 0.002
         }
         Shape {
@@ -154,7 +183,7 @@ Item {
             ShapePath {
                 strokeWidth: -1
                 strokeColor: "transparent"
-                fillColor: Colors.primary_container
+                fillColor: thumb.dropping ? Colors.secondary_container : Colors.primary_container
                 startX: 0
                 startY: folder.r
                 PathQuad { x: folder.r; y: 0; controlX: 0; controlY: 0 }
@@ -176,6 +205,18 @@ Item {
                 PathLine { x: 0; y: folder.r }
             }
         }
+        // paper peek sheet tucked behind the front flap: lifts and tilts gently as the folder opens
+        Rectangle {
+            x: folder.width * 0.12
+            y: folder.height * (0.28 - 0.16 * tip.value)
+            width: folder.width * 0.76
+            height: folder.height * 0.56
+            radius: Math.max(4, folder.r * 0.7)
+            color: Colors.inverse_surface
+            rotation: -3 * tip.value
+            opacity: Math.min(1, tip.value * 2.2)
+            visible: tip.value > 0.02
+        }
         Rectangle {
             y: parent.height * 0.26
             width: parent.width
@@ -186,22 +227,42 @@ Item {
             transform: Scale {
                 origin.x: folder.width / 2
                 origin.y: folder.height * 0.74
-                yScale: 1 - 0.22 * tip.value
-                xScale: 1 + 0.05 * tip.value
+                yScale: 1 - 0.24 * tip.value
+                xScale: 1 + 0.06 * tip.value
             }
         }
     }
 
-    Image {
-        id: pic
+    // inner artwork zoom on hover/drop: clips inside the rounded mask so the tile silhouette stays crisp
+    SpringValue {
+        id: picZoom
+        target: thumb._shown && (thumb.hovered || thumb.dropping) ? 1.08 : 1
+        stiffness: 520
+        ratio: 0.72
+        epsilon: 0.001
+    }
+    Item {
+        id: picFrame
         anchors.fill: parent
-        source: thumb._src
-        sourceSize.width: thumb.big ? 512 : 256
-        sourceSize.height: thumb.big ? 512 : 256
-        fillMode: Image.PreserveAspectCrop
-        asynchronous: true
+        clip: true
         visible: false
         layer.enabled: true
+        Image {
+            id: pic
+            anchors.centerIn: parent
+            width: thumb._icon ? thumb._side : parent.width
+            height: thumb._icon ? thumb._side : parent.height
+            source: thumb._src
+            sourceSize.width: thumb.big ? 512 : 256
+            sourceSize.height: thumb.big ? 512 : 256
+            // Stretch for icons (square): its implicit size stays the icon's own, which _side reads
+            fillMode: thumb._icon ? Image.Stretch : Image.PreserveAspectCrop
+            smooth: !thumb._icon || thumb._side <= thumb._native
+            mipmap: thumb._icon && thumb._side < thumb._native
+            asynchronous: true
+            scale: picZoom.value
+            transformOrigin: Item.Center
+        }
     }
     Rectangle {
         id: mask
@@ -213,7 +274,7 @@ Item {
     }
     MultiEffect {
         anchors.fill: parent
-        source: pic
+        source: picFrame
         maskEnabled: true
         maskSource: mask
         maskThresholdMin: 0.5

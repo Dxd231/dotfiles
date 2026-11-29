@@ -4,7 +4,7 @@ import qs.Components
 import qs.Services
 import "Format.js" as Format
 
-// The window's one message slot, above the floating toolbar (docs/m3e.md "Snackbar"):
+// The window's one message slot, above the floating toolbar (docs/m3e/components.md "Snackbar"):
 // - a snackbar (Ops.snack) after a file step: inverse_surface, extra-small corners, bodyMedium
 //   inverse_on_surface text, an inverse_primary "Undo" text button, level-3 shadow (MDC Snackbar.md: 6 dp).
 //   One at a time: a new message replaces the old in place. It leaves after 6 s, not while the pointer is on it.
@@ -15,7 +15,7 @@ import "Format.js" as Format
 //   name over a determinate wavy bar, bytes (or items) done on the right, and the same text button reading Cancel.
 //   When the job ends its Undo snackbar takes the slot, so the pill folds into it (height, corners, width spring;
 //   the button's word swaps). Several jobs at once: the oldest shows, "+N more" says the rest are queued.
-// The pill's width springs, so its content is pinned to the left pad and clipped (docs/m3e.md "Sizing a pill").
+// The pill's width springs, so its content is pinned to the left pad and clipped (docs/m3e/layout.md "Sizing a pill").
 Item {
     id: bar
 
@@ -44,18 +44,22 @@ Item {
     implicitWidth: Math.min(maxWidth, working ? 420 : _want)
     implicitHeight: working ? 64 : 48
 
-    // the job: bytes when there are any to copy (a same-disk move is only renames), else items
+    // the job: bytes when there are any to copy (a same-disk move is only renames), else items; video tools use ms
     readonly property real _frac: !job ? 0 : job.total > 0 ? job.done / job.total : job.count > 0 ? job.index / job.count : 0
     readonly property bool _arch: !!job && (job.mode === "compress" || job.mode === "extract")
-    readonly property string _verb: !job ? "" : job.mode === "move" ? "Moving" : job.mode === "compress" ? "Compressing" : job.mode === "extract" ? "Extracting" : "Copying"
-    // an archive job counts entries, but its name is the better label
-    readonly property string _what: !job ? "" : !_arch && job.count > 1 ? job.count + " items" : job.name !== "" ? "“" + job.name + "”" : ""
+    readonly property bool _tool: !!job && MediaTools.isToolMode(job.mode)
+    readonly property bool _vidTool: !!job && MediaTools.isVideoMode(job.mode)
+    readonly property string _verb: !job ? "" : _tool ? MediaTools.progressVerb(job.mode) : job.mode === "move" ? "Moving" : job.mode === "compress" ? "Compressing" : job.mode === "extract" ? "Extracting" : "Copying"
+    // an archive or single-item tool job uses the item name; multi-item copy/move shows count
+    readonly property string _what: !job ? "" : !_arch && !_tool && job.count > 1 ? job.count + " items" : job.name !== "" ? "“" + job.name + "”" : ""
     readonly property string _amount: {
         if (!job)
             return "";
         if (Ops.conflict && Ops.conflict.job === job.job)
             return "Waiting for you";
-        const a = job.total > 0 ? Format.size(job.done) + " of " + Format.size(job.total) : job.count > 1 ? Math.min(job.count, job.index + 1) + " of " + job.count : "";
+        const a = job.total > 0
+            ? (_vidTool ? Math.round(Math.min(1, job.done / job.total) * 100) + "%" : Format.size(job.done) + " of " + Format.size(job.total))
+            : job.count > 1 ? Math.min(job.count, job.index + 1) + " of " + job.count : "";
         return jobCount > 1 ? (a !== "" ? a + "  ·  " : "") + "+" + (jobCount - 1) + " more" : a;
     }
 
@@ -121,7 +125,7 @@ Item {
         interval: 6000
         running: false
         onTriggered: {
-            if (hover.hovered)
+            if (hover.hovered || (Ops.snack && Ops.snack.act && Ops.snack.act.sticky))
                 restart();
             else
                 Ops.dismiss();
@@ -145,8 +149,15 @@ Item {
         anchors.bottom: parent.bottom
         height: h.value
         width: w.value
-        radius: bar.asking || bar.working ? height / 2 : Motion.shapeExtraSmall
-        Behavior on radius { Spring { speed: "fast" } }
+        SpringValue {
+            id: radSpring
+            target: bar.asking || bar.working ? card.height / 2 : Motion.shapeExtraSmall
+            stiffness: 700
+            ratio: 0.85
+            epsilon: 0.2
+            instant: !bar.visible
+        }
+        radius: radSpring.value
         color: bar.asking ? Colors.error_container : Colors.inverse_surface
         Behavior on color { ColorFade { speed: "default" } }
         clip: true
@@ -193,7 +204,15 @@ Item {
             opacity: bar.working ? 1 : 0
             visible: opacity > 0.01
             Behavior on opacity { Fade {} }
-            transform: Translate { y: bar.working ? 0 : -6; Behavior on y { Spring { speed: "fast" } } }
+            SpringValue {
+                id: progY
+                target: bar.working ? 0 : -6
+                stiffness: 700
+                ratio: 0.85
+                epsilon: 0.1
+                instant: !bar.visible
+            }
+            transform: Translate { y: progY.value }
 
             StyledText {
                 anchors.left: parent.left
@@ -210,6 +229,7 @@ Item {
                 anchors.right: parent.right
                 anchors.verticalCenter: wave.verticalCenter
                 role: "labelMedium"
+                preset: "clock"
                 color: Colors.inverse_on_surface
                 opacity: 0.8
                 text: bar._amount
@@ -225,7 +245,7 @@ Item {
                 value: bar._frac
                 indeterminate: !!bar.job && bar.job.total === 0 && bar.job.count <= 1
                 // the wave moves only while work does (no endless motion once it waits on a question)
-                waving: bar.working && !(Ops.conflict && bar.job && Ops.conflict.job === bar.job.job)
+                waving: bar.working && bar.visible && !!Window.window && Window.window.visible && !(Ops.conflict && bar.job && Ops.conflict.job === bar.job.job)
                 activeColor: Colors.inverse_primary
                 trackColor: Qt.alpha(Colors.inverse_on_surface, 0.24)
             }
@@ -247,6 +267,8 @@ Item {
                     Ops.cancel(bar.job.job);
                 else if (Ops.snack && Ops.snack.entry)
                     Ops.undo(Ops.snack.entry);
+                else if (Ops.snack && Ops.snack.act)
+                    Ops.snack.act.run();
             }
         }
     }

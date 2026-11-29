@@ -26,26 +26,57 @@ Variants {
         readonly property bool target: Desktop.snapZone !== "" && Desktop.snapRect.mon === modelData.name
         visible: target || card.opacity > 0
 
+        SpringValue {
+            id: sx
+            target: Desktop.snapRect.x - (win.modelData.x ?? 0)
+            instant: !card.live
+            stiffness: 800
+            ratio: 0.6
+        }
+        SpringValue {
+            id: sy
+            target: Desktop.snapRect.y - (win.modelData.y ?? 0)
+            instant: !card.live
+            stiffness: 800
+            ratio: 0.6
+        }
+        SpringValue {
+            id: sw
+            target: Desktop.snapRect.w
+            instant: !card.live
+            stiffness: 800
+            ratio: 0.6
+        }
+        SpringValue {
+            id: sh
+            target: Desktop.snapRect.h
+            instant: !card.live
+            stiffness: 800
+            ratio: 0.6
+        }
+        SpringValue {
+            id: scaleS
+            target: win.target ? 1 : 0.96
+            stiffness: 800
+            ratio: 0.6
+            epsilon: 0.002
+        }
+
         Rectangle {
             id: card
             // follows the zone with springs once it is showing; the first frame of a new drag just appears
             property bool live: false
-            x: Desktop.snapRect.x - (win.modelData.x ?? 0)
-            y: Desktop.snapRect.y - (win.modelData.y ?? 0)
-            width: Desktop.snapRect.w
-            height: Desktop.snapRect.h
-            Behavior on x { enabled: card.live; Spring {} }
-            Behavior on y { enabled: card.live; Spring {} }
-            Behavior on width { enabled: card.live; Spring {} }
-            Behavior on height { enabled: card.live; Spring {} }
+            x: sx.value
+            y: sy.value
+            width: sw.value
+            height: sh.value
 
             // window corners are 20; the preview matches so the window fits it exactly
             radius: Motion.shapeLargeIncreased
             color: Colors.primary_container
             opacity: win.target ? 0.6 : 0
             Behavior on opacity { Fade {} }
-            scale: win.target ? 1 : 0.97
-            Behavior on scale { Spring {} }
+            scale: scaleS.value
 
             Connections {
                 target: win

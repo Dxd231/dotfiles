@@ -11,6 +11,7 @@ Only names that appear as string literals in the shell's QML and JS files are em
 re-run this after adding a new icon:  python3 scripts/gen_icons.py
 """
 import json
+import os
 import pathlib
 import re
 import sys
@@ -79,8 +80,11 @@ def main():
 
     # read at runtime by Components/IconPaths.qml through a watched FileView, so a re-run
     # shows up immediately (generated QML/JS is cached across Quickshell hot reloads)
-    OUT.write_text(json.dumps({"filled": filled, "outlined": outlined,
-                                "filledSmall": filled_small, "outlinedSmall": outlined_small}, separators=(",", ":")))
+    # written next to it and renamed over it: the watcher would otherwise read a half-written file
+    tmp = OUT.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps({"filled": filled, "outlined": outlined,
+                               "filledSmall": filled_small, "outlinedSmall": outlined_small}, separators=(",", ":")))
+    os.replace(tmp, OUT)
     print(f"{len(names)} icons -> {OUT.relative_to(ROOT)} ({OUT.stat().st_size // 1024} KiB)")
     if missing:
         print("missing:", ", ".join(missing), file=sys.stderr)

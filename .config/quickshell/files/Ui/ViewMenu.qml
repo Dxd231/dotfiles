@@ -3,8 +3,8 @@ import qs
 import qs.Components
 import qs.Services
 
-// The toolbar's view menu: sort key and order as one connected group, then the show-hidden and
-// folders-first toggles. A card that grows out of the floating toolbar; clicking anywhere else or Esc closes it.
+// The toolbar's view menu: sort key and order as one menu group, then the show-hidden and folders-first
+// toggles as a second; chosen rows are `selected` (tertiary container + check). It grows out of the floating toolbar; clicking anywhere else or Esc closes it.
 Item {
     id: menu
 
@@ -15,6 +15,7 @@ Item {
     // centre the card on anchorPoint.x instead of ending there
     property bool centered: false
     signal closed()
+    signal helpRequested()
 
     visible: card.opacity > 0.01
 
@@ -26,14 +27,13 @@ Item {
         onPressed: menu.closed()
     }
 
-    Rectangle {
+    // an androidx expressive menu: groups 2 px apart, each its own surface (MenuGroup); no card around them
+    Item {
         id: card
         x: Math.max(8, Math.min(menu.width - width - 8, menu.centered ? menu.anchorPoint.x - width / 2 : menu.anchorPoint.x - width))
         y: menu.up ? menu.anchorPoint.y - height : menu.anchorPoint.y
         width: 264
-        height: col.implicitHeight + 16
-        radius: Motion.shapeExtraLarge
-        color: Colors.surface_container
+        height: col.implicitHeight
         transformOrigin: menu.up ? Item.Bottom : Item.TopRight
         opacity: menu.open ? 1 : 0
         scale: sc.value
@@ -50,59 +50,81 @@ Item {
 
         Column {
             id: col
-            x: 8
-            y: 8
-            width: parent.width - 16
+            width: parent.width
             spacing: 2
 
-            Repeater {
-                model: [
-                    { key: "name", label: "Name" },
-                    { key: "mtime", label: "Date modified" },
-                    { key: "size", label: "Size" },
-                    { key: "kind", label: "Kind" }
-                ]
-                delegate: Check {
-                    required property var modelData
-                    required property int index
-                    width: col.width
-                    position: index === 0 ? "first" : "middle"
-                    text: modelData.label
-                    active: Places.prefs.sort === modelData.key
-                    onClicked: Places.set("sort", modelData.key)
-                }
-            }
-            Check {
-                width: col.width
-                position: "last"
-                text: "Descending"
-                active: Places.prefs.desc
-                onClicked: Places.set("desc", !Places.prefs.desc)
-            }
-            Item { width: 1; height: 6 }
-            Check {
+            MenuGroup {
                 width: col.width
                 position: "first"
-                text: "Show hidden files"
-                key: "Ctrl H"
-                active: Places.prefs.hidden
-                onClicked: Places.set("hidden", !Places.prefs.hidden)
+                Repeater {
+                    model: [
+                        { key: "name", label: "Name" },
+                        { key: "mtime", label: "Date modified" },
+                        { key: "size", label: "Size" },
+                        { key: "kind", label: "Kind" }
+                    ]
+                    delegate: MenuItem {
+                        required property var modelData
+                        required property int index
+                        x: 4
+                        width: parent.width - 8
+                        grouped: true
+                        position: index === 0 ? "first" : "middle"
+                        text: modelData.label
+                        selected: Places.prefs.sort === modelData.key
+                        onClicked: Places.set("sort", modelData.key)
+                    }
+                }
+                MenuItem {
+                    x: 4
+                    width: parent.width - 8
+                    grouped: true
+                    position: "last"
+                    text: "Descending"
+                    selected: Places.prefs.desc
+                    onClicked: Places.set("desc", !Places.prefs.desc)
+                }
             }
-            Check {
+            MenuGroup {
+                width: col.width
+                position: "middle"
+                MenuItem {
+                    x: 4
+                    width: parent.width - 8
+                    grouped: true
+                    position: "first"
+                    text: "Show hidden files"
+                    key: "Ctrl H"
+                    selected: Places.prefs.hidden
+                    onClicked: Places.set("hidden", !Places.prefs.hidden)
+                }
+                MenuItem {
+                    x: 4
+                    width: parent.width - 8
+                    grouped: true
+                    position: "last"
+                    text: "Folders first"
+                    selected: Places.prefs.foldersFirst
+                    onClicked: Places.set("foldersFirst", !Places.prefs.foldersFirst)
+                }
+            }
+            MenuGroup {
                 width: col.width
                 position: "last"
-                text: "Folders first"
-                active: Places.prefs.foldersFirst
-                onClicked: Places.set("foldersFirst", !Places.prefs.foldersFirst)
+                MenuItem {
+                    x: 4
+                    width: parent.width - 8
+                    grouped: true
+                    position: "only"
+                    icon: "keyboard"
+                    text: "Keyboard shortcuts"
+                    key: "?"
+                    onClicked: {
+                        menu.closed();
+                        menu.helpRequested();
+                    }
+                }
             }
         }
-    }
-
-    // a menu row whose check shows when it is on (an invisible check keeps the labels lined up)
-    component Check: MenuItem {
-        property bool active: false
-        icon: "check"
-        iconColor: active ? Colors.primary : "transparent"
-        Behavior on iconColor { ColorFade {} }
     }
 }

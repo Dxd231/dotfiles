@@ -32,7 +32,9 @@ Ops (Development Mode: search max 10, no recommendations/related/new releases, n
 """
 import base64
 import concurrent.futures
+import fcntl
 import hashlib
+import html
 import http.client
 import http.server
 import json
@@ -66,8 +68,13 @@ SCOPES = " ".join([
     "user-library-read", "playlist-read-private", "playlist-read-collaborative",
     "user-read-recently-played", "user-read-playback-state", "user-modify-playback-state",
     "playlist-modify-public", "playlist-modify-private",
+    # Feb 2026 library endpoints (save / remove / contains, follow) and Home's top artists and tracks
+    "user-library-modify", "user-follow-modify", "user-follow-read", "user-top-read",
 ])
 EDIT_SCOPE = "playlist-modify-private"
+LIKE_SCOPE = "user-library-modify"
+FOLLOW_SCOPE = "user-follow-modify"
+TOP_SCOPE = "user-top-read"
 
 out_lock = threading.Lock()
 tok_lock = threading.Lock()
@@ -154,7 +161,9 @@ def save_login(at, expired):
 
 
 def access_token(force=False):
-    with tok_lock:
+    # the file lock: the TV instance runs its own worker, and two refreshes at once could store a stale token
+    with tok_lock, open(AUTH + ".lock", "a") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
         auth = load(AUTH, {})
         if not auth.get("refresh_token"):
             raise ApiError("signed out", 401)
@@ -346,9 +355,15 @@ def track_of(t, pos=None):
     if t.get("is_playable") is False or t.get("is_local"):
         return None
     al = t.get("album") or {}
-    names = [a.get("name", "") for a in t.get("artists") or []]
+    raw_artists = [a for a in (t.get("artists") or []) if a]
+    names = [a.get("name", "") for a in raw_artists]
+    a0 = raw_artists[0] if raw_artists else {}
     return {"uri": t["uri"], "id": t.get("id") or "", "name": t.get("name", ""), "artists": names,
-            "artist": ", ".join(names), "album": al.get("name", ""), "albumUri": al.get("uri", ""),
+            "artist": ", ".join(names), "artistId": a0.get("id") or "", "artistUri": a0.get("uri") or "",
+            "artistName": a0.get("name") or "",
+            "artistObjs": [{"id": a.get("id") or "", "uri": a.get("uri") or "", "name": a.get("name") or ""}
+                           for a in raw_artists if a.get("id")],
+            "album": al.get("name", ""), "albumUri": al.get("uri", ""),
             "cover": cover(al.get("images")), "ms": t.get("duration_ms", 0), "kind": t.get("type", "track"),
             "pos": pos}
 
@@ -357,7 +372,7 @@ def album_of(a):
     names = [x.get("name", "") for x in a.get("artists") or []]
     return {"uri": a["uri"], "id": a.get("id") or "", "name": a.get("name", ""), "artist": ", ".join(names),
             "cover": cover(a.get("images")), "year": (a.get("release_date") or "")[:4],
-            "total": a.get("total_tracks", 0)}
+            "total": a.get("total_tracks", 0), "group": a.get("album_group") or a.get("album_type") or "album"}
 
 
 _me = [None]
@@ -374,8 +389,11 @@ def playlist_of(p):
     n = (p.get("items") or p.get("tracks") or {}).get("total", 0)
     # Development Mode only lists the tracks of playlists you own or collaborate on (others give 403);
     # they can still be played as a context
-    readable = bool(p.get("collaborative")) or (p.get("owner") or {}).get("id") == me_id()
-    return {"readable": readable, "uri": p["uri"], "id": p.get("id") or "", "name": p.get("name", ""),
+    mine = (p.get("owner") or {}).get("id") == me_id()
+    readable = bool(p.get("collaborative")) or mine
+    # `mine`: only the owner renames or deletes it; collaborators can still add, remove and move tracks
+    return {"readable": readable, "mine": mine, "desc": html.unescape(p.get("description") or ""),
+            "uri": p["uri"], "id": p.get("id") or "", "name": p.get("name", ""),
             "owner": (p.get("owner") or {}).get("display_name") or "", "cover": cover(p.get("images")), "total": n,
             "snap": p.get("snapshot_id") or ""}
 
@@ -401,10 +419,16 @@ MARKET = {"market": "from_token"}
 
 # ---- ops ----
 
-def can_edit(auth):
+def can_edit(auth, scope=EDIT_SCOPE):
     """True / False from the scopes the sign-in granted; None when they were never recorded."""
     sc = auth.get("scope")
-    return None if sc is None else EDIT_SCOPE in sc.split()
+    return None if sc is None else scope in sc.split()
+
+
+def grants(auth):
+    """What the sign-in may do, for the auth event and status."""
+    return {"canEdit": can_edit(auth), "canLike": can_edit(auth, LIKE_SCOPE),
+            "canFollow": can_edit(auth, FOLLOW_SCOPE), "canTop": can_edit(auth, TOP_SCOPE)}
 
 
 def op_status(a):
@@ -412,7 +436,7 @@ def op_status(a):
     if not auth.get("refresh_token"):
         return {"state": "waiting" if login_server[0] else "signed_out", "name": ""}
     me = call("GET", "/me")
-    return {"state": "signed_in", "name": me.get("display_name") or me.get("id") or "", "canEdit": can_edit(load(AUTH, {}))}
+    return {"state": "signed_in", "name": me.get("display_name") or me.get("id") or "", **grants(load(AUTH, {}))}
 
 
 class Callback(http.server.BaseHTTPRequestHandler):
@@ -543,13 +567,24 @@ def op_liked(a):
 
 def op_recent(a):
     res = call("GET", "/me/player/recently-played", {"limit": 50})
-    seen, items = set(), []
+    seen, items, contexts, ctx_albums = set(), [], [], {}
     for e in res.get("items") or []:
-        t = track_of(e.get("track"))
+        raw_t = e.get("track") or {}
+        t = track_of(raw_t)
         if t and t["uri"] not in seen:
             seen.add(t["uri"])
             items.append(t)
-    return {"items": settle(items)}
+        # where it was played from (playlist / album / artist), newest first: Home's "Jump back in"
+        c = (e.get("context") or {}).get("uri") or ""
+        if c and c not in contexts:
+            contexts.append(c)
+        al = raw_t.get("album") or {}
+        if c and c == al.get("uri") and c not in ctx_albums:
+            ctx_albums[c] = album_of(al)
+    settle(items)
+    if ctx_albums:
+        settle(list(ctx_albums.values()))
+    return {"items": items, "contexts": contexts, "contextAlbums": ctx_albums}
 
 
 def op_search(a):
@@ -571,8 +606,13 @@ def op_queue(a):
 
 def op_devices(a):
     res = call("GET", "/me/player/devices")
-    return {"items": [{"id": d.get("id"), "name": d.get("name"), "active": d.get("is_active", False)}
-                      for d in res.get("devices") or [] if d.get("id")]}
+    return {"items": [{
+        "id": d.get("id"),
+        "name": d.get("name") or "Unknown device",
+        "type": d.get("type") or "Computer",
+        "active": bool(d.get("is_active", False)),
+        "volume": d.get("volume_percent") if d.get("volume_percent") is not None else -1,
+    } for d in res.get("devices") or [] if d.get("id")]}
 
 
 dev_seen = {}
@@ -681,6 +721,168 @@ def op_playlist_create(a):
     return dict(playlist_of(p), total=len(uris))
 
 
+# ---- the library (Feb 2026: one set of endpoints for every kind of uri, 40 a request) ----
+
+def _chunks(uris, n=40):
+    uris = [u for u in uris or [] if u]
+    return [uris[i:i + n] for i in range(0, len(uris), n)]
+
+
+def op_library_save(a):
+    for c in _chunks(a.get("uris")):
+        call("PUT", "/me/library", {"uris": ",".join(c)})
+    return {}
+
+
+def op_library_remove(a):
+    for c in _chunks(a.get("uris")):
+        call("DELETE", "/me/library", {"uris": ",".join(c)})
+    return {}
+
+
+def op_library_contains(a):
+    """{uri: saved} for `uris`."""
+    out = {}
+    for c in _chunks(a.get("uris")):
+        res = call("GET", "/me/library/contains", {"uris": ",".join(c)})
+        if isinstance(res, list):
+            out.update(zip(c, (bool(x) for x in res)))
+    return {"saved": out}
+
+
+# ---- Home and artists ----
+
+def op_top(a):
+    """Your top artists or tracks (`type`), over `range` (short_term ~4 weeks, medium_term, long_term)."""
+    kind = "tracks" if a.get("type") == "tracks" else "artists"
+    res = call("GET", "/me/top/%s" % kind, {"time_range": a.get("range") or "short_term",
+                                            "limit": max(1, min(int(a.get("limit") or 20), 50))})
+    fn = track_of if kind == "tracks" else artist_of
+    return {"items": settle([x for x in (fn(i) for i in res.get("items") or [] if i) if x])}
+
+
+def op_artist(a):
+    r = call("GET", "/artists/%s" % a["target"])
+    out = dict(artist_of(r), cover=cover(r.get("images"), 640), genres=r.get("genres") or [])
+    return settle([out])[0]
+
+
+def _resolve_one_context(uri):
+    parts = uri.split(":")
+    if len(parts) < 3 or parts[0] != "spotify":
+        return None
+    kind, sid = parts[1], parts[2]
+    try:
+        if kind == "playlist":
+            p = call("GET", "/playlists/%s" % sid, {
+                "fields": "id,uri,name,description,collaborative,owner(id,display_name),images,snapshot_id,items(total),tracks(total)"
+            })
+            if not p or not p.get("uri"):
+                return None
+            pl = playlist_of(p)
+            return {**pl, "kind": "playlist", "sub": pl["owner"]}
+        if kind == "album":
+            al = album_of(call("GET", "/albums/%s" % sid))
+            return {**al, "kind": "album", "readable": True, "sub": al["artist"] + (" · " + al["year"] if al["year"] else "")}
+        if kind == "artist":
+            ar = artist_of(call("GET", "/artists/%s" % sid))
+            return {**ar, "kind": "artist", "readable": True, "sub": "Artist"}
+    except ApiError:
+        return None
+    return None
+
+
+def op_resolve_contexts(a):
+    """Resolve up to 8 context URIs (playlist / album / artist) into card dicts for Home's Jump back in."""
+    uris = [u for u in (a.get("uris") or []) if isinstance(u, str)][:8]
+    if not uris:
+        return {"items": {}}
+    futs = {u: fetcher.submit(_resolve_one_context, u) for u in uris}
+    out = {}
+    for u, f in futs.items():
+        try:
+            r = f.result(timeout=10)
+            if r:
+                out[u] = r
+        except Exception:
+            pass
+    if out:
+        settle(list(out.values()))
+    return {"items": out}
+
+
+def op_artist_popular(a):
+    """Dev Mode has no top tracks: the first songs a search by the artist's name finds (search ranks by
+    popularity), kept to the ones the artist is on."""
+    name = str(a.get("name") or "").replace('"', "")
+    res = call("GET", "/search", {"q": 'artist:"%s"' % name, "type": "track", "limit": 10})
+    items = []
+    for t in (res.get("tracks") or {}).get("items") or []:
+        if t and any(x.get("id") == a["target"] for x in t.get("artists") or []):
+            tr = track_of(t)
+            if tr:
+                items.append(tr)
+    return {"items": settle(items)}
+
+
+# ---- editing your playlists ----
+
+def _pl_changed(pid, snap, drop=None):
+    """Keep the duplicate-check cache in step with an edit made here."""
+    with pl_lock:
+        hit = pl_uris.get(pid)
+        if hit and snap:
+            pl_uris[pid] = (snap, hit[1] - set(drop or ()))
+
+
+def op_playlist_remove(a):
+    """Take `uris` out of playlist `target` (every copy of each)."""
+    snap = ""
+    uris = [u for u in a.get("uris") or [] if u]
+    for i in range(0, len(uris), 100):
+        snap = call("DELETE", "/playlists/%s/items" % a["target"], None,
+                    {"items": [{"uri": u} for u in uris[i:i + 100]]}).get("snapshot_id") or snap
+    _pl_changed(a["target"], snap, uris)
+    return {"snap": snap}
+
+
+def op_playlist_insert(a):
+    """Put `uris` back at `position` (an undo)."""
+    body = {"uris": [u for u in a.get("uris") or [] if u][:100]}
+    if a.get("position") is not None:
+        body["position"] = int(a["position"])
+    snap = call("POST", "/playlists/%s/items" % a["target"], None, body).get("snapshot_id") or ""
+    with pl_lock:
+        hit = pl_uris.get(a["target"])
+        if hit and snap:
+            pl_uris[a["target"]] = (snap, hit[1] | set(body["uris"]))
+    return {"snap": snap}
+
+
+def op_playlist_move(a):
+    """Move `length` rows starting at `start` to before row `before` (positions in the whole playlist)."""
+    body = {"range_start": int(a["start"]), "insert_before": int(a["before"]), "range_length": int(a.get("length") or 1)}
+    if a.get("snap"):
+        body["snapshot_id"] = a["snap"]
+    snap = call("PUT", "/playlists/%s/items" % a["target"], None, body).get("snapshot_id") or ""
+    _pl_changed(a["target"], snap)
+    return {"snap": snap}
+
+
+def op_playlist_details(a):
+    body = {k: a[k] for k in ("name", "description") if a.get(k) is not None}
+    if "name" in body:
+        body["name"] = str(body["name"])[:100]
+    call("PUT", "/playlists/%s" % a["target"], None, body)
+    return {}
+
+
+def op_playlist_delete(a):
+    """Your playlists can't be deleted, only left: it goes from your library (Spotify keeps it for a recovery)."""
+    call("DELETE", "/me/library", {"uris": a["uri"]})
+    return {}
+
+
 def op_transfer(a):
     call("PUT", "/me/player", None, {"device_ids": [device_id(a["device"])], "play": bool(a.get("play", True))})
     return {}
@@ -712,7 +914,7 @@ def main():
             auth["authorized_at"] = time.time()
             save(AUTH, auth, 0o600)
             save_login(auth["authorized_at"], False)
-    emit({"event": "auth", "state": "signed_in" if signed else "signed_out", "canEdit": can_edit(auth)})
+    emit({"event": "auth", "state": "signed_in" if signed else "signed_out", **grants(auth)})
     threading.Thread(target=prune_covers, daemon=True).start()
     for line in sys.stdin:
         line = line.strip()

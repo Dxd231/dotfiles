@@ -30,9 +30,11 @@ Scope {
         readonly property bool working: !!Capture.job && !!r && Capture.job.path === r.path
         property bool compressOpen: false
         property bool trimOpen: false
+        property bool menuOpen: false
         onRChanged: {
             compressOpen = false;
             trimOpen = false;
+            menuOpen = false;
         }
         screen: root.screenOf
 
@@ -44,20 +46,25 @@ Scope {
         WlrLayershell.layer: WlrLayer.Overlay
         WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
         visible: wanted || card.appear > 0.01
-        mask: Region { item: card }
+        mask: Region {
+            item: card
+            Region { item: win.menuOpen ? moreMenu : null }
+        }
 
         onWantedChanged: {
             if (wanted)
                 hideTimer.restart();
-            else
+            else {
                 hideTimer.stop();
+                menuOpen = false;
+            }
         }
         Connections {
             target: Capture
             function onLastChanged() {
                 if (Capture.last) {
                     hideTimer.restart();
-                    pop.restart();
+                    thumb.kickPop();
                 }
             }
         }
@@ -65,7 +72,7 @@ Scope {
             id: hideTimer
             interval: 8000
             onTriggered: {
-                if (hover.hovered || dragOut.active || win.working || win.trimOpen || win.compressOpen)
+                if (hover.hovered || dragOut.active || win.working || win.trimOpen || win.compressOpen || win.menuOpen)
                     restart();
                 else
                     Capture.dismissCard();
@@ -86,22 +93,37 @@ Scope {
             width: card.width
             height: card.height
             radius: card.radius
-            level: 3
+            // level 2 at rest, 3 on hover, 4 while the picture is dragged out
+            level: dragOut.active ? 4 : hover.hovered ? 3 : 2
             opacity: card.opacity
             scale: card.scale
             transformOrigin: Item.Bottom
         }
         Rectangle {
             id: card
-            width: 640
-            // no spring of its own: the Collapse sections inside already spring body.implicitHeight, and a
-            // second spring here lagged behind them so the content spilled out of the card
+            // as wide as what it shows (a long file name stops at 660 and elides); the compress and trim panels
+            // need the full 660. The width springs at 100 Hz, from the centre
+            readonly property real natural: Math.max(headRow.implicitWidth, actRow.implicitWidth) + 32
+            SpringValue {
+                id: cardW
+                target: win.compressOpen || win.trimOpen ? 660 : Math.max(380, Math.min(660, card.natural))
+                stiffness: 500
+                ratio: 0.85
+                Component.onCompleted: value = target
+            }
+            SpringValue {
+                id: appearS
+                target: win.wanted ? 1 : 0
+                stiffness: 380
+                ratio: 0.8
+            }
+            width: Math.round(cardW.value)
+            // no spring of its own: the Collapse sections inside already spring body.implicitHeight
             height: Math.max(0, body.implicitHeight + 32)
             anchors.horizontalCenter: parent.horizontalCenter
             radius: Motion.shapeExtraLarge
             color: Colors.surface_container_high
-            property real appear: win.wanted ? 1 : 0
-            Behavior on appear { Spring { speed: "default" } }
+            readonly property real appear: appearS.value
             y: win.height - height - 28 + (1 - appear) * 40
             opacity: Math.max(0, Math.min(1, appear * 1.6))
             scale: 0.92 + 0.08 * appear
@@ -124,16 +146,25 @@ Scope {
                 spacing: 12
 
                 RowLayout {
+                    id: headRow
                     Layout.fillWidth: true
                     spacing: 14
 
-                    // the picture swells in when a new one lands, and can be dragged out as the file
+                    // full-bleed cinema thumbnail: swells in when a new capture lands, 1.05x hover zoom, draggable
                     ClippingRectangle {
                         id: thumb
-                        property real popv: 1
-                        // 1 while it is carried away: it shrinks back and dims
-                        property real dragv: dragOut.active ? 1 : 0
-                        Behavior on dragv { Spring { speed: "fast" } }
+                        function kickPop() { popS.value = 0.72; }
+                        SpringValue { id: popS; target: 1; stiffness: 650; ratio: 0.68; Component.onCompleted: value = 1 }
+                        SpringValue { id: dragS; target: dragOut.active ? 1 : 0; stiffness: 750; ratio: 0.85 }
+                        SpringValue { id: hoverZoomS; target: thumbHover.hovered && !dragOut.active && !win.failed ? 1.05 : 1; stiffness: 520; ratio: 0.82 }
+                        SpringValue {
+                            id: thumbW
+                            target: win.r && win.r.w > 0 && win.r.h > 0 ? Math.max(96, Math.min(216, 108 * win.r.w / win.r.h)) : 148
+                            stiffness: 600
+                            ratio: 0.85
+                            Component.onCompleted: value = target
+                        }
+                        readonly property real dragv: dragS.value
                         property url dragImage
                         Drag.active: dragOut.active
                         Drag.dragType: Drag.Automatic
@@ -156,28 +187,23 @@ Scope {
                             id: thumbHover
                             cursorShape: dragOut.active ? Qt.ClosedHandCursor : dragOut.enabled ? Qt.OpenHandCursor : Qt.ArrowCursor
                         }
-                        property real w: win.r && win.r.w > 0 && win.r.h > 0 ? Math.max(72, Math.min(184, 84 * win.r.w / win.r.h)) : 120
-                        Behavior on w { Spring { speed: "fast" } }
-                        Layout.preferredWidth: Math.max(0, w)
-                        Layout.preferredHeight: 84
-                        radius: Motion.shapeLargeIncreased
+                        Layout.preferredWidth: Math.max(0, thumbW.value)
+                        Layout.preferredHeight: 108
+                        radius: Motion.shapeLarge
                         color: win.failed ? Colors.error_container : Colors.surface_container_highest
-                        scale: (0.8 + 0.2 * popv) * (1 - 0.06 * dragv)
-                        SequentialAnimation {
-                            id: pop
-                            NumberAnimation { target: thumb; property: "popv"; to: 0; duration: 1 }
-                            Spring { target: thumb; property: "popv"; to: 1; speed: "fast" }
-                        }
+                        scale: popS.value * (1 - 0.06 * dragv)
+
                         Image {
                             anchors.fill: parent
                             opacity: win.failed ? 0 : 1 - 0.4 * thumb.dragv
                             visible: opacity > 0
+                            scale: hoverZoomS.value
                             Behavior on opacity { Fade {} }
                             source: win.r && win.r.thumb ? "file://" + win.r.thumb : ""
                             fillMode: Image.PreserveAspectCrop
                             cache: false
                             asynchronous: true
-                            sourceSize.width: 400
+                            sourceSize.width: 440
                         }
                         Icon {
                             anchors.centerIn: parent
@@ -188,7 +214,7 @@ Scope {
                             name: "error"
                             color: Colors.on_error_container
                         }
-                        // a recording: a play shape over the first frame
+                        // a recording: solid primary cookie9 play medallion over the first frame
                         ShapeBadge {
                             readonly property bool on: win.video && !win.failed
                             badgeScale: on ? 1 : 0.3
@@ -196,74 +222,124 @@ Scope {
                             visible: opacity > 0
                             Behavior on opacity { Fade {} }
                             anchors.centerIn: parent
-                            width: 40
-                            height: 40
+                            width: 44
+                            height: 44
                             shapeRest: "cookie9"
-                            color: Qt.alpha(Colors.surface_container_high, 0.9)
+                            color: Colors.primary
                             Icon {
                                 anchors.centerIn: parent
                                 size: 22
                                 name: "play_arrow"
-                                color: Colors.on_surface
+                                color: Colors.on_primary
                             }
                         }
-                        // on hover: a small pill saying it can be picked up
+                        // on hover: solid secondary_container drag-out pill
                         Rectangle {
                             readonly property bool on: thumbHover.hovered && dragOut.enabled && !dragOut.active
                             anchors.right: parent.right
                             anchors.bottom: parent.bottom
-                            anchors.margins: 6
-                            width: 28
-                            height: 28
-                            radius: Motion.shapeLarge
-                            color: Qt.alpha(Colors.surface_container_high, 0.9)
+                            anchors.margins: 8
+                            width: dragPillRow.implicitWidth + 16
+                            height: 26
+                            radius: Motion.shapeFull
+                            color: Colors.secondary_container
                             opacity: on ? 1 : 0
-                            scale: on ? 1 : 0.6
+                            SpringValue { id: dragPillS; target: parent.on ? 1 : 0.65; stiffness: 700; ratio: 0.78 }
+                            scale: dragPillS.value
                             visible: opacity > 0
                             Behavior on opacity { Fade {} }
-                            Behavior on scale { Spring { speed: "fast" } }
-                            Icon {
+                            Row {
+                                id: dragPillRow
                                 anchors.centerIn: parent
-                                size: 18
-                                name: "drag_pan"
-                                color: Colors.on_surface
+                                spacing: 4
+                                Icon {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    size: 14
+                                    name: "drag_pan"
+                                    color: Colors.on_secondary_container
+                                }
+                                StyledText {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    role: "labelSmall"
+                                    emphasized: true
+                                    color: Colors.on_secondary_container
+                                    text: "Drag"
+                                }
                             }
                         }
                     }
                     ColumnLayout {
                         Layout.fillWidth: true
-                        spacing: 2
+                        Layout.alignment: Qt.AlignVCenter
+                        spacing: 6
                         StyledText {
+                            Layout.fillWidth: true
                             role: "titleMedium"
                             emphasized: true
+                            preset: "editorial"
+                            color: win.failed ? Colors.error : Colors.on_surface
                             text: win.failed ? (win.video ? "Recording failed" : "Capture failed") : win.video ? "Recording saved" : "Screenshot saved"
+                        }
+                        // solid kind / resolution / size InfoPills
+                        Flow {
+                            id: pillsFlow
+                            // sum of visible pills on one line so card.natural does not depend on Flow's
+                            // wrapped implicitWidth (which stayed wider after Compress/Trim expanded the card)
+                            readonly property real singleLineWidth: {
+                                const items = [pillKind, pillRes, pillSize, pillLabel];
+                                let w = 0, n = 0;
+                                for (const p of items) {
+                                    if (p.visible && p.implicitWidth > 0) {
+                                        w += p.implicitWidth;
+                                        n++;
+                                    }
+                                }
+                                return n > 0 ? Math.ceil(w + (n - 1) * spacing) + 2 : 0;
+                            }
+                            Layout.fillWidth: true
+                            Layout.preferredWidth: singleLineWidth
+                            spacing: 6
+                            visible: !win.failed && !!win.r
+                            InfoPill {
+                                id: pillKind
+                                container: Colors.primary_container
+                                content: Colors.on_primary_container
+                                text: win.video ? win.clock(win.r ? win.r.seconds : 0) : (win.r && win.r.label ? win.r.label : "Photo")
+                            }
+                            InfoPill {
+                                id: pillRes
+                                visible: !!win.r && win.r.w > 0
+                                container: Colors.secondary_container
+                                content: Colors.on_secondary_container
+                                text: win.r ? win.r.w + " × " + win.r.h : ""
+                            }
+                            InfoPill {
+                                id: pillSize
+                                visible: !!win.r && win.r.bytes > 0
+                                readonly property bool shrunk: !!win.r && win.r.was > 0 && win.r.was !== win.r.bytes
+                                container: shrunk ? Colors.tertiary_container : Colors.surface_container_highest
+                                content: shrunk ? Colors.on_tertiary_container : Colors.on_surface_variant
+                                text: !win.r ? "" : shrunk ? win.sizeText(win.r.was) + " → " + win.sizeText(win.r.bytes) : win.sizeText(win.r.bytes)
+                            }
+                            InfoPill {
+                                id: pillLabel
+                                visible: win.video && !!win.r && !!win.r.label
+                                container: Colors.tertiary_container
+                                content: Colors.on_tertiary_container
+                                text: win.r && win.r.label ? win.r.label : ""
+                            }
                         }
                         StyledText {
                             Layout.fillWidth: true
+                            visible: win.failed || (!!win.r && !!win.r.jobError)
                             role: "bodySmall"
-                            color: Colors.on_surface_variant
+                            color: Colors.error
                             elide: Text.ElideRight
-                            text: {
-                                const r = win.r;
-                                if (!r)
-                                    return "";
-                                if (r.error)
-                                    return r.error;
-                                const parts = [];
-                                if (r.kind === "video")
-                                    parts.push(win.clock(r.seconds));
-                                if (r.w > 0)
-                                    parts.push(r.w + " × " + r.h);
-                                parts.push(r.was > 0 && r.was !== r.bytes ? win.sizeText(r.was) + " → " + win.sizeText(r.bytes) : win.sizeText(r.bytes));
-                                if (r.label)
-                                    parts.push(r.label);
-                                if (r.jobError)
-                                    parts.push(r.jobError);
-                                return parts.join("  ·  ");
-                            }
+                            text: win.r ? (win.r.error || win.r.jobError || "") : ""
                         }
                         Collapse {
                             open: !win.failed
+                            frameSpring: true
                             Layout.fillWidth: true
                             StyledText {
                                 role: "labelSmall"
@@ -273,12 +349,32 @@ Scope {
                             }
                         }
                     }
-                    IconButton { icon: "close"; size: "xs"; onClicked: Capture.dismissCard() }
+                    // the rarer actions behind ⋮ (open, folder, delete); closing stays one click away beside it
+                    IconButton {
+                        id: moreBtn
+                        Layout.alignment: Qt.AlignTop
+                        visible: !win.failed && !!win.r && !!win.r.path
+                        icon: "more_vert"
+                        size: "xs"
+                        checkable: true
+                        checked: win.menuOpen
+                        checkedRadius: height / 2
+                        onClicked: win.menuOpen = !win.menuOpen
+                        Tooltip { text: "More" }
+                    }
+                    IconButton {
+                        Layout.alignment: Qt.AlignTop
+                        icon: "close"
+                        size: "xs"
+                        onClicked: Capture.dismissCard()
+                        Tooltip { text: "Dismiss" }
+                    }
                 }
 
                 // compressing or cutting: a wavy bar and what it is doing
                 Collapse {
                     open: win.working
+                    frameSpring: true
                     Layout.fillWidth: true
                     ColumnLayout {
                         spacing: 6
@@ -298,6 +394,7 @@ Scope {
                             }
                             RollingDigits {
                                 role: "labelLarge"
+                                preset: "clock"
                                 color: Colors.on_surface_variant
                                 text: Math.round((Capture.job ? Capture.job.pct : 0) * 100) + " %"
                             }
@@ -305,15 +402,17 @@ Scope {
                         WavyProgress {
                             Layout.fillWidth: true
                             value: Capture.job ? Capture.job.pct : 0
-                            waving: true
+                            waving: win.working && win.visible
                         }
                     }
                 }
 
                 Collapse {
                     open: !win.failed && !win.working
+                    frameSpring: true
                     Layout.fillWidth: true
                     RowLayout {
+                        id: actRow
                         spacing: 8
                         Button {
                             size: "xs"
@@ -325,6 +424,7 @@ Scope {
                         Collapse {
                             horizontal: true
                             open: !win.video
+                            frameSpring: true
                             Button {
                                 size: "xs"
                                 style: "tonal"
@@ -339,6 +439,7 @@ Scope {
                         Collapse {
                             horizontal: true
                             open: win.video
+                            frameSpring: true
                             Button {
                                 size: "xs"
                                 style: win.compressOpen ? "filled" : "tonal"
@@ -353,6 +454,7 @@ Scope {
                         Collapse {
                             horizontal: true
                             open: win.video
+                            frameSpring: true
                             Button {
                                 size: "xs"
                                 style: win.trimOpen ? "filled" : "tonal"
@@ -368,6 +470,7 @@ Scope {
                         Collapse {
                             horizontal: true
                             open: !!win.r && win.r.was > 0
+                            frameSpring: true
                             Button {
                                 size: "xs"
                                 style: "tonal"
@@ -377,15 +480,13 @@ Scope {
                             }
                         }
                         Item { Layout.fillWidth: true }
-                        IconButton { icon: "open_in_new"; style: "tonal"; size: "xs"; onClicked: Capture.openLast() }
-                        IconButton { icon: "folder_open"; style: "tonal"; size: "xs"; onClicked: Capture.folderLast() }
-                        IconButton { icon: "delete"; style: "tonal"; size: "xs"; onClicked: Capture.deleteLast() }
                     }
                 }
 
                 // how to shrink it: a smaller picture quality, or a size to fit under
                 Collapse {
                     open: win.compressOpen && win.video && !win.working
+                    frameSpring: true
                     Layout.fillWidth: true
                     RowLayout {
                         spacing: 8
@@ -415,6 +516,7 @@ Scope {
                 }
                 Collapse {
                     open: win.trimOpen && win.video && !win.working
+                    frameSpring: true
                     Layout.fillWidth: true
                     CaptureTrim {
                         path: win.r && win.r.path ? win.r.path : ""
@@ -427,6 +529,70 @@ Scope {
                             Capture.trimLast(from > 0.2 ? from : 0, to < duration - 0.2 ? to : 0, exact);
                         }
                     }
+                }
+            }
+        }
+
+        // ---- the overflow menu: grows up out of the ⋮ (the card sits at the bottom of the screen) ----
+        // androidx DropdownMenuPopup with DropdownMenuGroups: no card around it, each group its own surface
+        Column {
+            id: moreMenu
+            // where the ⋮ is, taken when the menu opens (mapToItem isn't a live binding)
+            property point at: Qt.point(0, 0)
+            Connections {
+                target: win
+                function onMenuOpenChanged() {
+                    if (win.menuOpen)
+                        moreMenu.at = moreBtn.mapToItem(win.contentItem, moreBtn.width, 0);
+                }
+            }
+            width: 200
+            spacing: 2
+            x: Math.min(win.width - width - 12, at.x - width)
+            y: Math.max(12, at.y - height - 4)
+            transformOrigin: Item.BottomRight
+            readonly property bool on: win.menuOpen && win.wanted
+            opacity: on ? 1 : 0
+            SpringValue { id: menuS; target: moreMenu.on ? 1 : 0.8; stiffness: 700; ratio: 0.78 }
+            scale: menuS.value
+            visible: opacity > 0.01
+            Behavior on opacity { Fade {} }
+
+            MenuGroup {
+                width: moreMenu.width
+                position: "first"
+                MenuItem {
+                    x: 4
+                    width: parent.width - 8
+                    grouped: true
+                    position: "first"
+                    icon: "open_in_new"
+                    text: "Open"
+                    onClicked: { win.menuOpen = false; Capture.openLast(); }
+                }
+                MenuItem {
+                    x: 4
+                    width: parent.width - 8
+                    grouped: true
+                    position: "last"
+                    icon: "folder_open"
+                    text: "Show in folder"
+                    onClicked: { win.menuOpen = false; Capture.folderLast(); }
+                }
+            }
+            MenuGroup {
+                width: moreMenu.width
+                position: "last"
+                MenuItem {
+                    x: 4
+                    width: parent.width - 8
+                    grouped: true
+                    // a lone item: MenuDefaults.standaloneItemShape = the middle (extra small) shape
+                    position: "middle"
+                    icon: "delete"
+                    tone: "error"
+                    text: "Delete"
+                    onClicked: { win.menuOpen = false; Capture.deleteLast(); }
                 }
             }
         }
@@ -466,24 +632,25 @@ Scope {
                 shapeRest: "softBurst"
                 shapeActive: "sunny"
                 active: Capture.count % 2 === 0
-                color: Capture.mode === "video" ? Colors.error_container : Colors.primary_container
-                scale: countdown.on ? 1 : 0
-                Behavior on scale { Spring { speed: "default" } }
+                color: Capture.mode === "video" ? Colors.error : Colors.primary
+                SpringValue { id: countS; target: countdown.on ? 1 : 0; stiffness: 380; ratio: 0.75 }
+                scale: Math.max(0, countS.value)
                 RollingDigits {
                     anchors.centerIn: parent
                     role: "displayLarge"
+                    preset: "hero"
                     text: String(Math.max(0, Capture.count))
-                    color: Capture.mode === "video" ? Colors.on_error_container : Colors.on_primary_container
+                    color: Capture.mode === "video" ? Colors.on_error : Colors.on_primary
                 }
             }
             Rectangle {
                 id: hint
                 anchors.horizontalCenter: parent.horizontalCenter
                 y: 180
-                height: 28
+                height: 30
                 width: hintText.implicitWidth + 24
-                radius: Motion.shapeMedium
-                color: Colors.surface_container_high
+                radius: Motion.shapeFull
+                color: Colors.surface_container_highest
                 opacity: countdown.on ? 1 : 0
                 Behavior on opacity { Fade {} }
                 StyledText {
@@ -491,7 +658,7 @@ Scope {
                     anchors.centerIn: parent
                     role: "labelMedium"
                     emphasized: true
-                    color: Colors.on_surface_variant
+                    color: Colors.on_surface
                     text: "Click to cancel"
                 }
             }
@@ -519,9 +686,9 @@ Scope {
         WlrLayershell.namespace: "quickshell:captureframe"
         WlrLayershell.layer: WlrLayer.Overlay
         WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
-        // the brackets spring in and out toward their corners (always away from the recorded area)
-        property real k: Capture.hasRegionFrame ? 1 : 0
-        Behavior on k { Spring { speed: "default" } }
+        // the brackets spring in and out toward their corners at 100 Hz (always away from the recorded area)
+        SpringValue { id: frameK; target: Capture.hasRegionFrame ? 1 : 0; stiffness: 380; ratio: 0.8 }
+        readonly property real k: frameK.value
         visible: Capture.hasRegionFrame || k > 0.01
         mask: Region {}
 
@@ -539,7 +706,7 @@ Scope {
                 Behavior on opacity { Fade {} }
                 transform: Scale { origin.x: corner.cx; origin.y: corner.cy; xScale: Math.max(0, frame.k); yScale: Math.max(0, frame.k) }
                 SequentialAnimation on opacity {
-                    running: Capture.hasRegionFrame && !Capture.recPaused
+                    running: Capture.hasRegionFrame && !Capture.recPaused && frame.visible
                     loops: Animation.Infinite
                     NumberAnimation { to: 0.5; duration: 900; easing.type: Easing.InOutSine }
                     NumberAnimation { to: 1; duration: 900; easing.type: Easing.InOutSine }
@@ -550,7 +717,7 @@ Scope {
                     y: corner.cy + (corner.atBottom ? 4 : -10)
                     width: 36
                     height: 6
-                    radius: 3
+                    radius: Motion.shapeFull
                     color: Colors.error
                 }
                 Rectangle {
@@ -558,7 +725,7 @@ Scope {
                     y: corner.cy + (corner.atBottom ? -26 : -10)
                     width: 6
                     height: 36
-                    radius: 3
+                    radius: Motion.shapeFull
                     color: Colors.error
                 }
             }

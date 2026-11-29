@@ -24,6 +24,10 @@ Singleton {
     property bool offline: false
     // the sign-in lets this app change playlists; null = not known yet (a sign-in from before it recorded its scopes)
     property var canEdit: null
+    // the same for saving to your library (Liked Songs), following artists, and Home's top artists / tracks
+    property var canLike: null
+    property var canFollow: null
+    property var canTop: null
     // raised for one-off calls (sign-in from IPC); the overlay's `open` counts as wanting it too
     property bool want: false
     // the full-screen player (Modules/SpotifyView.qml) is showing
@@ -204,6 +208,12 @@ Singleton {
         playlists = []; albums = []; liked = []; recent = [];
         queueNow = null; queueItems = [];
         searchResults = { tracks: [], albums: [], artists: [] };
+        likedSet = ({});
+        followedSet = ({});
+        savedAlbums = ({});
+        devices = [];
+        artist = { uri: "", id: "", name: "", cover: "", genres: [], popular: [], albums: [], singles: [], loading: false, popularLoading: false, albumsLoading: false };
+        home = { topArtists: [], topTracks: [], jumpBackIn: [], loading: false, topDenied: false, fetchedAt: 0 };
     }
 
     // per list ("playlists" | "albums" | "liked" | "recent"): a page is on its way, and how many there are in all
@@ -227,6 +237,10 @@ Singleton {
             sp._set("busy", prop, false);
             if (prop === "playlists")
                 d.items = sp._counted(d.items);
+            if (prop === "liked")
+                d.items = sp._likedIn(d.items);
+            if (prop === "albums")
+                sp._albumsIn(d.items);
             const old = sp[prop];
             let next = d.next !== undefined ? d.next : d.items.length;
             if (offset > 0) {
@@ -277,7 +291,7 @@ Singleton {
     }
     // fresh playlists arrived: the open one's track list follows if it changed (its snapshot moved)
     function _playlistsIn(old) {
-        if (detail.kind !== "playlist" || detail.loading)
+        if (detail.kind !== "playlist" || detail.loading || _editBusy)
             return;
         const was = old.find(p => p.uri === detail.uri);
         const now = playlists.find(p => p.uri === detail.uri);
@@ -333,7 +347,7 @@ Singleton {
             sp.detail = { uri: d0.uri, kind: d0.kind, id: d0.id, items: items, loading: false, busy: false, total: total, next: next };
             // the track list is read fresh, while the playlists list lags a write by seconds: its count wins
             const e = sp._expect[d0.uri];
-            if (d0.kind === "playlist" && !(e && Date.now() < e.until && total < e.total)
+            if (d0.kind === "playlist" && !(e && Date.now() < e.until && total !== e.total)
                     && sp.playlists.some(p => p.uri === d0.uri && p.total !== total))
                 sp.playlists = sp.playlists.map(p => p.uri === d0.uri ? Object.assign({}, p, { total: total }) : p);
         }, (m, c) => {
@@ -419,6 +433,173 @@ Singleton {
             if (fn) fn(d);
         }, (m, c) => sp._editFail(m, c, errFn));
     }
+    // ---- editing your playlists ----
+    // The open sheet changes at once; the worker answers each request on its own thread, so edits go out one at a
+    // time, in order (two quick Alt+↓ must reach Spotify in the order pressed). Once they have all landed the sheet
+    // is read again. Positions (`pos`) count the greyed-out tracks the sheet hides, as Spotify's do.
+    // Emitted just before `detail` changes, so the sheet's index rows follow the same edit (remove / insert / move);
+    // "gone": the open playlist was deleted.
+    signal detailEdit(string kind, int from, int to)
+    property var _edits: []
+    property bool _editing: false
+    readonly property bool _editBusy: _editing || _edits.length > 0
+    function _edit(op, args, ok, fail) {
+        _edits = _edits.concat([{ op: op, args: args, ok: ok, fail: fail }]);
+        _nextEdit();
+    }
+    function _nextEdit() {
+        if (_editing || _edits.length === 0)
+            return;
+        const e = _edits[0];
+        _edits = _edits.slice(1);
+        _editing = true;
+        request(e.op, e.args, d => {
+            sp._editing = false;
+            sp._ok();
+            if (e.ok) e.ok(d);
+            sp._nextEdit();
+            if (!sp._editBusy)
+                editSettleTimer.restart();
+        }, (m, c) => {
+            sp._editing = false;
+            if (e.fail) e.fail(m, c);
+            sp._nextEdit();
+            if (!sp._editBusy)
+                editSettleTimer.restart();
+        });
+    }
+    // after the last edit: the sheet and the counts from Spotify again (an edit that failed is undone this way too)
+    Timer {
+        id: editSettleTimer
+        interval: 1500
+        onTriggered: {
+            if (sp._editBusy)
+                return;
+            if (sp.detail.kind === "playlist")
+                sp.refreshDetail();
+            sp.refreshPlaylists(0);
+        }
+    }
+    function _recount(uri, total) {
+        playlists = playlists.map(p => p.uri === uri ? Object.assign({}, p, { total: total }) : p);
+        _set("_expect", uri, { total: total, until: Date.now() + 60000 });
+    }
+    function _editLost(uri, m, c, errFn) {
+        _set("_expect", uri, { total: -1, until: 0 });
+        _editFail(m, c, errFn);
+    }
+    // take the track at `index` of the open playlist out (Spotify takes every copy of it): fn(track, copies)
+    function removeFromPlaylist(pl, index, fn, errFn) {
+        const d = detail;
+        const t = d.items[index];
+        if (!t || d.uri !== pl.uri || d.kind !== "playlist")
+            return;
+        const gone = d.items.filter(x => x.uri === t.uri);
+        const below = p => gone.filter(g => g.pos < p).length;
+        for (let i = d.items.length - 1; i >= 0; i--)
+            if (d.items[i].uri === t.uri)
+                detailEdit("remove", i, i);
+        const items = d.items.filter(x => x.uri !== t.uri).map(x => Object.assign({}, x, { pos: x.pos - below(x.pos) }));
+        detail = Object.assign({}, d, { items: items, total: d.total - gone.length, next: d.next - below(d.next) });
+        _recount(pl.uri, detail.total);
+        _edit("playlist_remove", { target: pl.id, uris: [t.uri] }, () => {
+            if (fn) fn(t, gone.length);
+        }, (m, c) => sp._editLost(pl.uri, m, c, errFn));
+    }
+    // put a track back at playlist position `pos` (Undo)
+    function insertIntoPlaylist(pl, t, pos, fn, errFn) {
+        const d = detail;
+        if (d.uri === pl.uri && d.kind === "playlist") {
+            let i = d.items.findIndex(x => x.pos >= pos);
+            if (i < 0)
+                i = d.items.length;
+            // past the loaded pages it comes with them
+            if (i < d.items.length || d.next >= d.total) {
+                detailEdit("insert", i, i);
+                const items = d.items.map(x => x.pos >= pos ? Object.assign({}, x, { pos: x.pos + 1 }) : x);
+                items.splice(i, 0, Object.assign({}, t, { pos: pos }));
+                detail = Object.assign({}, d, { items: items, total: d.total + 1, next: d.next + (pos <= d.next ? 1 : 0) });
+            }
+        }
+        const p = playlists.find(q => q.uri === pl.uri);
+        if (p)
+            _recount(pl.uri, p.total + 1);
+        _edit("playlist_insert", { target: pl.id, uris: [t.uri], position: pos }, () => {
+            if (fn) fn();
+        }, (m, c) => sp._editLost(pl.uri, m, c, errFn));
+    }
+    // move the open playlist's track at `from` to `to` (sheet indexes)
+    function moveInPlaylist(pl, from, to, errFn) {
+        const d = detail;
+        const n = d.items.length;
+        if (d.uri !== pl.uri || d.kind !== "playlist" || from === to || from < 0 || to < 0 || from >= n || to >= n)
+            return;
+        const a = d.items[from].pos, b = d.items[to].pos;
+        let before;
+        let items;
+        if (to > from) {
+            // lands where `to` was; everything between moves up one
+            before = b + 1;
+            items = d.items.map(x => x.pos > a && x.pos <= b ? Object.assign({}, x, { pos: x.pos - 1 }) : x);
+        } else {
+            before = b;
+            items = d.items.map(x => x.pos >= b && x.pos < a ? Object.assign({}, x, { pos: x.pos + 1 }) : x);
+        }
+        const moved = Object.assign({}, items[from], { pos: b });
+        items.splice(from, 1);
+        items.splice(to, 0, moved);
+        detailEdit("move", from, to);
+        detail = Object.assign({}, d, { items: items });
+        _edit("playlist_move", { target: pl.id, start: a, before: before }, null, (m, c) => sp._editLost(pl.uri, m, c, errFn));
+    }
+    // rename / describe one of your playlists
+    function editPlaylist(pl, name, desc, fn, errFn) {
+        const was = playlists.find(p => p.uri === pl.uri);
+        playlists = playlists.map(p => p.uri === pl.uri ? Object.assign({}, p, { name: name, desc: desc }) : p);
+        _edit("playlist_details", { target: pl.id, name: name, description: desc }, () => {
+            if (fn) fn();
+        }, (m, c) => {
+            if (was)
+                sp.playlists = sp.playlists.map(p => p.uri === pl.uri ? was : p);
+            sp._editFail(m, c, errFn);
+        });
+    }
+    // delete one of your playlists (or leave someone else's): it goes from your library; `restorePlaylist` brings it back
+    function deletePlaylist(pl, fn, errFn) {
+        const i = playlists.findIndex(p => p.uri === pl.uri);
+        const was = i >= 0 ? playlists[i] : null;
+        if (detail.uri === pl.uri)
+            detailEdit("gone", 0, 0);
+        playlists = playlists.filter(p => p.uri !== pl.uri);
+        if (was) {
+            _set("totals", "playlists", Math.max(0, (totals.playlists || 0) - 1));
+            if (nexts.playlists)
+                _set("nexts", "playlists", Math.max(0, nexts.playlists - 1));
+        }
+        _edit("playlist_delete", { uri: pl.uri }, () => {
+            if (fn) fn(was, i);
+        }, (m, c) => {
+            sp.refreshPlaylists(0);
+            sp._editFail(m, c, errFn);
+        });
+    }
+    function restorePlaylist(was, at, fn, errFn) {
+        if (!was)
+            return;
+        const list = playlists.filter(p => p.uri !== was.uri);
+        list.splice(Math.max(0, Math.min(at, list.length)), 0, was);
+        playlists = list;
+        _set("totals", "playlists", (totals.playlists || 0) + 1);
+        if (nexts.playlists)
+            _set("nexts", "playlists", nexts.playlists + 1);
+        _edit("library_save", { uris: [was.uri] }, () => {
+            if (fn) fn();
+        }, (m, c) => {
+            sp.refreshPlaylists(0);
+            sp._editFail(m, c, errFn);
+        });
+    }
+
     // a 403 on a write is the old sign-in's missing playlist scopes
     function _editFail(m, c, errFn) {
         if (c === 403)
@@ -447,7 +628,7 @@ Singleton {
         let left = false;
         const out = items.map(p => {
             const e = _expect[p.uri];
-            if (!e || now > e.until || p.total >= e.total)
+            if (!e || now > e.until || p.total === e.total)
                 return p;
             left = true;
             return Object.assign({}, p, { total: e.total });
@@ -460,7 +641,7 @@ Singleton {
         id: grewTimer
         interval: 1500
         onTriggered: {
-            if (sp.detail.uri === sp._grewUri)
+            if (sp.detail.uri === sp._grewUri && !sp._editBusy)
                 sp.refreshDetail();
             sp.refreshPlaylists(0);
         }
@@ -478,8 +659,459 @@ Singleton {
         running: sp.open && sp.signedIn
         onTriggered: sp.refreshPlaylists(30000)
     }
+    // ---- Liked Songs ----
+    // uri -> true / false, as far as asked (`checkLiked`) or changed here; kept across closes (it's small)
+    property var likedSet: ({})
+    property var _likeAsk: []
+    // ask which of `uris` are liked; calls within a moment go out together
+    function checkLiked(uris) {
+        if (!signedIn)
+            return;
+        const fresh = (uris || []).filter(u => u && u.indexOf("spotify:track:") === 0 && likedSet[u] === undefined
+            && _likeAsk.indexOf(u) < 0);
+        if (fresh.length === 0)
+            return;
+        _likeAsk = _likeAsk.concat(fresh);
+        likeAskTimer.restart();
+    }
+    Timer {
+        id: likeAskTimer
+        interval: 250
+        onTriggered: {
+            const ask = sp._likeAsk.slice(0, 200);
+            sp._likeAsk = sp._likeAsk.slice(200);
+            if (sp._likeAsk.length > 0)
+                restart();
+            sp.request("library_contains", { uris: ask }, d => {
+                sp.likedSet = Object.assign({}, sp.likedSet, d.saved);
+            }, () => {});
+        }
+    }
+    // the playing song is always known
+    Connections {
+        target: Soloist
+        function onTrackUriChanged() {
+            if (Soloist.trackUri !== "")
+                sp.checkLiked([Soloist.trackUri]);
+        }
+    }
+    onSignedInChanged: if (signedIn && Soloist.trackUri !== "") checkLiked([Soloist.trackUri])
+    // save (`on`) or remove a track; `track` is a row object ({uri, name, artist, cover, ms, ...}) or a bare uri.
+    // The heart and Liked follow at once; a failure puts them back. fn() / errFn(message, code) as usual.
+    function setLiked(track, on, fn, errFn) {
+        const uri = typeof track === "string" ? track : track && track.uri;
+        if (!uri)
+            return;
+        const t = _trackOf(uri) || (typeof track === "string" ? { uri: uri } : track);
+        const was = likedSet[t.uri];
+        _likedLocal(t, on);
+        request(on ? "library_save" : "library_remove", { uris: [t.uri] }, () => {
+            sp._ok();
+            likedLateTimer.restart();
+            if (fn) fn();
+        }, (m, c) => {
+            sp._likedLocal(t, !!was);
+            if (c === 403)
+                sp.canLike = false;
+            else
+                sp._fail(m, c);
+            if (errFn) errFn(m, c);
+        });
+    }
+    // a full track row (as the worker sends them) for a uri, from whichever list has it
+    function _trackOf(uri) {
+        const lists = [recent, detail.items || [], searchResults.tracks || [], queueItems, liked,
+            artist.popular || [], home.topTracks || []];
+        for (const l of lists) {
+            const t = l.find(x => x && x.uri === uri && x.artist !== undefined);
+            if (t)
+                return t;
+        }
+        return queueNow && queueNow.uri === uri ? queueNow : null;
+    }
+    // uri -> until (ms): removed here, so a Liked read that still lags the write leaves it out
+    property var _unliked: ({})
+    function _likedIn(items) {
+        const now = Date.now();
+        const out = items.filter(x => !(_unliked[x.uri] > now));
+        const ls = Object.assign({}, likedSet);
+        out.forEach(x => ls[x.uri] = true);
+        likedSet = ls;
+        return out;
+    }
+    function _likedLocal(t, on) {
+        _set("likedSet", t.uri, on);
+        _set("_unliked", t.uri, on ? 0 : Date.now() + 60000);
+        const has = liked.some(x => x.uri === t.uri);
+        if (on && !has && t.artist !== undefined && fetchedAt.liked) {
+            liked = [t].concat(liked);
+            _set("totals", "liked", (totals.liked || 0) + 1);
+            if (nexts.liked)
+                _set("nexts", "liked", nexts.liked + 1);
+        } else if (!on && has) {
+            liked = liked.filter(x => x.uri !== t.uri);
+            _set("totals", "liked", Math.max(0, (totals.liked || 0) - 1));
+            if (nexts.liked)
+                _set("nexts", "liked", Math.max(0, nexts.liked - 1));
+        }
+    }
+    // a bare-uri like (from the Now page) has no row to show yet: the first page comes again once the write has landed
+    Timer {
+        id: likedLateTimer
+        interval: 1500
+        onTriggered: if (sp.fetchedAt.liked) sp._list("liked", "liked", 0, true)
+    }
+
+    // ---- Artist page + Follow ----
+    // uri -> true / false for saved albums (unified /me/library endpoints)
+    property var savedAlbums: ({})
+    function _albumsIn(items) {
+        if (!items || items.length === 0)
+            return;
+        const sa = Object.assign({}, savedAlbums);
+        for (const a of items)
+            if (a && a.uri)
+                sa[a.uri] = true;
+        savedAlbums = sa;
+    }
+    function checkAlbumSaved(uris) {
+        if (!signedIn)
+            return;
+        const fresh = (uris || []).filter(u => u && u.indexOf("spotify:album:") === 0 && savedAlbums[u] === undefined);
+        if (fresh.length === 0)
+            return;
+        request("library_contains", { uris: fresh }, d => {
+            sp.savedAlbums = Object.assign({}, sp.savedAlbums, d.saved);
+        }, () => {});
+    }
+    function setAlbumSaved(album, on, fn, errFn) {
+        const uri = typeof album === "string" ? album : album && album.uri;
+        if (!uri || uri.indexOf("spotify:album:") !== 0)
+            return;
+        const was = savedAlbums[uri];
+        _set("savedAlbums", uri, !!on);
+        const has = albums.some(a => a.uri === uri);
+        if (on && !has && typeof album === "object" && album.name && fetchedAt.albums) {
+            albums = [album].concat(albums);
+            _set("totals", "albums", (totals.albums || 0) + 1);
+            if (nexts.albums)
+                _set("nexts", "albums", nexts.albums + 1);
+        } else if (!on && has) {
+            albums = albums.filter(a => a.uri !== uri);
+            _set("totals", "albums", Math.max(0, (totals.albums || 0) - 1));
+            if (nexts.albums)
+                _set("nexts", "albums", Math.max(0, nexts.albums - 1));
+        }
+        request(on ? "library_save" : "library_remove", { uris: [uri] }, () => {
+            sp._ok();
+            if (fn) fn();
+        }, (m, c) => {
+            sp._set("savedAlbums", uri, !!was);
+            if (sp.fetchedAt.albums)
+                sp._list("albums", "albums", 0, true);
+            if (c === 403)
+                sp.canLike = false;
+            else
+                sp._fail(m, c);
+            if (errFn) errFn(m, c);
+        });
+    }
+
+    // uri -> true / false for followed artists (uses Feb 2026 unified /me/library endpoints)
+    property var followedSet: ({})
+    function checkFollowed(uris) {
+        if (!signedIn)
+            return;
+        const fresh = (uris || []).filter(u => u && u.indexOf("spotify:artist:") === 0 && followedSet[u] === undefined);
+        if (fresh.length === 0)
+            return;
+        request("library_contains", { uris: fresh }, d => {
+            sp.followedSet = Object.assign({}, sp.followedSet, d.saved);
+        }, () => {});
+    }
+    function setFollowed(uri, on, fn, errFn) {
+        if (!uri || uri.indexOf("spotify:artist:") !== 0)
+            return;
+        const was = followedSet[uri];
+        _set("followedSet", uri, on);
+        request(on ? "library_save" : "library_remove", { uris: [uri] }, () => {
+            sp._ok();
+            if (fn) fn();
+        }, (m, c) => {
+            sp._set("followedSet", uri, !!was);
+            if (c === 403)
+                sp.canFollow = false;
+            else
+                sp._fail(m, c);
+            if (errFn) errFn(m, c);
+        });
+    }
+
+    property var artist: ({ uri: "", id: "", name: "", cover: "", genres: [], popular: [], albums: [], singles: [],
+                            loading: false, popularLoading: false, albumsLoading: false })
+    property int _artistGen: 0
+    function openArtist(id, uri, name, cover) {
+        const aid = id || (uri && uri.indexOf("spotify:artist:") === 0 ? uri.slice(15) : "");
+        const auri = uri || (aid ? "spotify:artist:" + aid : "");
+        if (!aid)
+            return;
+        const gen = ++_artistGen;
+        artist = { uri: auri, id: aid, name: name || "", cover: cover || "", genres: [], popular: [], albums: [], singles: [],
+                   loading: true, popularLoading: true, albumsLoading: true };
+        checkFollowed([auri]);
+
+        function fetchPopular(artistName) {
+            if (!artistName) {
+                if (gen === sp._artistGen)
+                    sp.artist = Object.assign({}, sp.artist, { popularLoading: false });
+                return;
+            }
+            sp.request("artist_popular", { target: aid, name: artistName }, d => {
+                if (gen !== sp._artistGen)
+                    return;
+                sp._ok();
+                const items = d.items || [];
+                sp.artist = Object.assign({}, sp.artist, { popular: items, popularLoading: false });
+                sp.checkLiked(items.map(t => t.uri));
+            }, (m, c) => {
+                if (gen !== sp._artistGen)
+                    return;
+                sp.artist = Object.assign({}, sp.artist, { popularLoading: false });
+                sp._fail(m, c);
+            });
+        }
+
+        if (name)
+            fetchPopular(name);
+
+        request("artist", { target: aid }, d => {
+            if (gen !== sp._artistGen)
+                return;
+            sp._ok();
+            const resolvedName = d.name || sp.artist.name;
+            sp.artist = Object.assign({}, sp.artist, {
+                name: resolvedName,
+                cover: d.cover || sp.artist.cover,
+                genres: d.genres || [],
+                loading: false
+            });
+            if (!name)
+                fetchPopular(resolvedName);
+        }, (m, c) => {
+            if (gen !== sp._artistGen)
+                return;
+            sp.artist = Object.assign({}, sp.artist, { loading: false });
+            if (!name)
+                sp.artist = Object.assign({}, sp.artist, { popularLoading: false });
+            sp._fail(m, c);
+        });
+
+        request("artist_albums", { target: aid }, d => {
+            if (gen !== sp._artistGen)
+                return;
+            sp._ok();
+            const all = d.items || [];
+            const albums = all.filter(x => x.group !== "single");
+            const singles = all.filter(x => x.group === "single");
+            sp.artist = Object.assign({}, sp.artist, { albums: albums, singles: singles, albumsLoading: false });
+        }, (m, c) => {
+            if (gen !== sp._artistGen)
+                return;
+            sp.artist = Object.assign({}, sp.artist, { albumsLoading: false });
+            sp._fail(m, c);
+        });
+    }
+
+    // ---- Home page (Jump back in, Top artists, On repeat, Recently played) ----
+    property var home: ({ topArtists: [], topTracks: [], jumpBackIn: [], loading: false, topDenied: false, fetchedAt: 0 })
+    property int _homeGen: 0
+    readonly property int homeRefreshMs: 600000
+    function loadHome(force) {
+        if (!signedIn)
+            return;
+        if (!force && home.fetchedAt > 0 && Date.now() - home.fetchedAt < homeRefreshMs)
+            return;
+        const gen = ++_homeGen;
+        home = Object.assign({}, home, { loading: true });
+        let left = 3;
+        function step() {
+            if (gen !== sp._homeGen)
+                return;
+            if (--left <= 0)
+                sp.home = Object.assign({}, sp.home, { loading: false, fetchedAt: Date.now() });
+        }
+
+        request("top", { type: "artists", range: "short_term", limit: 12 }, d => {
+            if (gen !== sp._homeGen)
+                return;
+            sp._ok();
+            sp.home = Object.assign({}, sp.home, { topArtists: d.items || [], topDenied: false });
+            step();
+        }, (m, c) => {
+            if (gen !== sp._homeGen)
+                return;
+            if (c === 403) {
+                sp.canTop = false;
+                sp.home = Object.assign({}, sp.home, { topDenied: true });
+            } else {
+                sp._fail(m, c);
+            }
+            step();
+        });
+
+        request("top", { type: "tracks", range: "short_term", limit: 10 }, d => {
+            if (gen !== sp._homeGen)
+                return;
+            sp._ok();
+            const items = d.items || [];
+            sp.home = Object.assign({}, sp.home, { topTracks: items, topDenied: false });
+            sp.checkLiked(items.map(t => t.uri));
+            step();
+        }, (m, c) => {
+            if (gen !== sp._homeGen)
+                return;
+            if (c === 403) {
+                sp.canTop = false;
+                sp.home = Object.assign({}, sp.home, { topDenied: true });
+            } else {
+                sp._fail(m, c);
+            }
+            step();
+        });
+
+        request("recent", { limit: 50, offset: 0 }, d => {
+            if (gen !== sp._homeGen)
+                return;
+            sp._ok();
+            const items = d.items || [];
+            sp.recent = items;
+            sp._set("fetchedAt", "recent", Date.now());
+            sp._set("totals", "recent", items.length);
+            sp._set("nexts", "recent", items.length);
+            sp.checkLiked(items.slice(0, 10).map(t => t.uri));
+
+            const ctxUris = (d.contexts || []).filter(u =>
+                u && (u.indexOf("spotify:playlist:") === 0 || u.indexOf("spotify:album:") === 0 || u.indexOf("spotify:artist:") === 0)
+            ).slice(0, 8);
+            const ctxAlbums = d.contextAlbums || {};
+            const known = {};
+            const missing = [];
+            for (const u of ctxUris) {
+                if (ctxAlbums[u]) {
+                    const al = ctxAlbums[u];
+                    known[u] = Object.assign({}, al, { kind: "album", readable: true,
+                        sub: al.artist + (al.year ? " · " + al.year : "") });
+                    continue;
+                }
+                const pl = sp.playlists.find(p => p.uri === u);
+                if (pl) {
+                    known[u] = Object.assign({}, pl, { kind: "playlist", sub: pl.owner });
+                    continue;
+                }
+                const al = sp.albums.find(a => a.uri === u);
+                if (al) {
+                    known[u] = Object.assign({}, al, { kind: "album", readable: true,
+                        sub: al.artist + (al.year ? " · " + al.year : "") });
+                    continue;
+                }
+                missing.push(u);
+            }
+            const applyJump = extra => {
+                if (gen !== sp._homeGen)
+                    return;
+                const map = Object.assign({}, known, extra || {});
+                const cards = ctxUris.map(u => map[u]).filter(x => !!x);
+                sp.home = Object.assign({}, sp.home, { jumpBackIn: cards });
+            };
+            if (missing.length > 0) {
+                applyJump(null);
+                sp.request("resolve_contexts", { uris: missing }, r => {
+                    applyJump(r.items || {});
+                    step();
+                }, () => step());
+            } else {
+                applyJump(null);
+                step();
+            }
+        }, (m, c) => {
+            if (gen !== sp._homeGen)
+                return;
+            sp._fail(m, c);
+            step();
+        });
+    }
+
+    // ---- Connect devices + context resolution ----
+    property var devices: []
+    property bool devicesLoading: false
+    function loadDevices() {
+        if (!signedIn)
+            return;
+        devicesLoading = true;
+        request("devices", {}, d => {
+            sp.devicesLoading = false;
+            sp._ok();
+            sp.devices = d.items || [];
+        }, (m, c) => {
+            sp.devicesLoading = false;
+            sp._fail(m, c);
+        });
+    }
+    function transferTo(deviceId, play, fn, errFn) {
+        if (!deviceId)
+            return;
+        request("transfer", { device: deviceId, play: play !== false }, () => {
+            sp._ok();
+            sp.devices = sp.devices.map(d => Object.assign({}, d, { active: d.id === deviceId || d.name === deviceId }));
+            if (fn) fn();
+        }, (m, c) => {
+            sp._fail(m, c);
+            if (errFn) errFn(m, c);
+        });
+    }
     function transferHere() {
-        request("transfer", { device: device, play: true }, sp._ok, sp._fail);
+        transferTo(device, true);
+    }
+
+    // resolve a single playlist/album/artist URI (e.g. clicking the context pill on Now Playing) and pass its card object to fn(item)
+    function resolveContext(uri, fallbackName, fn) {
+        if (!uri || !fn)
+            return;
+        const parts = uri.split(":");
+        if (parts.length < 3 || parts[0] !== "spotify")
+            return;
+        const kind = parts[1], sid = parts[2];
+        if (kind === "playlist") {
+            const p = playlists.find(x => x.uri === uri);
+            if (p) {
+                fn({ uri: p.uri, sid: p.id, name: p.name, sub: (p.owner ? p.owner + " · " : "") + p.total + (p.total === 1 ? " song" : " songs"),
+                     cover: p.cover || "", kind: "playlist", readable: p.readable !== false });
+                return;
+            }
+        } else if (kind === "album") {
+            const a = albums.find(x => x.uri === uri);
+            if (a) {
+                fn({ uri: a.uri, sid: a.id, name: a.name, sub: a.artist + (a.year ? " · " + a.year : ""),
+                     cover: a.cover || "", kind: "album", readable: true });
+                return;
+            }
+        }
+        if (!signedIn) {
+            fn({ uri: uri, sid: sid, name: fallbackName || "", sub: "", cover: "", kind: kind, readable: true });
+            return;
+        }
+        request("resolve_contexts", { uris: [uri] }, d => {
+            const r = d && d.items ? d.items[uri] : null;
+            if (r) {
+                fn({ uri: r.uri || uri, sid: r.id || sid, name: r.name || fallbackName || "",
+                     sub: r.sub || r.owner || r.artist || "", cover: r.cover || "",
+                     kind: r.kind || kind, readable: r.readable !== false });
+            } else {
+                fn({ uri: uri, sid: sid, name: fallbackName || "", sub: "", cover: "", kind: kind, readable: true });
+            }
+        }, () => {
+            fn({ uri: uri, sid: sid, name: fallbackName || "", sub: "", cover: "", kind: kind, readable: true });
+        });
     }
 
     function show() {
@@ -516,6 +1148,9 @@ Singleton {
         queueNow = null; queueItems = [];
         searchResults = { tracks: [], albums: [], artists: [] };
         detail = { uri: "", kind: "", id: "", items: [], loading: false, busy: false, total: 0, next: 0 };
+        artist = { uri: "", id: "", name: "", cover: "", genres: [], popular: [], albums: [], singles: [], loading: false, popularLoading: false, albumsLoading: false };
+        home = { topArtists: [], topTracks: [], jumpBackIn: [], loading: false, topDenied: false, fetchedAt: 0 };
+        devices = [];
         fetchedAt = ({});
     }
 
@@ -539,6 +1174,12 @@ Singleton {
                     sp.authState = m.state;
                     if (m.canEdit !== undefined)
                         sp.canEdit = m.canEdit;
+                    if (m.canLike !== undefined)
+                        sp.canLike = m.canLike;
+                    if (m.canFollow !== undefined)
+                        sp.canFollow = m.canFollow;
+                    if (m.canTop !== undefined)
+                        sp.canTop = m.canTop;
                     loginFile.reload();
                     if (m.name !== undefined && m.name !== "")
                         sp.userName = m.name;
@@ -569,6 +1210,10 @@ Singleton {
                 sp.searching = false;
                 if (sp.detail.loading)
                     sp.detail = { uri: sp.detail.uri, items: [], loading: false };
+                if (sp.artist.loading || sp.artist.popularLoading || sp.artist.albumsLoading)
+                    sp.artist = Object.assign({}, sp.artist, { loading: false, popularLoading: false, albumsLoading: false });
+                if (sp.home.loading)
+                    sp.home = Object.assign({}, sp.home, { loading: false });
             }
         }
     }
@@ -635,5 +1280,14 @@ Singleton {
         function open(): void { sp.show(); }
         function close(): void { sp.open = false; }
         function toggle(): void { if (sp.open) sp.open = false; else sp.show(); }
+        // for the TV instance (Soloist stays the one player): a context uri with an offset (index or track uri),
+        // or comma-separated track uris starting at `offset`
+        function play(target: string, offset: string): void {
+            const n = /^\d+$/.test(offset) ? Number(offset) : offset;
+            if (target.indexOf(",") >= 0 || target.startsWith("spotify:track:"))
+                sp.playUris(target.split(","), Number(n) || 0);
+            else
+                sp.playContext(target, offset === "" ? 0 : n, null);
+        }
     }
 }

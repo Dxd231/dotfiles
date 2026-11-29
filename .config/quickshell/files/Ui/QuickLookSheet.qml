@@ -4,8 +4,9 @@ import qs
 import qs.Components
 import qs.Services
 import "Format.js" as Format
+import "../Components/FileKind.js" as FileKind
 
-// Quick Look (Space) as an M3 basic dialog (docs/m3e.md "Dialogs"; M3 has no viewer, and full-screen dialogs
+// Quick Look (Space) as an M3 basic dialog (docs/m3e/components.md "Dialogs"; M3 has no viewer, and full-screen dialogs
 // are for compact windows only): a 32 % scrim, then a surface_container_high container, 28 corners, at most
 // 560 wide, 24 padding; the name as the headline (headlineSmall), kind · size · date as supporting text, the
 // item itself (Components/FilePreview, the same body as the shell's Quick Look) and the actions as text
@@ -23,9 +24,18 @@ Item {
     readonly property var f: peek.ready ? peek.facts : null
     readonly property bool gone: !!f && !f.exists
     readonly property string name: peek.path.slice(peek.path.lastIndexOf("/") + 1)
-    readonly property string meta: !f ? " " : gone ? "Moved or deleted"
-        : [Format.kindName(f.kind), f.dir ? (f.count === 1 ? "1 item" : f.count + " items") : Format.size(f.size), Format.date(f.mtime)]
-            .concat(f.width ? [f.width + " × " + f.height] : []).filter(x => x !== "").join("  ·  ")
+    readonly property string kind: f ? f.kind : peek.kind
+    readonly property color kindBg: gone ? Colors.error_container
+        : (kind === "image" || kind === "video" || kind === "audio") ? Colors.tertiary_container
+        : (kind === "folder" || kind === "archive") ? Colors.primary_container
+        : Colors.secondary_container
+    readonly property color kindFg: gone ? Colors.on_error_container
+        : (kind === "image" || kind === "video" || kind === "audio") ? Colors.on_tertiary_container
+        : (kind === "folder" || kind === "archive") ? Colors.on_primary_container
+        : Colors.on_secondary_container
+    readonly property string sizeChip: !f || gone ? "" : f.dir ? (f.count === 1 ? "1 item" : f.count + " items") : Format.size(f.size)
+    readonly property string dimsChip: !f || gone || !f.width ? "" : f.width + " × " + f.height
+    readonly property string dateChip: !f || gone ? "" : Format.date(f.mtime)
 
     // open springs out (expressive default), close folds back quicker without overshoot
     SpringValue {
@@ -111,25 +121,66 @@ Item {
                 anchors.margins: 24
                 spacing: 0
 
-                // ---- headline and supporting text
-                ColumnLayout {
+                // ---- kind-coded header + solid InfoPill row
+                RowLayout {
                     id: head
                     Layout.fillWidth: true
-                    spacing: 16
+                    spacing: 12
                     opacity: preview.swap
                     transform: Translate { y: (1 - preview.swap) * 6 }
-                    StyledText {
-                        Layout.fillWidth: true
-                        role: "headlineSmall"
-                        elide: Text.ElideMiddle
-                        color: Colors.on_surface
-                        text: sheet.name
+
+                    ShapeBadge {
+                        Layout.preferredWidth: 44
+                        Layout.preferredHeight: 44
+                        shapeRest: "cookie9"
+                        color: sheet.kindBg
+                        Icon {
+                            anchors.centerIn: parent
+                            size: 22
+                            name: sheet.gone ? "error" : FileKind.glyph(sheet.kind)
+                            color: sheet.kindFg
+                        }
                     }
-                    SwapText {
+
+                    ColumnLayout {
                         Layout.fillWidth: true
-                        role: "bodyMedium"
-                        color: sheet.gone ? Colors.error : Colors.on_surface_variant
-                        value: sheet.meta
+                        spacing: 6
+                        StyledText {
+                            Layout.fillWidth: true
+                            role: "headlineSmall"
+                            preset: "editorial"
+                            emphasized: true
+                            elide: Text.ElideMiddle
+                            color: Colors.on_surface
+                            text: sheet.name
+                        }
+                        Flow {
+                            Layout.fillWidth: true
+                            spacing: 6
+                            InfoPill {
+                                text: sheet.gone ? "Moved or deleted" : Format.kindName(sheet.kind)
+                                container: sheet.kindBg
+                                content: sheet.kindFg
+                            }
+                            InfoPill {
+                                visible: sheet.sizeChip !== ""
+                                text: sheet.sizeChip
+                                container: Colors.secondary_container
+                                content: Colors.on_secondary_container
+                            }
+                            InfoPill {
+                                visible: sheet.dimsChip !== ""
+                                text: sheet.dimsChip
+                                container: Colors.tertiary_container
+                                content: Colors.on_tertiary_container
+                            }
+                            InfoPill {
+                                visible: sheet.dateChip !== ""
+                                text: sheet.dateChip
+                                container: Colors.surface_container_highest
+                                content: Colors.on_surface_variant
+                            }
+                        }
                     }
                 }
 
@@ -169,20 +220,21 @@ Item {
                     }
                 }
 
-                // ---- actions: text buttons on the trailing edge, 8 apart, the confirming one last
+                // ---- actions: tonal Close + filled Open trailing
                 RowLayout {
                     id: actions
-                    Layout.topMargin: 24
+                    Layout.topMargin: 20
                     Layout.fillWidth: true
                     spacing: 8
                     Item { Layout.fillWidth: true }
                     Button {
-                        style: "text"
+                        style: "tonal"
                         text: "Close"
                         onClicked: sheet.closeRequested()
                     }
                     Button {
-                        style: "text"
+                        style: "filled"
+                        icon: "open_in_new"
                         text: "Open"
                         enabled: !sheet.gone
                         onClicked: sheet.openRequested()

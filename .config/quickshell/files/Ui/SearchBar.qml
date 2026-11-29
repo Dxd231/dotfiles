@@ -86,7 +86,7 @@ Item {
     Clickable {
         anchors.fill: parent
         restRadius: height / 2
-        color: Colors.surface_container_highest
+        color: Colors.surface_container_high
         contentColor: Colors.on_surface_variant
         opacity: bar._folded ? 1 : 0
         visible: opacity > 0.01
@@ -98,6 +98,7 @@ Item {
             size: 20
             color: Colors.on_surface_variant
         }
+        Tooltip { text: "Search"; keys: "Ctrl F"; below: true }
     }
 
     // the tab changed or the query was set from outside: the field shows this tab's

@@ -97,7 +97,7 @@ Item {
         y: root.padTop - 6
         width: 2
         height: root.height - root.padTop - root.padBottom + 12
-        radius: 1
+        radius: Motion.shapeFull
         color: Qt.alpha(root.labelColor, 0.3)
     }
     Rectangle {
@@ -106,7 +106,7 @@ Item {
         y: visible ? root._hi[root.nowIndex].y - height / 2 : 0
         width: 10
         height: 10
-        radius: 5
+        radius: Motion.shapeFull
         color: root.maxColor
     }
     Rectangle {
@@ -115,7 +115,7 @@ Item {
         y: visible ? root._lo[root.nowIndex].y - height / 2 : 0
         width: 10
         height: 10
-        radius: 5
+        radius: Motion.shapeFull
         color: root.minColor
     }
 

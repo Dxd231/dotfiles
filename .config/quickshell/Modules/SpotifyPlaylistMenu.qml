@@ -5,7 +5,10 @@ import qs.Components
 import qs.Services
 
 // The Spotify player's track menu, playlist picker and toast (one layer over every page of Modules/SpotifyView.qml).
-//  - menuFor(): right-click on a track row: a small connected menu, Add to queue / Add to playlist….
+//  - menuFor(): right-click on a track row: a small connected menu, Add to queue / Add to playlist… / Like song, and
+//    in your own playlist Remove from playlist (opts.remove). playlistMenuFor(): right-click on a playlist card,
+//    Edit details (your own) / Delete playlist (or Remove from library for someone else's).
+//  - editDetails(): the name + description card for one of your playlists.
 //  - pickFor(): the playlist picker, a floating card of your own playlists (the ones Spotify lets this app change):
 //    a filter field once there are many, New playlist (named after the track or album, Enter makes it), and the
 //    list. A pick adds through Services/Spotify; tracks already in the playlist are left out and the toast offers
@@ -20,8 +23,13 @@ Item {
     // where the toast sits above the bottom (the library's now-playing pill)
     property real bottomGap: 32
 
-    // "" | "menu" | "picker"
+    // "" | "menu" | "picker" | "details"
     property string mode: ""
+    // the menu's rows ({id, text, icon, key}), set as it opens; `opts.remove` = the sheet's remove for this track
+    property var rows: []
+    property var opts: ({})
+    // the playlist the menu or the details card is about
+    property var playlist: null
     readonly property bool open: mode !== ""
     // the menu's track, and what the picker adds
     property var track: ({ uri: "", name: "" })
@@ -45,10 +53,25 @@ Item {
         at = item ? item.mapToItem(pm, x, y) : Qt.point(width / 2 - 170, height / 2 - 200);
     }
     // a track row was right-clicked at (x, y) in `item`
-    function menuFor(uri, name, item, x, y) {
+    function menuFor(uri, name, item, x, y, options) {
         if (!uri)
             return;
         track = { uri: uri, name: name };
+        opts = options || {};
+        const tInfo = opts.artistId ? opts : (Spotify._trackOf(uri) || {});
+        if (tInfo.artistId)
+            opts = Object.assign({}, opts, { artistId: tInfo.artistId, artistUri: tInfo.artistUri || ("spotify:artist:" + tInfo.artistId), artistName: tInfo.artistName || tInfo.artist || "" });
+        const r = [
+            { id: "queue", text: "Add to queue", icon: "queue_music", key: "⇧ Enter" },
+            { id: "playlist", text: "Add to playlist…", icon: "playlist_add", key: "A" },
+            { id: "like", text: "Like song", icon: "favorite", key: "L" }
+        ];
+        if (opts.artistId)
+            r.push({ id: "artist", text: "Go to artist", icon: "person" });
+        if (opts.remove)
+            r.push({ id: "remove", text: "Remove from playlist", icon: "delete", key: "Del" });
+        rows = r;
+        Spotify.checkLiked([uri]);
         _place(item, x, y);
         mode = "menu";
     }
@@ -65,6 +88,107 @@ Item {
         else if (mode !== "menu")    // from the menu: the picker takes its place
             _place(null);
         _openPicker();
+    }
+    // a playlist card was right-clicked: `p` is the playlist ({uri, id, name, mine, desc, ...})
+    function playlistMenuFor(p, item, x, y) {
+        if (!p)
+            return;
+        playlist = p;
+        opts = {};
+        track = { uri: "", name: "" };
+        const r = [];
+        if (p.mine)
+            r.push({ id: "edit", text: "Edit details", icon: "edit", key: "E" });
+        r.push({ id: "delete", text: p.mine ? "Delete playlist" : "Remove from library", icon: "delete", key: "Del" });
+        rows = r;
+        _place(item, x, y);
+        mode = "menu";
+    }
+    function _menuDo(id) {
+        const t = track;
+        if (id === "queue") {
+            close();
+            queue(t.uri, t.name);
+        } else if (id === "like") {
+            close();
+            like(t.uri, t.name);
+        } else if (id === "playlist") {
+            pickFor([t.uri], t.name, null);
+        } else if (id === "artist") {
+            const a = opts;
+            close();
+            if (a.artistId)
+                pm.view.openArtist(a.artistId, a.artistUri, a.artistName, "");
+        } else if (id === "remove") {
+            const fn = opts.remove;
+            close();
+            if (fn) fn();
+        } else if (id === "edit") {
+            editDetails(playlist, null);
+        } else if (id === "delete") {
+            close();
+            deletePlaylist(playlist);
+        }
+    }
+    // a 403: the sign-in from before playlist editing
+    function _editFailed(m, c) {
+        if (c === 403)
+            say("edit", "Sign in again to edit playlists", "Sign in", () => Spotify.login());
+        else
+            say("edit", "Couldn't change the playlist");
+    }
+    function deletePlaylist(p) {
+        if (!p)
+            return;
+        Spotify.deletePlaylist(p, (was, at) => {
+            say("delete", (p.mine ? "Deleted · " : "Removed · ") + p.name, "Undo", () => Spotify.restorePlaylist(was, at, null, pm._editFailed));
+        }, pm._editFailed);
+    }
+    // ---- the details card: name and description of one of your playlists ----
+    function editDetails(p, item) {
+        if (!p || !p.mine)
+            return;
+        playlist = p;
+        nameEdit.text = p.name || "";
+        descEdit.text = p.desc || "";
+        if (item)
+            _place(item, 0, item.height + 8);
+        else if (mode !== "menu")
+            _place(null);
+        mode = "details";
+        Qt.callLater(() => nameEdit.forceActiveFocus());
+    }
+    // ---- create a brand-new playlist from Library's "+ New playlist" button ----
+    function createNew(item) {
+        playlist = null;
+        nameEdit.text = "";
+        descEdit.text = "";
+        if (item)
+            _place(item, item.width - 340, item.height + 8);
+        else
+            _place(null);
+        mode = "details";
+        Qt.callLater(() => nameEdit.forceActiveFocus());
+    }
+    function saveDetails() {
+        const p = playlist;
+        const name = nameEdit.text.trim();
+        const desc = descEdit.text.trim();
+        if (name === "")
+            return;
+        close();
+        if (!p) {
+            Spotify.createPlaylist(name, [], d => {
+                if (desc !== "")
+                    Spotify.editPlaylist(d, name, desc);
+                pm.say("playlist_add", "Created · " + name);
+                pm.view.openContext({ uri: d.uri, sid: d.id, name: d.name, sub: "", cover: d.cover || "", kind: "playlist", readable: true });
+            }, pm._editFailed);
+            return;
+        }
+        if (name === p.name && desc === (p.desc || ""))
+            return;
+        Spotify.editPlaylist(p, name, desc, () => say("edit", "Saved · " + name), pm._editFailed);
     }
     function _openPicker() {
         filter.text = "";
@@ -158,9 +282,16 @@ Item {
             return true;
         }
         if (mode === "menu") {
-            if (k === Qt.Key_A)
-                pickFor([track.uri], track.name, null);
+            const byKey = { [Qt.Key_A]: "playlist", [Qt.Key_L]: "like", [Qt.Key_Delete]: rows.some(r => r.id === "remove") ? "remove" : "delete",
+                [Qt.Key_E]: "edit" };
+            const id = byKey[k];
+            if (id && rows.some(r => r.id === id))
+                _menuDo(id);
             return true;
+        }
+        if (mode === "details") {
+            // the fields take typing; Enter in a field saves (their onAccepted)
+            return false;
         }
         if (naming)
             return false;
@@ -188,57 +319,90 @@ Item {
     }
 
     // ================================================================ the right-click menu
-    Rectangle {
+    Item {
         id: menuCard
         readonly property bool up: pm.mode === "menu"
-        width: 248
-        height: menuCol.implicitHeight + 16
+        readonly property var normalRows: pm.rows.filter(r => r.id !== "remove" && r.id !== "delete")
+        readonly property var dangerRows: pm.rows.filter(r => r.id === "remove" || r.id === "delete")
+        readonly property bool hasBoth: normalRows.length > 0 && dangerRows.length > 0
+        width: 292
+        height: menuCol.implicitHeight
         x: Math.max(16, Math.min(pm.at.x, pm.width - width - 16))
         y: Math.max(16, Math.min(pm.at.y, pm.height - height - 16))
-        radius: Motion.shapeLarge
-        color: pm.view.container
         transformOrigin: Item.TopLeft
         opacity: up ? 1 : 0
-        scale: up ? 1 : 0.9
+        SpringValue {
+            id: menuScaleSv
+            target: menuCard.up ? 1 : 0.9
+            stiffness: 800
+            ratio: 0.6
+            epsilon: 0.002
+            Component.onCompleted: jump(target)
+        }
+        scale: menuScaleSv.value
         Behavior on opacity { Fade {} }
-        Behavior on scale { Spring { speed: "fast" } }
         visible: opacity > 0.01
+
         MouseArea {
             anchors.fill: parent
             acceptedButtons: Qt.AllButtons
         }
+
         Column {
             id: menuCol
-            x: 8
-            y: 8
-            width: parent.width - 16
+            width: parent.width
             spacing: 2
-            Repeater {
-                model: [
-                    { id: "queue", text: "Add to queue", icon: "queue_music", key: "⇧ Enter" },
-                    { id: "playlist", text: "Add to playlist…", icon: "playlist_add", key: "A" }
-                ]
-                MenuItem {
-                    id: entry
-                    required property var modelData
-                    required property int index
-                    width: menuCol.width
-                    text: modelData.text
-                    icon: modelData.icon
-                    key: modelData.key
-                    position: index === 0 ? "first" : "last"
-                    color: Qt.alpha(pm.view.ink, 0.06)
-                    contentColor: pm.view.textOnContainer
-                    iconColor: pm.view.accent
-                    Appear { shown: menuCard.up; delay: entry.index * 18; lift: 6; from: 0.96 }
-                    onClicked: {
-                        const t = pm.track;
-                        if (modelData.id === "queue") {
-                            pm.close();
-                            pm.queue(t.uri, t.name);
-                        } else {
-                            pm.pickFor([t.uri], t.name, null);
-                        }
+
+            MenuGroup {
+                visible: menuCard.normalRows.length > 0
+                width: parent.width
+                position: menuCard.hasBoth ? "first" : "only"
+                containerColor: pm.view.container
+
+                Repeater {
+                    id: normalRep
+                    model: menuCard.normalRows
+                    MenuItem {
+                        id: entry
+                        required property var modelData
+                        required property int index
+                        width: menuCol.width
+                        grouped: true
+                        readonly property bool unlike: modelData.id === "like" && Spotify.likedSet[pm.track.uri] === true
+                        text: unlike ? "Unlike song" : modelData.text
+                        icon: modelData.icon
+                        key: modelData.key
+                        position: normalRep.count === 1 ? "only" : index === 0 ? "first" : index === normalRep.count - 1 ? "last" : "middle"
+                        contentColor: pm.view.textOnContainer
+                        iconColor: pm.view.accent
+                        Appear { shown: menuCard.up; delay: entry.index * 18; lift: 6; from: 0.96 }
+                        onClicked: pm._menuDo(modelData.id)
+                    }
+                }
+            }
+
+            MenuGroup {
+                visible: menuCard.dangerRows.length > 0
+                width: parent.width
+                position: menuCard.hasBoth ? "last" : "only"
+                containerColor: pm.view.container
+
+                Repeater {
+                    id: dangerRep
+                    model: menuCard.dangerRows
+                    MenuItem {
+                        id: dEntry
+                        required property var modelData
+                        required property int index
+                        width: menuCol.width
+                        grouped: true
+                        tone: "error"
+                        text: modelData.text
+                        icon: modelData.icon
+                        key: modelData.key
+                        position: dangerRep.count === 1 ? "only" : index === 0 ? "first" : index === dangerRep.count - 1 ? "last" : "middle"
+                        Appear { shown: menuCard.up; delay: (menuCard.normalRows.length + dEntry.index) * 18; lift: 6; from: 0.96 }
+                        onClicked: pm._menuDo(modelData.id)
                     }
                 }
             }
@@ -248,6 +412,23 @@ Item {
     function queue(uri, name) {
         Spotify.addToQueue(uri);
         say("queue_music", "Queued · " + name);
+    }
+    // save a song to Liked Songs, or take it out (with an Undo); an old sign-in without the scope says so
+    function like(uri, name) {
+        if (!uri)
+            return;
+        if (Spotify.canLike === false) {
+            say("favorite", "Sign in again to save songs", "Sign in", () => Spotify.login());
+            return;
+        }
+        const on = !Spotify.likedSet[uri];
+        const fail = (m, c) => c === 403 ? say("favorite", "Sign in again to save songs", "Sign in", () => Spotify.login())
+            : say("favorite", "Couldn't change Liked Songs");
+        Spotify.setLiked(uri, on, null, fail);
+        if (on)
+            say("favorite", "Saved to Liked Songs · " + name);
+        else
+            say("favorite", "Removed from Liked Songs · " + name, "Undo", () => Spotify.setLiked(uri, true, null, fail));
     }
 
     // ================================================================ the playlist picker
@@ -415,6 +596,7 @@ Item {
                     Behavior on opacity { Fade {} }
                     Behavior on scale { Spring { speed: "fast" } }
                     onClicked: pm.create(nameField.text)
+                    Tooltip { text: "Create playlist"; keys: "Enter" }
                     LoadingIndicator {
                         anchors.centerIn: parent
                         width: 24
@@ -542,6 +724,105 @@ Item {
         }
     }
 
+    // ================================================================ details: a playlist's name and description
+    Rectangle {
+        id: details
+        readonly property bool up: pm.mode === "details"
+        width: 360
+        height: detCol.implicitHeight + 40
+        x: Math.max(16, Math.min(pm.at.x, pm.width - width - 16))
+        y: Math.max(16, Math.min(pm.at.y, pm.height - height - 16))
+        radius: Motion.shapeExtraLarge
+        color: pm.view.container
+        transformOrigin: Item.TopLeft
+        opacity: up ? 1 : 0
+        scale: up ? 1 : 0.92
+        Behavior on opacity { Fade { speed: "default" } }
+        Behavior on scale { Spring { speed: "default" } }
+        visible: opacity > 0.01
+        MouseArea {
+            anchors.fill: parent
+            acceptedButtons: Qt.AllButtons
+        }
+        Column {
+            id: detCol
+            x: 20
+            y: 20
+            width: parent.width - 40
+            spacing: 12
+            StyledText {
+                role: "titleLarge"
+                emphasized: true
+                color: pm.view.textOnContainer
+                text: pm.playlist ? "Edit details" : "New playlist"
+                Appear { shown: details.up; delay: 30 }
+            }
+            TextField {
+                id: nameEdit
+                width: parent.width
+                label: "Name"
+                color: Qt.alpha(pm.view.ink, 0.08)
+                inkColor: pm.view.textOnContainer
+                inkDimColor: Qt.alpha(pm.view.textOnContainer, 0.7)
+                accentColor: pm.view.accent
+                textOnAccentColor: pm.view.textOnAccent
+                Appear { shown: details.up; delay: 60 }
+                input.Keys.onPressed: ev => {
+                    if (ev.key === Qt.Key_Escape)
+                        ev.accepted = pm.handleKey(ev);
+                    else if (ev.key === Qt.Key_Tab) {
+                        descEdit.forceActiveFocus();
+                        ev.accepted = true;
+                    }
+                }
+                onAccepted: pm.saveDetails()
+            }
+            TextField {
+                id: descEdit
+                width: parent.width
+                label: "Description"
+                color: Qt.alpha(pm.view.ink, 0.08)
+                inkColor: pm.view.textOnContainer
+                inkDimColor: Qt.alpha(pm.view.textOnContainer, 0.7)
+                accentColor: pm.view.accent
+                textOnAccentColor: pm.view.textOnAccent
+                Appear { shown: details.up; delay: 90 }
+                input.Keys.onPressed: ev => {
+                    if (ev.key === Qt.Key_Escape)
+                        ev.accepted = pm.handleKey(ev);
+                    else if (ev.key === Qt.Key_Backtab) {
+                        nameEdit.forceActiveFocus();
+                        ev.accepted = true;
+                    }
+                }
+                onAccepted: pm.saveDetails()
+            }
+            // one filled action; Cancel is a text button
+            Item {
+                width: parent.width
+                height: saveBtn.height
+                Appear { shown: details.up; delay: 120 }
+                Button {
+                    anchors.right: saveBtn.left
+                    anchors.rightMargin: 8
+                    style: "text"
+                    text: "Cancel"
+                    contentColor: pm.view.accent
+                    onClicked: pm.close()
+                }
+                Button {
+                    id: saveBtn
+                    anchors.right: parent.right
+                    text: pm.playlist ? "Save" : "Create"
+                    enabled: nameEdit.text.trim() !== ""
+                    color: pm.view.accent
+                    contentColor: pm.view.textOnAccent
+                    onClicked: pm.saveDetails()
+                }
+            }
+        }
+    }
+
     // ================================================================ toast: Queued / Added / Already in, one action
     property string toastIcon: ""
     property string toastText: ""
@@ -569,10 +850,19 @@ Item {
         Behavior on scale { Spring { speed: "fast" } }
         visible: opacity > 0.01
         height: 48
-        width: Math.min(pm.width * 0.7, toastRow.implicitWidth + (actBtn.visible ? 28 : 40))
+        // left pad 20 | icon 20 | 8 | label | right: 20 bare, or 8 + Undo + 8 (a button sits closer to the edge).
+        // The width springs, so nothing may hang off its target size: the action rides the pill's live right
+        // edge and the label sits in a clipped box between, so a growing pill reveals the words (docs/m3e/README.md,
+        // "Sizing a pill around its content"; this toast spilled twice)
+        readonly property bool hasAction: pm.toastAction !== ""
+        readonly property real cap: pm.width * 0.7
+        readonly property real endPad: hasAction ? 8 + actBtn.implicitWidth + 8 : 20
+        readonly property real labelMax: cap - 48 - endPad
+        width: Math.min(cap, 48 + Math.min(toastLabel.implicitWidth, labelMax) + endPad)
         Behavior on width { Spring {} }
         radius: height / 2
         color: pm.view.accent
+        clip: true
         Timer {
             id: toastTimer
             interval: 1800
@@ -582,20 +872,24 @@ Item {
         HoverHandler {
             onHoveredChanged: hovered ? toastTimer.stop() : toastTimer.restart()
         }
-        Row {
-            id: toastRow
+        Icon {
             anchors.verticalCenter: parent.verticalCenter
             x: 20
-            spacing: 8
-            Icon {
-                anchors.verticalCenter: parent.verticalCenter
-                name: pm.toastIcon
-                size: 20
-                color: pm.view.textOnAccent
-            }
+            name: pm.toastIcon
+            size: 20
+            color: pm.view.textOnAccent
+        }
+        Item {
+            anchors.left: parent.left
+            anchors.leftMargin: 48
+            anchors.right: parent.right
+            anchors.rightMargin: toast.endPad
+            height: parent.height
+            clip: true
             SwapText {
+                id: toastLabel
                 anchors.verticalCenter: parent.verticalCenter
-                width: Math.min(implicitWidth, pm.width * 0.7 - 80 - (actBtn.visible ? actBtn.width + 8 : 0))
+                width: Math.min(implicitWidth, toast.labelMax)
                 role: "labelLarge"
                 emphasized: true
                 jp: true
@@ -603,20 +897,27 @@ Item {
                 color: pm.view.textOnAccent
                 value: pm.toastText
             }
-            Button {
-                id: actBtn
-                anchors.verticalCenter: parent.verticalCenter
-                visible: pm.toastAction !== ""
-                size: "xs"
-                text: pm.toastAction
-                color: pm.view.textOnAccent
-                contentColor: pm.view.accent
-                onClicked: {
-                    const fn = pm._toastFn;
-                    pm.toastUp = false;
-                    if (fn)
-                        fn();
-                }
+        }
+        Button {
+            id: actBtn
+            anchors.right: parent.right
+            anchors.rightMargin: 8
+            anchors.verticalCenter: parent.verticalCenter
+            opacity: toast.hasAction ? 1 : 0
+            scale: toast.hasAction ? 1 : 0.6
+            Behavior on opacity { Fade {} }
+            Behavior on scale { Spring { speed: "fast" } }
+            visible: opacity > 0.01
+            enabled: toast.hasAction
+            size: "xs"
+            text: pm.toastAction
+            color: pm.view.textOnAccent
+            contentColor: pm.view.accent
+            onClicked: {
+                const fn = pm._toastFn;
+                pm.toastUp = false;
+                if (fn)
+                    fn();
             }
         }
     }

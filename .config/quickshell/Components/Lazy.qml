@@ -2,16 +2,16 @@ import QtQuick
 import Quickshell
 import qs.Services
 
-// Builds a rarely-open view only while it is wanted, and frees it `keepMs` after it closes (quick reopens stay
-// built). A view built in the same frame its service flag turns true runs its onActiveChanged setup mid-build,
-// before its children are complete, and its Behaviors start at the open value with no entrance. So it opens on
-// `live` instead: false while it is being built, true one turn of the event loop later. Bind it to the view's `armed`:
+// Builds a rarely-open view on first use and keeps it alive by default (`keepMs: 0`; set `keepMs > 0` to free it
+// after it closes). A view built in the same frame its service flag turns true runs its onActiveChanged setup
+// mid-build, before its children are complete, and its Behaviors start at the open value with no entrance. So it
+// opens on `live` instead: false while it is being built, true one turn of the event loop later. Bind it to `armed`:
 //     Lazy { id: x; want: Service.open; SomeView { armed: x.live } }
 LazyLoader {
     id: root
 
     property bool want: false
-    property int keepMs: 120000         // also covers the exit animation, which runs after `want` drops
+    property int keepMs: 0              // 0 = keep once built; > 0 = free this long after close (must cover exit animation)
     readonly property bool live: want && _built
 
     property bool _keep: false
@@ -22,7 +22,7 @@ LazyLoader {
         if (want) {
             _keep = true;
             _drop.stop();
-        } else {
+        } else if (keepMs > 0) {
             _drop.restart();
         }
     }
@@ -40,7 +40,7 @@ LazyLoader {
     }
     // held in a property: a child would be taken as the loader's component
     property Timer _drop: Timer {
-        interval: root.keepMs
+        interval: Math.max(1, root.keepMs)
         onTriggered: root._keep = false
     }
 }

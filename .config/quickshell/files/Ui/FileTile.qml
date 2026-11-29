@@ -5,7 +5,7 @@ import "Format.js" as Format
 
 // One item in the icon grid: a big square preview (the thumbnail, or a kind-coloured well with its glyph)
 // over the name and a quiet detail line. Siblings share one shape. Hover is a state layer plus a small
-// lift; the focused selected tile sits on the grid's gliding secondary_container fill, the other selected
+// lift; the focused selected tile sits on the grid's fade+grow secondary_container fill, the other selected
 // ones fade in a fill of their own, and with two or more selected each wears a check badge (M3 checked card:
 // check icon + colour). Hover and selection step the corners up, a press squeezes them and sinks.
 Item {
@@ -34,11 +34,12 @@ Item {
     property string badge: ""
     // a hover button under the badge ("Read"); it emits actionTriggered
     property string action: ""
-    // the tile's corner (the state layer's), stepping with the state (docs/m3e.md "Cards / image tiles"):
-    // rest 20, hovered or selected 28, a press squeezes it to 16 (pressed wins over the rest)
-    readonly property real cornerRadius: hit.pressed ? Motion.shapeLarge : selected || dropping || hit.containsMouse ? Motion.shapeExtraLarge : Motion.shapeLargeIncreased
+    // the tile's corner (the state layer's), stepping dramatically with the state:
+    // rest 20, hovered or selected 32, a press squeezes it to 16 (pressed wins over the rest)
+    readonly property real cornerRadius: hit.pressed ? Motion.shapeLarge : selected || dropping || hit.containsMouse ? Motion.shapeExtraLargeIncreased : Motion.shapeLargeIncreased
     // the picture nests one step down from the tile
-    readonly property real pictureRadius: cornerRadius >= Motion.shapeExtraLarge ? Motion.shapeLargeIncreased : cornerRadius >= Motion.shapeLargeIncreased ? Motion.shapeLarge : Motion.shapeMedium
+    readonly property real pictureRadius: cornerRadius >= Motion.shapeExtraLargeIncreased ? Motion.shapeExtraLarge : cornerRadius >= Motion.shapeLargeIncreased ? Motion.shapeLarge : Motion.shapeMedium
+    z: dropping ? 4 : hit.containsMouse ? 3 : selected ? 2 : 0
     // left press / release-without-drag, with the keyboard modifiers held
     signal pressed(int modifiers)
     signal clicked(int modifiers)
@@ -51,6 +52,29 @@ Item {
     signal actionTriggered()
     signal renamed(string text)
     signal renameCancelled()
+
+    // a fresh listing feeding in (Tab.feeding): each tile arriving fades and rises into place, so the folder
+    // fills from the top as the slices land
+    property bool entering: false
+    property real _in: 1
+    opacity: _in
+    transform: Translate { y: (1 - tile._in) * 16 }
+    NumberAnimation {
+        id: arrive
+        target: tile
+        property: "_in"
+        from: 0
+        to: 1
+        duration: Motion.medium2
+        easing.type: Easing.BezierSpline
+        easing.bezierCurve: Motion.emphasizedDecelerate
+    }
+    function _arrive() {
+        if (entering)
+            arrive.restart();
+    }
+    onEntryChanged: _arrive()
+    Component.onCompleted: _arrive()
 
     Rectangle {
         id: body
@@ -68,9 +92,9 @@ Item {
         // hover lifts, a press sinks
         SpringValue {
             id: lift
-            target: tile.dropping ? 1.05 : hit.pressed ? 0.97 : hit.containsMouse ? 1.02 : 1
-            stiffness: 800
-            ratio: 0.6
+            target: tile.dropping ? 1.07 : hit.pressed ? 0.96 : hit.containsMouse ? 1.05 : 1
+            stiffness: 750
+            ratio: 0.56
             epsilon: 0.001
         }
         scale: lift.value
@@ -81,6 +105,12 @@ Item {
             hovered: hit.containsMouse
             pressed: hit.pressed
             tint: tile.selected ? Colors.on_secondary_container : Colors.on_surface
+        }
+
+        Elevation {
+            anchors.fill: preview
+            level: tile.entry.kind === "folder" && !tile.cover ? 0 : (hit.containsMouse || tile.dropping ? 2 : 0)
+            radius: preview.radius
         }
 
         Thumb {
@@ -99,44 +129,48 @@ Item {
             glyphSize: Math.round(Math.min(width, height) * 0.36)
             opacity: tile.entry.hidden ? 0.55 : 1
 
-            // selected among several: a check badge in the leading corner, popping in on a spring
-            Rectangle {
+            // selected among several: a cookie9 ShapeBadge check medallion popping in on a spring
+            ShapeBadge {
                 id: check
                 x: 8
                 y: 8
-                width: 28
-                height: 28
-                radius: width / 2
+                width: 30
+                height: 30
+                shapeRest: "cookie9"
+                shapeActive: "cookie9"
+                calmRest: false
+                ownHover: false
                 color: Colors.primary
                 readonly property bool on: tile.selected && tile.multi
                 SpringValue {
                     id: pop
                     target: check.on ? 1 : 0
-                    stiffness: 900
-                    ratio: 0.6
+                    stiffness: 850
+                    ratio: 0.55
                     epsilon: 0.002
                 }
+                turn: (1 - pop.value) * -45
                 scale: pop.value
                 opacity: Math.min(1, pop.value * 2)
                 visible: pop.value > 0.01
                 Icon {
                     anchors.centerIn: parent
                     name: "check"
-                    size: 20
+                    size: 18
                     color: Colors.on_primary
                 }
             }
 
-            // a video's length, in the picture's lower corner
+            // a video's or track's length, in the picture's lower corner: vivid solid M3E primary pill
             Rectangle {
                 id: lengthPill
                 anchors.right: parent.right
                 anchors.bottom: parent.bottom
                 anchors.margins: 8
                 height: 24
-                width: lengthText.implicitWidth + 16
+                width: lengthText.implicitWidth + 18
                 radius: height / 2
-                color: Qt.rgba(0, 0, 0, 0.62)
+                color: Colors.primary
                 opacity: tile.badge !== "" ? 1 : 0
                 visible: opacity > 0.01
                 Behavior on opacity { Fade {} }
@@ -144,12 +178,19 @@ Item {
                     id: lengthText
                     anchors.centerIn: parent
                     role: "labelMedium"
-                    color: "white"
+                    preset: "clock"
+                    emphasized: true
+                    color: Colors.on_primary
                     text: tile.badge
                 }
             }
 
-            // the hover action ("Read" on a manga volume): a tonal pill that rises over the picture's foot
+            // the hover action ("Read" on a manga volume): vivid primary pill rising over the picture's foot
+            Elevation {
+                anchors.fill: actionPill
+                level: actionPill.on ? 2 : 0
+                radius: actionPill.radius
+            }
             Rectangle {
                 id: actionPill
                 anchors.horizontalCenter: parent.horizontalCenter
@@ -158,18 +199,19 @@ Item {
                 height: 36
                 width: actionRow.implicitWidth + 28
                 radius: height / 2
-                color: actHit.pressed ? Colors.primary_container : Colors.secondary_container
+                color: actHit.pressed ? Colors.tertiary : Colors.primary
+                Behavior on color { ColorFade { speed: "fast" } }
                 readonly property bool on: tile.action !== "" && (hit.containsMouse || actHit.containsMouse) && !tile.renaming
                 SpringValue {
                     id: rise
                     target: actionPill.on ? 1 : 0
-                    stiffness: 800
-                    ratio: 0.7
+                    stiffness: 700
+                    ratio: 0.62
                     epsilon: 0.002
                 }
                 opacity: Math.min(1, rise.value * 1.4)
                 visible: rise.value > 0.01
-                transform: Translate { y: (1 - rise.value) * 10 }
+                transform: Translate { y: (1 - rise.value) * 12 }
                 Row {
                     id: actionRow
                     anchors.centerIn: parent
@@ -178,20 +220,21 @@ Item {
                         anchors.verticalCenter: parent.verticalCenter
                         name: "menu_book"
                         size: 18
-                        color: Colors.on_secondary_container
+                        color: actHit.pressed ? Colors.on_tertiary : Colors.on_primary
                     }
                     StyledText {
                         anchors.verticalCenter: parent.verticalCenter
                         role: "labelLarge"
+                        preset: "badge"
                         emphasized: true
-                        color: Colors.on_secondary_container
+                        color: actHit.pressed ? Colors.on_tertiary : Colors.on_primary
                         text: tile.action
                     }
                 }
                 StateLayer {
                     hovered: actHit.containsMouse
                     pressed: actHit.pressed
-                    tint: Colors.on_secondary_container
+                    tint: Colors.on_primary
                 }
                 MouseArea {
                     id: actHit
@@ -201,21 +244,21 @@ Item {
                 }
             }
 
-            // a link: a small badge in the corner
+            // a link: crisp surface_container_highest badge in the leading bottom corner (contrasts with all wells and never collides with lengthPill)
             Rectangle {
                 visible: tile.entry.link
-                anchors.right: parent.right
+                anchors.left: parent.left
                 anchors.bottom: parent.bottom
-                anchors.margins: 6
+                anchors.margins: 8
                 width: 24
                 height: 24
                 radius: width / 2
-                color: Colors.surface_container_high
+                color: Colors.surface_container_highest
                 Icon {
                     anchors.centerIn: parent
                     name: "link"
-                    size: 16
-                    color: Colors.on_surface_variant
+                    size: 15
+                    color: Colors.on_surface
                 }
             }
         }

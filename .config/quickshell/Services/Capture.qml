@@ -98,7 +98,7 @@ Singleton {
         _saveStore();
         _say(audioLabels[audio]);
     }
-    function setMode(m) { mode = m; _saveStore(); }
+    function setMode(m) { mode = m; }
     function setTarget(t) { target = t; _saveStore(); }
     function setPointer(v) { pointer = v; _saveStore(); }
 
@@ -126,13 +126,9 @@ Singleton {
     property string shotMode: "photo"   // what the running capture is: quick actions leave `mode` (the picker's) alone
     property var _quick: null
     property string _action: "overlay"  // overlay | quick | share
-    // a photo wanted by someone else (Clawd's /screen): the picture goes to it instead of Pictures and the card
-    property var _hook: null
-    property var _hookCancel: null
     // a screen-share request from the portal picker (Picker/run.sh): where the choice is written
     property string _shareOut: ""
     readonly property bool shareMode: _action === "share"
-    readonly property bool photoOnly: _hook !== null
 
     // ---- what happened last (for the card) ----
     property var last: null             // { kind, path, thumb, w, h, bytes, seconds, label, ts, error }
@@ -199,17 +195,16 @@ Singleton {
     function _ocrBusy() { return Ocr.phase === "selecting" || Ocr.phase === "capturing"; }
 
     // ---- entry points ----
-    // the overlay, in the remembered mode and target (or the ones given)
+    // the overlay, defaulting to photo mode (or the mode given) and the remembered target (or the one given)
     function open(m, t) {
         if (busy || snap.running || _ocrBusy())
             return;
-        const em = m === "photo" || m === "video" ? m : mode;
+        const em = m === "video" ? "video" : "photo";
         if (em === "video" && (recording || starting)) {
             _say("Already recording");
             return;
         }
-        if (m === "photo" || m === "video")
-            mode = m;
+        mode = em;
         if (t === "region" || t === "window" || t === "workspace" || t === "screen")
             target = t;
         _action = "overlay";
@@ -223,7 +218,6 @@ Singleton {
             return;
         }
         _shareOut = out;
-        _hook = null;
         _action = "share";
         if (target === "workspace")
             target = "screen";
@@ -248,30 +242,13 @@ Singleton {
         phase = "idle";
         _dropFrozen();
     }
-    // a photo for `done(path)` (a temporary file the caller owns), or `cancelled()`; false when busy
-    function pickPhoto(done, cancelled) {
-        if (busy || snap.running || _ocrBusy())
-            return false;
-        _hook = done;
-        _hookCancel = cancelled || null;
-        _action = "overlay";
-        _begin();
-        return true;
-    }
-    // whoever asked for a pick that ended without a result hears about it
+    // a pick that ends without a result: restore fullscreen, tell the share picker
     onPhaseChanged: {
         if (phase !== "idle")
             return;
         // a picker that closes without shooting gives the fullscreen window back
         if (_fsRestore !== "")
             _restoreFs(null);
-        if (_hook) {
-            const c = _hookCancel;
-            _hook = null;
-            _hookCancel = null;
-            if (c)
-                c();
-        }
         if (_action === "share") {
             _shareWrite(_shareOut, { kind: "cancel" });
             _shareOut = "";
@@ -500,13 +477,13 @@ Singleton {
             _shareDone(spec);
             return;
         }
-        if (mode === "video" && !photoOnly && (recording || starting)) {
+        if (mode === "video" && (recording || starting)) {
             _say("Already recording");
             return;
         }
         _saveStore();
         _spec = spec;
-        shotMode = photoOnly ? "photo" : mode;
+        shotMode = mode;
         if (_fsRestore !== "") {
             _restoreFs(() => cap._go());
             return;
@@ -763,16 +740,6 @@ Singleton {
 
     // ---- saving a photo ----
     function _savePhoto(tmp, meta) {
-        if (_hook) {
-            const h = _hook;
-            _hook = null;
-            _hookCancel = null;
-            _clearJobs();
-            phase = "idle";
-            _dropFrozen();
-            h(tmp);
-            return;
-        }
         phase = "saving";
         const dest = picturesDir + "/Screenshot_" + stamp() + ".png";
         saver.meta = meta;
@@ -1516,7 +1483,6 @@ Singleton {
         printErrors: false
         blockLoading: true
         onLoaded: {
-            cap.mode = adapter.mode === "video" ? "video" : "photo";
             cap.target = ["region", "window", "workspace", "screen"].indexOf(adapter.target) >= 0 ? adapter.target : "region";
             cap.pointer = !!adapter.pointer;
             cap.delay = cap.delays.indexOf(adapter.delay) >= 0 ? adapter.delay : 0;

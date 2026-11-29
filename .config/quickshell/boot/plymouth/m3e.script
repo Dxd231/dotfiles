@@ -1,0 +1,179 @@
+# M3 Expressive boot splash. Every image is drawn by boot/render/shell.qml with the shell's own shapes,
+# palette and type; boot/build.sh fills in the @COLOUR@ values from the matugen palette.
+# Layout (1920x1080 design, centred on any screen): the contained loading indicator, the mode label under
+# it, the wavy progress bar under that; live messages and the password field below the bar.
+# Geometry here must match boot/render/shell.qml (indicator 96, bar 320 x 8).
+
+W = Window.GetWidth();
+H = Window.GetHeight();
+CX = Window.GetX() + W / 2;
+CY = Window.GetY() + H / 2;
+
+# ---------- backdrop: SDDM's own blurred wallpaper, so the hand-off doesn't jump
+bg_image = Image("bg.png");
+bg = Sprite(bg_image.Scale(W, H));
+bg.SetPosition(Window.GetX(), Window.GetY(), -100);
+bg.SetOpacity(0);
+
+# ---------- the cluster
+IND = 96;
+FRAMES = 228;
+for (i = 0; i < FRAMES; i++) {
+    n = "" + i;
+    while (n.Length() < 4) n = "0" + n;
+    ind_frames[i] = Image("ind-" + n + ".png");
+}
+ind = Sprite(ind_frames[0]);
+
+mode = Plymouth.GetMode();
+if (mode == "shutdown") label_image = Image("label-shutdown.png");
+else if (mode == "reboot") label_image = Image("label-reboot.png");
+else if (mode == "updates" || mode == "system-upgrade" || mode == "firmware-upgrade") label_image = Image("label-update.png");
+else label_image = Image("label-boot.png");
+label = Sprite(label_image);
+
+BAR = 320;
+THICK = 8;
+CAP = THICK / 2;
+active_image = Image("active.png");
+track_image = Image("track.png");
+dot_image = Image("dot.png");
+tdot_image = Image("tdot.png");
+active = Sprite();
+track = Sprite();
+head_dot = Sprite(dot_image);
+tail_dot = Sprite(dot_image);
+track_dot = Sprite(tdot_image);
+
+# cluster origin: indicator centre a little above the middle; the rest stacks under it
+IND_Y = CY - 72;
+LABEL_Y = IND_Y + IND / 2 + 28;
+BAR_Y = LABEL_Y + label_image.GetHeight() + 28;     # centre line of the bar
+BAR_X = CX - BAR / 2;
+MSG_Y = BAR_Y + 40;
+
+fun place_static(rise) {
+    ind.SetPosition(CX - IND / 2, IND_Y - IND / 2 + rise, 10);
+    label.SetPosition(CX - label_image.GetWidth() / 2, LABEL_Y + rise, 10);
+}
+
+# ---------- progress: Plymouth's estimate, eased; a flat M3 linear bar
+target = 0;
+shown = 0;
+fun on_progress(duration, progress) {
+    global.target = progress;
+}
+Plymouth.SetBootProgressFunction(on_progress);
+
+fun draw_bar(rise, alpha) {
+    cy = BAR_Y + rise;
+    end = shown * BAR;
+    # active: a flat line from CAP to end - CAP with round ends (the dots), cropped out of the strip
+    if (end > CAP * 2 + 1) {
+        x0 = CAP;
+        x1 = Math.Int(end - CAP);
+        active.SetImage(active_image.Crop(x0, 0, x1 - x0, THICK));
+        active.SetPosition(BAR_X + x0, cy - CAP, 20);
+        head_dot.SetPosition(BAR_X + x0 - CAP, cy - CAP, 21);
+        tail_dot.SetPosition(BAR_X + x1 - CAP, cy - CAP, 21);
+        active.SetOpacity(alpha);
+        head_dot.SetOpacity(alpha);
+        tail_dot.SetOpacity(alpha);
+        t0 = x1 + CAP + 4 + CAP;
+    } else {
+        active.SetOpacity(0);
+        head_dot.SetOpacity(0);
+        tail_dot.SetOpacity(0);
+        t0 = CAP;
+    }
+    # track: from past the 4 px gap to the end (the image has the round end and the stop dot)
+    t0 = Math.Int(t0);
+    if (t0 < BAR - CAP * 2) {
+        track.SetImage(track_image.Crop(t0, 0, BAR - t0, THICK));
+        track.SetPosition(BAR_X + t0, cy - CAP, 20);
+        track_dot.SetPosition(BAR_X + t0 - CAP, cy - CAP, 20);
+        track.SetOpacity(alpha);
+        track_dot.SetOpacity(alpha);
+    } else {
+        track.SetOpacity(0);
+        track_dot.SetOpacity(0);
+    }
+}
+
+# ---------- messages (systemd status lines, fsck…): one line of Google Sans in a muted tone
+msg = Sprite();
+fun on_message(text) {
+    img = Image.Text(text, @MSG_RGB@, 1, "Google Sans Bold 20");
+    msg.SetImage(img);
+    msg.SetPosition(CX - img.GetWidth() / 2, MSG_Y, 30);
+    msg.SetOpacity(1);
+}
+fun on_hide_message(text) {
+    msg.SetOpacity(0);
+}
+Plymouth.SetDisplayMessageFunction(on_message);
+Plymouth.SetHideMessageFunction(on_hide_message);
+
+# ---------- password (disk unlock, if it ever asks): prompt over a pill with a lock and bullets
+pill_image = Image("pill.png");
+bullet_image = Image("bullet.png");
+pill = Sprite(pill_image);
+pill.SetOpacity(0);
+prompt = Sprite();
+MAX_BULLETS = 16;
+for (i = 0; i < MAX_BULLETS; i++) {
+    bullets[i] = Sprite(bullet_image);
+    bullets[i].SetOpacity(0);
+}
+asking = 0;
+fun on_password(prompt_text, count) {
+    global.asking = 1;
+    px = CX - pill_image.GetWidth() / 2;
+    py = BAR_Y + 28;
+    pill.SetPosition(px, py, 40);
+    pill.SetOpacity(1);
+    img = Image.Text(prompt_text, @PROMPT_RGB@, 1, "Google Sans Bold 20");
+    prompt.SetImage(img);
+    prompt.SetPosition(CX - img.GetWidth() / 2, BAR_Y - img.GetHeight() / 2, 40);
+    prompt.SetOpacity(1);
+    for (i = 0; i < MAX_BULLETS; i++) {
+        bullets[i].SetPosition(px + 60 + i * 18, py + (pill_image.GetHeight() - 12) / 2, 41);
+        if (i < count) bullets[i].SetOpacity(1);
+        else bullets[i].SetOpacity(0);
+    }
+    msg.SetOpacity(0);
+}
+fun on_normal() {
+    global.asking = 0;
+    pill.SetOpacity(0);
+    prompt.SetOpacity(0);
+    for (i = 0; i < MAX_BULLETS; i++) bullets[i].SetOpacity(0);
+}
+Plymouth.SetDisplayPasswordFunction(on_password);
+Plymouth.SetDisplayNormalFunction(on_normal);
+
+# ---------- the frame loop (50 Hz)
+tick = 0;
+ENTER = 20;     # 400 ms: the backdrop fades in, the cluster fades and rises 16 px
+fun refresh() {
+    t = Math.Min(tick / ENTER, 1);
+    e = 1 - (1 - t) * (1 - t) * (1 - t);     # ease-out cubic
+    rise = 16 * (1 - e);
+    if (tick <= ENTER) {
+        bg.SetOpacity(e);
+        ind.SetOpacity(e);
+        label.SetOpacity(e);
+        place_static(rise);
+    }
+    ind.SetImage(ind_frames[tick % FRAMES]);
+    # boot is only ~3 s, so Plymouth's own estimate barely moves: run a timed ease (92 % over 5 s), take the larger
+    ft = Math.Min(tick / 250, 1);
+    fake = 0.92 * (1 - (1 - ft) * (1 - ft));
+    goal = Math.Max(target, fake);
+    global.shown = shown + (goal - shown) * 0.08;
+    # the password field takes the bar's place while it asks
+    if (asking) draw_bar(rise, 0);
+    else draw_bar(rise, e);
+    global.tick = tick + 1;
+}
+Plymouth.SetRefreshFunction(refresh);

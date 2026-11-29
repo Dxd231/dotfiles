@@ -19,6 +19,7 @@ Singleton {
     property bool isActive: false       // Soloist is the Connect device that plays
     property bool hasTrack: false
     property string trackUri: ""
+    property var trackArtists: []       // [{ id, uri, name }]
     property string contextUri: ""      // the album / playlist it plays from
     property string contextName: ""
     // something the panel can show: a track that is playing or paused
@@ -128,7 +129,21 @@ Singleton {
         return list && list.length ? list[0].url : "";
     }
 
-    function apply(ev) {
+    // resync guards: `trace` doesn't emit on repeat-track wrap (and can miss events), so we poll `now --json`
+    // at track end and periodically while playing; never let an in-flight poll overwrite a newer `trace` event
+    property double _lastTraceAt: 0
+    property double _nowStartedAt: 0
+    property double _lastSyncAt: 0
+
+    function syncNow() {
+        if (nowProc.running)
+            return;
+        _nowStartedAt = Date.now();
+        _lastSyncAt = _nowStartedAt;
+        nowProc.running = true;
+    }
+
+    function apply(ev, fromSync) {
         if (ev.type === "auth_state") {
             root.loggedIn = !!ev.logged_in;
             root.isActive = !!ev.is_active;
@@ -138,13 +153,23 @@ Singleton {
             return;
         const item = ev.item;
         const dec = item && item.decorations ? item.decorations : {};
+        const nextUri = item ? item.uri : "";
+        const sameTrack = nextUri !== "" && nextUri === root.trackUri;
         root.hasTrack = !!item;
-        root.trackUri = item ? item.uri : "";
+        root.trackUri = nextUri;
         const ctx = ev.context;
         root.contextUri = ctx ? ctx.uri || "" : "";
         root.contextName = ctx && ctx.decorations && ctx.decorations.identity ? ctx.decorations.identity.name : "";
         root.isActive = !!ev.is_active;
         p.trackTitle = dec.identity ? dec.identity.name : "";
+        if (!sameTrack || root.trackArtists.length === 0) {
+            root.trackArtists = (dec.creators || []).map(c => {
+                const uri = c && c.entity ? c.entity.uri || "" : "";
+                const id = uri.indexOf("spotify:artist:") === 0 ? uri.slice(15) : "";
+                const name = c && c.entity && c.entity.decorations && c.entity.decorations.identity ? c.entity.decorations.identity.name || "" : "";
+                return { id: id, uri: uri, name: name };
+            }).filter(a => a.id !== "" && a.name !== "");
+        }
         p.trackArtist = (dec.creators || []).map(c => c.entity.decorations.identity.name).join(", ");
         p.trackAlbum = dec.parent && dec.parent.entity.decorations ? dec.parent.entity.decorations.identity.name : "";
         p.trackArtUrl = dec.visual_identity ? root.pickCover(dec.visual_identity.cover) : "";
@@ -154,9 +179,13 @@ Singleton {
         const pos = ev.position ? ev.position.position_ms / 1000 : 0;
         // position_ms is sampled at timestamp_ms; a playing track has moved on by now
         const age = ev.position && ev.status === "playing" ? Math.max(0, (Date.now() - ev.position.timestamp_ms) / 1000) : 0;
-        p.anchorPos = pos + Math.min(age, 2);
-        p.anchorAt = Date.now();
-        p.setFromSoloist("position", p.anchorPos);
+        const nextPos = pos + Math.min(age, 2);
+        const bigJump = !sameTrack || ev.status !== "playing" || Math.abs(nextPos - p.position) >= 0.25;
+        if (!fromSync || bigJump) {
+            p.anchorPos = nextPos;
+            p.anchorAt = Date.now();
+            p.setFromSoloist("position", p.anchorPos);
+        }
         if (ev.volume !== undefined)
             p.setFromSoloist("volume", ev.volume / 100);
         if (ev.options) {
@@ -166,15 +195,26 @@ Singleton {
         }
     }
 
-    // Soloist sends no position ticks while playing: advance the anchor, like the popup's own 250 ms poll
+    // Soloist sends no position ticks while playing: advance the anchor, like the popup's own 250 ms poll.
+    // Also re-query `now --json` if we pass the track end (repeat-track loops don't always emit on `trace`)
+    // or periodically while playing to recover from missed trace events / drift.
     Timer {
         running: p.playbackState === MprisPlaybackState.Playing
         interval: 250
         repeat: true
-        onTriggered: p.setFromSoloist("position", Math.min(p.length || Infinity, p.anchorPos + (Date.now() - p.anchorAt) / 1000))
+        onTriggered: {
+            const now = Date.now();
+            const est = p.anchorPos + (now - p.anchorAt) / 1000;
+            p.setFromSoloist("position", Math.min(p.length || Infinity, est));
+            const pastEnd = p.length > 0 && est >= p.length + 0.35;
+            if (pastEnd && now - root._lastSyncAt >= 1500)
+                root.syncNow();
+            else if (!pastEnd && now - Math.max(root._lastTraceAt, root._lastSyncAt) >= 15000)
+                root.syncNow();
+        }
     }
 
-    // `trace` only reports changes, so after a shell reload nothing arrives until the next one: ask for the state now
+    // `trace` only reports changes, so after a shell reload (or silent repeat-track loop) ask for the state now
     Process {
         id: nowProc
         running: true
@@ -182,9 +222,9 @@ Singleton {
         stdout: StdioCollector {
             onStreamFinished: {
                 try {
-                    if (!root.hasTrack) {
+                    if (root._lastTraceAt <= root._nowStartedAt) {
                         root.connected = true;
-                        root.apply(JSON.parse(text));
+                        root.apply(JSON.parse(text), true);
                     }
                 } catch (e) {}
             }
@@ -202,7 +242,8 @@ Singleton {
                     return;
                 try {
                     root.connected = true;   // the "connected to" banner goes to stderr: the first event proves the link
-                    root.apply(JSON.parse(line.slice(at)));
+                    root._lastTraceAt = Date.now();
+                    root.apply(JSON.parse(line.slice(at)), false);
                 } catch (e) {
                     console.warn("Soloist: bad event:", e);
                 }

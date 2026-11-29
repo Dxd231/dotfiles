@@ -2,7 +2,6 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
 import Quickshell
-import Quickshell.Hyprland
 import Quickshell.Io
 import Quickshell.Wayland
 import Quickshell.Widgets
@@ -10,8 +9,8 @@ import qs
 import qs.Components
 import qs.Services
 
-// Media shelf: a card on the right edge that opens when the pointer rests on the upper half of the
-// right screen edge and closes a moment after it leaves. Lists everything the immersion tracker has seen (videos, books, manga).
+// Media shelf: a card on the right edge that opens from the top-right hot corner (or IPC `shelf`)
+// and closes a moment after the pointer leaves it. Lists everything the immersion tracker has seen (videos, books, manga).
 Scope {
     id: root
 
@@ -27,7 +26,7 @@ Scope {
     Timer { id: settleTimer; interval: 600; onTriggered: root.cardsSettled = true }
     property bool pinned: false   // stays open when the pointer leaves
     property string filter: "all" // all | video (shown as Anime) | manga | book
-    readonly property bool hovering: edgeHover.hovered || panelHover.hovered
+    readonly property bool hovering: panelHover.hovered
 
     // overlays inside the panel: "" | "fix" (pick another AniList entry) | "connect"
     property string sheet: ""
@@ -44,7 +43,7 @@ Scope {
         const g = menuShown === "card" ? [
             [{ id: "pin", text: targetPinned ? "Unpin" : "Pin", icon: "push_pin", on: pinKey !== "" }],
             [
-                { id: "open", text: "Open on AniList", icon: "open_in_new", on: !!AniList.entryFor(alKey(target), alSeason(target)) && kindOf(target) !== "book" },
+                { id: "open", text: (AniList.entryFor(alKey(target), alSeason(target)) || {}).source === "kitsu" ? "Open on Kitsu" : "Open on AniList", icon: "open_in_new", on: !!AniList.entryFor(alKey(target), alSeason(target)) && kindOf(target) !== "book" },
                 { id: "fix", text: "Fix match…", icon: "edit", on: kindOf(target) !== "book" },
                 { id: "unlink", text: "Unlink", icon: "link_off", on: kindOf(target) !== "book" }
             ],
@@ -83,10 +82,6 @@ Scope {
             sheet = "";
             menu = "";
             pinned = false;
-            // a launch or Esc leaves the pointer near the edge: don't reopen until it has been away
-            armed = false;
-            if (!hovering)
-                rearmTimer.restart();
         }
     }
     Connections {
@@ -122,7 +117,7 @@ Scope {
     readonly property string showTitle: {
         if (!show)
             return "";
-        if (show.kind !== "video")
+        if (kindOf(show) !== "video")
             return show.name;
         const lead = show.parts.find(p => p.partKind === "season") || show.parts[0];
         return lead.title || show.name;
@@ -130,7 +125,7 @@ Scope {
     function partLabel(s) {
         return s.partKind === "season" ? "S" + s.season : s.partKind === "ova" ? "OVA" : s.partKind === "sp" ? "Specials" : "Movie";
     }
-    function kindOf(s) { return s.kind === "book" ? "book" : s.kind === "manga" ? "manga" : "video"; }
+    function kindOf(s) { return !s ? "" : s.kind === "book" ? "book" : s.kind === "manga" ? "manga" : "video"; }
     function detailOf(s) {
         const k = kindOf(s);
         const t = Immersion.fmt(s.minutes);
@@ -140,23 +135,34 @@ Scope {
             if (multi || (root.show && s.partKind !== "movie"))
                 bits.push(partLabel(s));
             if (s.partKind === "movie")
-                bits.push(multi ? "" : t, multi ? "" : "movie");
+                bits.push(multi ? (s.minutes > 0 ? t : "") : "Movie");
             else if (s.total > 0)
                 bits.push("E" + s.watchedEp + " / " + s.total);
             else if (!multi)
                 bits.push(s.episodes + (s.episodes === 1 ? " episode" : " episodes"));
-            bits.push(multi ? s.partCount + " parts" : t);
-            return bits.filter(x => x !== "").join("  ·  ");
+            if (!multi)
+                bits.push(t);
+            return bits.filter(x => x !== "").join(" · ");
         }
         const multi = s.partCount > 1;
         const bits = [multi ? s.partName : (root.show ? s.name : ""), t];
-        if (multi)
-            bits.push(s.partCount + " volumes");
-        else if (k === "manga" && s.pages)
+        if (!multi && k === "manga" && s.pages)
             bits.push(s.pages + (s.pages === 1 ? " page" : " pages"));
-        else if (s.chars)
+        else if (!multi && s.chars)
             bits.push(Math.round(s.chars).toLocaleString(Qt.locale(), "f", 0) + " chars");
-        return bits.filter(x => x !== "").join("  ·  ");
+        return bits.filter(x => x !== "").join(" · ");
+    }
+    function tagOf(s) {
+        if ((s.partCount || 0) > 1)
+            return s.partCount + (kindOf(s) === "video" ? " parts" : " vols");
+        if (root.show !== null && kindOf(s) === "video")
+            return partLabel(s);
+        if (root.filter === "all") {
+            const k = kindOf(s);
+            if (k !== "video")
+                return k === "manga" ? "Manga" : "Book";
+        }
+        return "";
     }
     function launch(s) {
         const k = kindOf(s);
@@ -171,54 +177,22 @@ Scope {
     }
 
     // ---- smart hover ----
-    // Open: the pointer has to come to rest on the edge (sliding along it restarts the wait), a button
-    // pressed there cancels, and the wait is longer when the window under it reaches the screen edge
-    // (its scrollbar lives there). After any close the edge disarms until the pointer has been away a moment.
     // Close: a fast flick out of the card's left side closes almost at once; otherwise the pointer is
     // followed for a while, heading back keeps it open, clearly moving away closes it early.
-    readonly property int restMs: 300
-    readonly property int edgeAppMs: 750
-    property bool armed: true
-    property real _anchorY: 0
     property real _lastX: 0
     property real _lastT: 0
     property real _vx: 0          // panel pointer speed along x, px/s, smoothed
     property real _leftAt: 0
     property real _prevD: -1
-    // both windows sit on one fixed screen: left unset, Qt assigns it only when the strip maps, and the strip's
-    // `ws` (which decides whether it maps) then fed back into itself (binding loop on every fullscreen toggle)
+    // the panel sits on one fixed screen: left unset, Qt assigns it only when the window maps
     readonly property var screenFor: Quickshell.screens.length > 0 ? Quickshell.screens[0] : null
-    readonly property var _mon: edgeWin.screen ? Hyprland.monitorFor(edgeWin.screen) : null
 
     onHoveringChanged: {
         if (hovering) {
             leaveTimer.stop();
             aimPoll.stop();
-            rearmTimer.stop();
-            if (!open && edgeHover.hovered)
-                _startDwell(edgeHover.point.position.y);
-        } else {
-            dwellTimer.stop();
-            rearmTimer.restart();
-            if (open)
-                _leave();
-        }
-    }
-    function _startDwell(y) {
-        if (!armed)
-            return;
-        _anchorY = y;
-        dwellTimer.interval = restMs;
-        dwellTimer.restart();
-        if (!edgeApp.running)
-            edgeApp.running = true;
-    }
-    function _edgeMoved(y) {
-        if (open || !armed || !edgeHover.hovered)
-            return;
-        if (Math.abs(y - _anchorY) > 12) {   // still travelling along the edge: wait for it to settle
-            _anchorY = y;
-            dwellTimer.restart();
+        } else if (open) {
+            _leave();
         }
     }
     function _panelMoved(x) {
@@ -231,7 +205,7 @@ Scope {
         _lastX = x;
         _lastT = t;
     }
-    // the bottom-right hot corner: toggles; opened from there, the pointer is off the card, so the usual
+    // the top-right hot corner: toggles; opened from there, the pointer is off the card, so the usual
     // aim-aware leave starts at once (heading for the card holds it, moving away closes it)
     function toggleFromCorner() {
         if (open) {
@@ -257,7 +231,7 @@ Scope {
     }
     // distance from a global point to the open card
     function _cardDistance(x, y) {
-        const s = edgeWin.screen;
+        const s = root.screenFor;
         if (!s)
             return 0;
         const l = s.x + s.width - panel.width - 8;
@@ -281,9 +255,6 @@ Scope {
         }
         _prevD = d;
     }
-    onArmedChanged: if (!armed) dwellTimer.stop()
-
-    Timer { id: dwellTimer; interval: root.restMs; onTriggered: if (root.hovering && root.armed && !root.open) root.open = true }
     Timer {
         id: leaveTimer
         interval: 1200
@@ -293,8 +264,6 @@ Scope {
                 root.open = false;
         }
     }
-    // the edge re-arms only after the pointer has been away from it for a moment
-    Timer { id: rearmTimer; interval: 450; onTriggered: if (!root.hovering) root.armed = true }
     Timer {
         id: aimPoll
         interval: 60
@@ -313,26 +282,6 @@ Scope {
             }
         }
     }
-    // the focused window reaching the right screen edge means its scrollbar is under the strip
-    Process {
-        id: edgeApp
-        command: ["/usr/bin/hyprctl", "-j", "activewindow"]
-        stdout: StdioCollector {
-            onStreamFinished: {
-                let w = null;
-                try { w = JSON.parse(text); } catch (e) {}
-                const m = root._mon;
-                if (!w || !w.at || !m || w.monitor !== m.id || !dwellTimer.running)
-                    return;
-                const right = m.x + m.width / (m.scale || 1);
-                if (w.at[0] + w.size[0] >= right - 4) {
-                    dwellTimer.interval = root.edgeAppMs;
-                    dwellTimer.restart();
-                }
-            }
-        }
-    }
-
     IpcHandler {
         target: "shelf"
         function toggle(): void { root.open = !root.open; }
@@ -341,34 +290,6 @@ Scope {
         function filter(kind: string): void { root.filter = kind; }
         // open the shelf of a show's seasons and movies ("" goes back)
         function parts(key: string): void { root.showKey = key; }
-    }
-
-    PanelWindow {
-        WlrLayershell.namespace: "quickshell:shelf_edge"
-        id: edgeWin
-        screen: root.screenFor
-        // the right edge belongs to the app while a window is fullscreen on this monitor, and to the manga
-        // reader while it is up
-        readonly property var ws: (root.screenFor ? Hyprland.monitorFor(root.screenFor) : Hyprland.focusedMonitor)?.activeWorkspace ?? null
-        visible: !Manga.open && !(ws && ws.hasFullscreen)
-        WlrLayershell.layer: WlrLayer.Overlay
-        anchors { top: true; right: true }
-        exclusionMode: ExclusionMode.Ignore
-        implicitWidth: 2
-        implicitHeight: screen ? Math.round(screen.height / 2) : 400
-        color: "transparent"
-
-        HoverHandler {
-            id: edgeHover
-            onPointChanged: root._edgeMoved(point.position.y)
-        }
-        // a click or scroll on the strip was meant for the window behind it: don't open this time
-        MouseArea {
-            anchors.fill: parent
-            acceptedButtons: Qt.AllButtons
-            onPressed: root.armed = false
-            onWheel: root.armed = false
-        }
     }
 
     PanelWindow {
@@ -404,9 +325,15 @@ Scope {
             height: parent.height - 8
             radius: Motion.shapeExtraLarge
             color: Colors.surface_container
-            x: root.open ? parent.width - width - 8 : parent.width
+            SpringValue {
+                id: panelX
+                target: root.open ? panel.parent.width - panel.width - 8 : panel.parent.width
+                stiffness: root.open ? 380 : 700
+                ratio: root.open ? 0.80 : 0.95
+                epsilon: 0.5
+            }
+            x: panelX.value
             opacity: root.open ? 1 : 0
-            Behavior on x { Spring { speed: "default"; expressive: root.open } }
             Behavior on opacity { Fade { speed: "default" } }
 
             HoverHandler {
@@ -425,11 +352,13 @@ Scope {
                     Collapse {
                         id: backCollapse
                         horizontal: true
+                        frameSpring: true
                         open: root.show !== null
                         IconButton {
                             icon: "arrow_back"
                             style: "tonal"
                             onClicked: root.showKey = ""
+                            Tooltip { text: "Back"; below: true }
                         }
                     }
                     SwapText {
@@ -448,6 +377,7 @@ Scope {
                     }
                     Collapse {
                         horizontal: true
+                        frameSpring: true
                         gap: 5
                         open: root.show === null
                         Row {
@@ -486,32 +416,84 @@ Scope {
 
                 Collapse {
                     open: root.show === null
+                    frameSpring: true
                     gap: 12
                     Rectangle {
-                        implicitHeight: 56
+                        id: filterDock
+                        implicitHeight: 52
                         radius: Motion.shapeFull
                         color: Colors.surface_container_high
-                        RowLayout {
+
+                        readonly property var tabs: [
+                            { id: "all", text: "All", icon: "apps" },
+                            { id: "video", text: "Anime", icon: "movie" },
+                            { id: "manga", text: "Manga", icon: "auto_stories" },
+                            { id: "book", text: "Book", icon: "menu_book" }
+                        ]
+                        readonly property int activeIdx: Math.max(0, tabs.findIndex(t => t.id === root.filter))
+
+                        Item {
+                            id: dockTrack
                             anchors.fill: parent
-                            anchors.margins: 8
-                            spacing: 2
-                            Repeater {
-                                model: [
-                                    { id: "all", text: "All", icon: "apps" },
-                                    { id: "video", text: "Anime", icon: "movie" },
-                                    { id: "manga", text: "Manga", icon: "auto_stories" },
-                                    { id: "book", text: "Book", icon: "menu_book" }
-                                ]
-                                ConnectedButton {
-                                    required property var modelData
-                                    required property int index
-                                    Layout.fillWidth: true
-                                    Layout.fillHeight: true
-                                    text: modelData.text
-                                    icon: modelData.icon
-                                    position: index === 0 ? "first" : index === 3 ? "last" : "middle"
-                                    selected: root.filter === modelData.id
-                                    onClicked: root.filter = modelData.id
+                            anchors.margins: 5
+                            readonly property real tabW: width / filterDock.tabs.length
+
+                            SpringValue {
+                                id: fillX
+                                target: filterDock.activeIdx * dockTrack.tabW
+                                stiffness: 460
+                                ratio: 0.80
+                                epsilon: 0.2
+                            }
+                            Rectangle {
+                                id: selectionFill
+                                x: fillX.value
+                                y: 0
+                                width: dockTrack.tabW
+                                height: dockTrack.height
+                                radius: Motion.shapeFull
+                                color: Colors.primary_container
+                            }
+
+                            Row {
+                                anchors.fill: parent
+                                Repeater {
+                                    model: filterDock.tabs
+                                    Clickable {
+                                        id: tabBtn
+                                        required property var modelData
+                                        required property int index
+                                        readonly property bool active: root.filter === modelData.id
+                                        width: dockTrack.tabW
+                                        height: dockTrack.height
+                                        color: "transparent"
+                                        animate: false
+                                        restRadius: height / 2
+                                        pressedRadius: height / 2
+                                        contentColor: active ? Colors.on_primary_container : Colors.on_surface_variant
+                                        onClicked: root.filter = modelData.id
+
+                                        Row {
+                                            anchors.centerIn: parent
+                                            spacing: 4
+                                            Icon {
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                name: tabBtn.modelData.icon
+                                                size: 16
+                                                filled: tabBtn.active
+                                                color: tabBtn.contentColor
+                                            }
+                                            StyledText {
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                role: "labelMedium"
+                                                emphasized: true
+                                                preset: tabBtn.active ? "badge" : ""
+                                                active: tabBtn.active
+                                                text: tabBtn.modelData.text
+                                                color: tabBtn.contentColor
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -520,6 +502,13 @@ Scope {
 
                 GridView {
                     id: grid
+                    property int hoveredIndex: -1
+                    Connections {
+                        target: root
+                        function onOpenChanged() { if (!root.open) grid.hoveredIndex = -1; }
+                        function onFilterChanged() { grid.hoveredIndex = -1; }
+                        function onShowKeyChanged() { grid.hoveredIndex = -1; }
+                    }
                     Layout.fillWidth: true
                     Layout.topMargin: 12
                     Layout.fillHeight: true
@@ -538,131 +527,240 @@ Scope {
                         width: grid.cellWidth
                         height: grid.cellHeight
 
-                        Clickable {
-                            id: tile
+                        Item {
+                            id: appearWrap
                             anchors.fill: parent
-                            anchors.margins: 4
-                            restRadius: Motion.shapeLarge
-                            pressedRadius: Motion.shapeMedium
-                            color: Colors.surface_container_high
-                            contentColor: Colors.on_surface
-                            acceptedButtons: Qt.LeftButton | Qt.MiddleButton | Qt.RightButton
-                            onClicked: m => {
-                                if (m.button === Qt.RightButton) {
-                                    const p = tile.mapToItem(panel, m.x, m.y);
-                                    root.target = root.partOf(cell.modelData);
-                                    root.pinKey = root.show ? Immersion.partId(cell.modelData) : cell.modelData.key;
-                                    root.targetPinned = !!cell.modelData.pinned;
-                                    root.menuItem = cell.modelData;
-                                    root.menuX = Math.min(p.x, panel.width - 208);
-                                    root.menuY = p.y;
-                                    root.menu = "card";
-                                } else if (m.button === Qt.MiddleButton) {
-                                    // straight to the part the card shows
-                                    root.launch(cell.modelData.face || cell.modelData);
-                                } else if (m.button === Qt.LeftButton) {
-                                    if (cell.modelData.partCount > 1)
-                                        root.showKey = cell.modelData.key;
-                                    else
-                                        root.launch(cell.modelData);
-                                }
-                            }
+                            anchors.margins: 5
 
                             Appear {
                                 shown: root.open
                                 instant: root.cardsSettled
                                 delay: Math.min(cell.index, 8) * 30
+                                frameSpring: true
                             }
 
-                            ColumnLayout {
+                            Item {
+                                id: cardWrap
                                 anchors.fill: parent
-                                anchors.margins: 6
-                                spacing: 6
+                                readonly property bool hasProgress: cell.modelData.progress !== null && cell.modelData.progress !== undefined
+                                readonly property string tagText: root.tagOf(cell.modelData)
+                                readonly property bool multiPart: (cell.modelData.partCount || 0) > 1
+                                opacity: grid.hoveredIndex >= 0 && grid.hoveredIndex !== cell.index ? 0.82 : 1.0
+                                Behavior on opacity { Fade {} }
 
-                                Item {
-                                    id: art
-                                    Layout.fillWidth: true
-                                    Layout.fillHeight: true
+                                SpringValue {
+                                    id: cardRadius
+                                    target: tile.pressed ? Motion.shapeMedium : tile.hovered ? Motion.shapeExtraLarge : Motion.shapeLarge
+                                    stiffness: 460
+                                    ratio: 0.82
+                                    epsilon: 0.1
+                                }
+                                SpringValue {
+                                    id: posterRadius
+                                    target: tile.pressed ? Motion.shapeSmall : tile.hovered ? Motion.shapeLargeIncreased : Motion.shapeMedium
+                                    stiffness: 460
+                                    ratio: 0.82
+                                    epsilon: 0.1
+                                }
+                                SpringValue {
+                                    id: artScale
+                                    target: tile.hovered ? 1.07 : 1.0
+                                    stiffness: 340
+                                    ratio: 0.82
+                                    epsilon: 0.001
+                                }
 
-                                    // one step below the card's corners, so they nest
-                                    ClippingRectangle {
+                                Elevation {
+                                    anchors.fill: parent
+                                    radius: cardRadius.value
+                                    level: tile.hovered ? 2 : 0
+                                }
+
+                                Rectangle {
+                                    id: cardSurface
+                                    anchors.fill: parent
+                                    radius: cardRadius.value
+                                    color: Colors.surface_container_highest
+
+                                    ColumnLayout {
                                         anchors.fill: parent
-                                        radius: tile.pressed ? Motion.shapeSmall : Motion.shapeMedium
-                                        Behavior on radius { Spring {} }
+                                        anchors.margins: 6
+                                        spacing: 0
+
+                                        // Uncut framed artwork — zero scrims, zero noisy badges
+                                        ClippingRectangle {
+                                            id: posterClip
+                                            Layout.fillWidth: true
+                                            Layout.fillHeight: true
+                                            radius: posterRadius.value
+                                            color: Colors.surface_container_high
+
+                                            Image {
+                                                id: coverImg
+                                                anchors.fill: parent
+                                                source: cell.modelData.cover ? "file://" + cell.modelData.cover : ""
+                                                sourceSize.width: 280
+                                                fillMode: Image.PreserveAspectCrop
+                                                asynchronous: true
+                                                scale: artScale.value
+                                                opacity: status === Image.Ready ? 1 : 0
+                                                Behavior on opacity { Fade {} }
+                                            }
+
+                                            ShapeBadge {
+                                                anchors.centerIn: parent
+                                                width: 52
+                                                height: 52
+                                                opacity: !cell.modelData.cover || coverImg.status === Image.Error ? 1 : 0
+                                                visible: opacity > 0
+                                                Behavior on opacity { Fade {} }
+                                                calmRest: false
+                                                shapeRest: root.kindOf(cell.modelData) === "video" ? "clover4" : root.kindOf(cell.modelData) === "manga" ? "pentagon" : "cookie4"
+                                                spinning: root.open && tile.hovered
+                                                color: Colors.primary_container
+                                                Icon {
+                                                    anchors.centerIn: parent
+                                                    name: root.kindOf(cell.modelData) === "video" ? "movie" : root.kindOf(cell.modelData) === "manga" ? "auto_stories" : "menu_book"
+                                                    size: 24
+                                                    color: Colors.on_primary_container
+                                                }
+                                            }
+                                        }
+
+                                        // Uniform-height tonal footer so every poster edge aligns across the row
+                                        Item {
+                                            id: cardFooter
+                                            Layout.fillWidth: true
+                                            Layout.preferredHeight: 58
+
+                                            ColumnLayout {
+                                                anchors {
+                                                    left: parent.left
+                                                    right: parent.right
+                                                    top: parent.top
+                                                    bottom: parent.bottom
+                                                    leftMargin: 4
+                                                    rightMargin: 4
+                                                    topMargin: 7
+                                                    bottomMargin: 3
+                                                }
+                                                spacing: 3
+
+                                                RowLayout {
+                                                    Layout.fillWidth: true
+                                                    spacing: 4
+
+                                                    StyledText {
+                                                        Layout.fillWidth: true
+                                                        jp: true
+                                                        role: "titleSmall"
+                                                        emphasized: true
+                                                        text: cell.modelData.title || cell.modelData.name
+                                                        color: Colors.on_surface
+                                                        maximumLineCount: 1
+                                                        elide: Text.ElideRight
+                                                    }
+
+                                                    Icon {
+                                                        visible: !!cell.modelData.pinned
+                                                        name: "push_pin"
+                                                        filled: true
+                                                        size: 13
+                                                        color: tile.hovered ? Colors.primary : Colors.on_surface_variant
+                                                        opacity: tile.hovered ? 1.0 : 0.72
+                                                        Behavior on opacity { Fade {} }
+                                                    }
+                                                }
+
+                                                RowLayout {
+                                                    Layout.fillWidth: true
+                                                    spacing: 6
+
+                                                    StyledText {
+                                                        Layout.fillWidth: true
+                                                        role: "labelSmall"
+                                                        text: root.detailOf(cell.modelData)
+                                                        color: Colors.on_surface_variant
+                                                        elide: Text.ElideRight
+                                                    }
+
+                                                    Rectangle {
+                                                        visible: cardWrap.tagText !== ""
+                                                        implicitWidth: tagLabel.implicitWidth + 14
+                                                        implicitHeight: 18
+                                                        radius: Motion.shapeFull
+                                                        color: cardWrap.multiPart ? Colors.secondary_container : Colors.surface_container
+
+                                                        StyledText {
+                                                            id: tagLabel
+                                                            anchors.centerIn: parent
+                                                            role: "labelSmall"
+                                                            emphasized: true
+                                                            text: cardWrap.tagText
+                                                            color: cardWrap.multiPart ? Colors.on_secondary_container : Colors.on_surface_variant
+                                                        }
+                                                    }
+                                                }
+
+                                                Item {
+                                                    Layout.fillWidth: true
+                                                    Layout.leftMargin: 4
+                                                    Layout.rightMargin: 4
+                                                    Layout.preferredHeight: 6
+
+                                                    WavyProgress {
+                                                        anchors.fill: parent
+                                                        visible: cardWrap.hasProgress
+                                                        value: cell.modelData.progress || 0
+                                                        thickness: 3
+                                                        amplitude: 1.2
+                                                        wavelength: 12
+                                                        activeColor: Colors.primary
+                                                        trackColor: Colors.secondary_container
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    // Full-card interactive state layer + pointer handler, clipped to morphing corners
+                                    Clickable {
+                                        id: tile
+                                        anchors.fill: parent
+                                        z: 3
                                         color: "transparent"
-                                        Image {
-                                            id: coverImg
-                                            anchors.fill: parent
-                                            source: cell.modelData.cover ? "file://" + cell.modelData.cover : ""
-                                            sourceSize.width: 240
-                                            fillMode: Image.PreserveAspectCrop
-                                            asynchronous: true
-                                            opacity: status === Image.Ready ? 1 : 0
-                                            Behavior on opacity { Fade {} }
+                                        animate: false
+                                        restRadius: cardRadius.value
+                                        pressedRadius: cardRadius.value
+                                        contentColor: Colors.on_surface
+                                        acceptedButtons: Qt.LeftButton | Qt.MiddleButton | Qt.RightButton
+                                        onHoveredChanged: {
+                                            if (hovered)
+                                                grid.hoveredIndex = cell.index;
+                                            else if (grid.hoveredIndex === cell.index)
+                                                grid.hoveredIndex = -1;
+                                        }
+                                        onClicked: m => {
+                                            if (m.button === Qt.RightButton) {
+                                                const p = tile.mapToItem(panel, m.x, m.y);
+                                                root.target = root.partOf(cell.modelData);
+                                                root.pinKey = root.show ? Immersion.partId(cell.modelData) : cell.modelData.key;
+                                                root.targetPinned = !!cell.modelData.pinned;
+                                                root.menuItem = cell.modelData;
+                                                root.menuX = Math.min(p.x, panel.width - 208);
+                                                root.menuY = p.y;
+                                                root.menu = "card";
+                                            } else if (m.button === Qt.MiddleButton) {
+                                                // straight to the part the card shows
+                                                root.launch(cell.modelData.face || cell.modelData);
+                                            } else if (m.button === Qt.LeftButton) {
+                                                if (cell.modelData.partCount > 1)
+                                                    root.showKey = cell.modelData.key;
+                                                else
+                                                    root.launch(cell.modelData);
+                                            }
                                         }
                                     }
-                                    ShapeBadge {
-                                        anchors { top: parent.top; right: parent.right; margins: 6 }
-                                        width: 28
-                                        height: 28
-                                        badgeScale: cell.modelData.pinned ? 1 : 0
-                                        visible: badgeScale > 0.02
-                                        z: 2
-                                        shapeRest: "star4"
-                                        shapeActive: "sunny"
-                                        active: tile.hovered
-                                        spinning: tile.hovered
-                                        color: Colors.tertiary_container
-                                    }
-                                    ShapeBadge {
-                                        anchors.centerIn: parent
-                                        width: 56
-                                        height: 56
-                                        opacity: !cell.modelData.cover || coverImg.status === Image.Error ? 1 : 0
-                                        visible: opacity > 0
-                                        Behavior on opacity { Fade {} }
-                                        calmRest: false
-                                        shapeRest: root.kindOf(cell.modelData) === "video" ? "clover4" : root.kindOf(cell.modelData) === "manga" ? "pentagon" : "cookie4"
-                                        spinning: root.open && tile.hovered
-                                        color: Colors.primary_container
-                                        Icon {
-                                            anchors.centerIn: parent
-                                            name: root.kindOf(cell.modelData) === "video" ? "movie" : "menu_book"
-                                            size: 26
-                                            color: Colors.on_primary_container
-                                        }
-                                    }
-                                }
-
-                                Collapse {
-                                    open: cell.modelData.progress !== null && cell.modelData.progress !== undefined
-                                    Layout.fillWidth: true
-                                    WavyProgress {
-                                        implicitHeight: 8
-                                        value: cell.modelData.progress || 0
-                                        thickness: 4
-                                        amplitude: 1.5
-                                        wavelength: 16
-                                    }
-                                }
-
-                                StyledText {
-                                    Layout.fillWidth: true
-                                    jp: true
-                                    role: "titleSmall"
-                                    emphasized: true
-                                    text: cell.modelData.title || cell.modelData.name
-                                    color: Colors.on_surface
-                                    maximumLineCount: 2
-                                    wrapMode: Text.Wrap
-                                    elide: Text.ElideRight
-                                }
-                                StyledText {
-                                    Layout.fillWidth: true
-                                    role: "labelSmall"
-                                    text: root.detailOf(cell.modelData)
-                                    color: Colors.on_surface_variant
-                                    elide: Text.ElideRight
                                 }
                             }
                         }
@@ -671,10 +769,16 @@ Scope {
                     ColumnLayout {
                         anchors.centerIn: parent
                         opacity: root.shown.length === 0 ? 1 : 0
-                        scale: root.shown.length === 0 ? 1 : 0.9
+                        SpringValue {
+                            id: emptyScale
+                            target: root.shown.length === 0 ? 1 : 0.9
+                            stiffness: 380
+                            ratio: 0.82
+                            epsilon: 0.002
+                        }
+                        scale: emptyScale.value
                         visible: opacity > 0
                         Behavior on opacity { Fade { speed: "default" } }
-                        Behavior on scale { Spring { speed: "default" } }
                         spacing: 6
                         ShapeBadge {
                             Layout.alignment: Qt.AlignHCenter
@@ -697,6 +801,7 @@ Scope {
                             Layout.topMargin: 6
                             role: "titleMedium"
                             emphasized: true
+                            preset: "editorial"
                             text: root.filter === "video" ? "No anime yet" : root.filter === "manga" ? "No manga yet" : root.filter === "book" ? "No books yet" : "Nothing on the shelf yet"
                             color: Colors.on_surface
                         }
@@ -729,35 +834,39 @@ Scope {
             Rectangle {
                 id: menuCard
                 visible: root.menu !== "" || opacity > 0
-                x: root.menuX
-                y: Math.min(root.menuY, panel.height - height - 8)
-                Behavior on x { Spring { speed: "fast" } }
-                Behavior on y { Spring { speed: "fast" } }
+                SpringValue {
+                    id: menuXSpring
+                    target: root.menuX
+                    stiffness: 700
+                    ratio: 0.90
+                    epsilon: 0.5
+                    instant: !menuCard.visible
+                }
+                SpringValue {
+                    id: menuYSpring
+                    target: Math.min(root.menuY, panel.height - menuCard.height - 8)
+                    stiffness: 700
+                    ratio: 0.90
+                    epsilon: 0.5
+                    instant: !menuCard.visible
+                }
+                SpringValue {
+                    id: menuScaleSpring
+                    target: root.menu !== "" ? 1.0 : 0.9
+                    stiffness: root.menu !== "" ? 420 : 800
+                    ratio: root.menu !== "" ? 0.80 : 0.95
+                    epsilon: 0.002
+                }
+                x: menuXSpring.value
+                y: menuYSpring.value
                 width: 200
                 height: menuCol.implicitHeight + 16
                 radius: Motion.shapeExtraLarge
                 color: Colors.surface_container_highest
                 transformOrigin: Item.TopLeft
-                opacity: 0
-                scale: 0.9
-
-                states: State {
-                    name: "open"
-                    when: root.menu !== ""
-                    PropertyChanges { menuCard.opacity: 1; menuCard.scale: 1 }
-                }
-                transitions: [
-                    Transition {
-                        to: "open"
-                        Spring { property: "scale"; speed: "default" }
-                        Fade { property: "opacity"; speed: "default" }
-                    },
-                    Transition {
-                        from: "open"
-                        NumberAnimation { property: "scale"; duration: Motion.short4; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.emphasizedAccelerate }
-                        NumberAnimation { property: "opacity"; duration: Motion.short3; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.standardAccelerate }
-                    }
-                ]
+                opacity: root.menu !== "" ? 1 : 0
+                scale: menuScaleSpring.value
+                Behavior on opacity { Fade { speed: root.menu !== "" ? "default" : "fast" } }
 
                 Column {
                     id: menuCol
@@ -787,6 +896,7 @@ Scope {
                                         delay: modelData.n * 18
                                         lift: 6
                                         from: 0.96
+                                        frameSpring: true
                                     }
                                     onClicked: {
                                         const t = root.target;
@@ -832,7 +942,7 @@ Scope {
                     anchors.margins: 16
                     spacing: 12
 
-                    Appear { shown: root.sheet !== ""; lift: 16; from: 0.96 }
+                    Appear { shown: root.sheet !== ""; lift: 16; from: 0.96; frameSpring: true }
 
                     RowLayout {
                         Layout.fillWidth: true
@@ -840,11 +950,13 @@ Scope {
                             icon: "arrow_back"
                             style: "tonal"
                             onClicked: root.sheet = ""
+                            Tooltip { text: "Back"; below: true }
                         }
                         StyledText {
                             Layout.fillWidth: true
                             role: "titleLarge"
                             emphasized: true
+                            preset: "editorial"
                             text: root.lastSheet === "fix" ? (root.isManga(root.target) ? "Pick the right manga" : "Pick the right anime") : "Connect AniList"
                             color: Colors.on_surface
                         }
@@ -880,7 +992,7 @@ Scope {
                             }
                             restRadius: current ? Motion.shapeExtraLarge : Motion.shapeLarge
                             pressedRadius: Motion.shapeMedium
-                            color: current ? Colors.secondary_container : Colors.surface_container_high
+                            color: current ? Colors.secondary_container : Colors.surface
                             contentColor: current ? Colors.on_secondary_container : Colors.on_surface
                             onClicked: {
                                 AniList.pin(root.alKey(root.target), root.alSeason(root.target), hit.modelData.id, root.searchTerm(root.target), root.alType(root.target));
@@ -919,7 +1031,7 @@ Scope {
                                     StyledText {
                                         Layout.fillWidth: true
                                         role: "labelSmall"
-                                        text: [hit.modelData.year, hit.modelData.format, hit.modelData.episodes ? hit.modelData.episodes + " eps" : "", hit.modelData.volumes ? hit.modelData.volumes + " vols" : ""].filter(x => x).join("  ·  ")
+                                        text: [hit.modelData.year, hit.modelData.format, hit.modelData.episodes ? hit.modelData.episodes + " eps" : "", hit.modelData.volumes ? hit.modelData.volumes + " vols" : "", hit.modelData.source === "kitsu" ? "Kitsu" : ""].filter(x => x).join("  ·  ")
                                         color: Colors.on_surface_variant
                                         elide: Text.ElideRight
                                     }
@@ -987,6 +1099,7 @@ Scope {
                                     anchors.centerIn: parent
                                     role: "labelMedium"
                                     emphasized: true
+                                    preset: "clock"
                                     text: String(index + 1)
                                     color: Colors.on_secondary_container
                                 }

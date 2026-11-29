@@ -21,6 +21,8 @@ Singleton {
     property string alias: ""
     property string dest: ""
     property var devices: []
+    // who may find us and send to us: "everyone" | "known" (devices accepted before) | "off"
+    property string visibility: "everyone"
 
     // the transfer coming in (one at a time): the worker's recv event
     // { session, state: asking|receiving|done|declined|cancelled|failed, from, files, done, total, paths, error }
@@ -59,6 +61,12 @@ Singleton {
         dismiss();
     }
     function scan() { _cmd({ cmd: "scan" }); }
+    function setVisibility(mode) { _cmd({ cmd: "visibility", mode: mode }); }
+    // everyone -> known -> off -> everyone (the quick-settings tile)
+    function cycleVisibility() {
+        const modes = ["everyone", "known", "off"];
+        setVisibility(modes[(modes.indexOf(visibility) + 1) % modes.length]);
+    }
 
     function _cmd(o) {
         if (running)
@@ -74,9 +82,13 @@ Singleton {
         if (o.event === "ready") {
             alias = o.alias;
             dest = o.dest;
+            if (o.visibility)
+                visibility = o.visibility;
         } else if (o.event === "status") {
             listening = o.listening;
             error = o.error || "";
+        } else if (o.event === "visibility") {
+            visibility = o.mode;
         } else if (o.event === "devices") {
             devices = o.list;
         } else if (o.event === "recv") {
@@ -117,6 +129,8 @@ Singleton {
                                     devices: ls.devices, recv: ls.recv, message: ls.message, cardShown: ls.cardShown });
         }
         function scan(): void { ls.scan(); }
+        function visibility(): string { return ls.visibility; }
+        function setVisibility(mode: string): void { ls.setVisibility(mode); }
         function accept(): void { ls.accept(); }
         function decline(): void { ls.decline(); }
         function dismiss(): void { ls.dismiss(); }

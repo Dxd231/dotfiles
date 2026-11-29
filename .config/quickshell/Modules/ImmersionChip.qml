@@ -2,7 +2,7 @@ import QtQuick
 import qs
 import qs.Components
 
-// A small read-only pill of facts on the immersion card: "Ep 3 / 12", "1.25×", "Audio only".
+// A small read-only pill of facts on the immersion/jimaku card: "Ep 3", "SRT", "96% known", "Cleaned 中日 subs".
 Rectangle {
     id: chip
 
@@ -13,19 +13,24 @@ Rectangle {
     property color tint: Colors.surface_container_highest
     property color ink: Colors.on_surface_variant
 
+    readonly property int padLeft: (icon !== "" || ring !== null) ? 8 : 12
+    readonly property int padRight: 12
+
     implicitHeight: 26
-    implicitWidth: Math.max(0, _w)
-    property real _w: row.implicitWidth + (icon !== "" || ring !== null ? 18 : 22)
-    Behavior on _w { Spring { speed: "fast" } }
-    radius: Motion.shapeMedium
+    implicitWidth: Math.max(0, wSv.value)
+    clip: true
+    SpringValue { id: wSv; target: chip.padLeft + row.implicitWidth + chip.padRight; stiffness: 800; ratio: 0.6; epsilon: 0.2 }
+    radius: height / 2
     color: tint
     Behavior on color { ColorFade {} }
-    Appear {}
+    Appear { frameSpring: true }
 
     Row {
         id: row
-        anchors.centerIn: parent
-        spacing: 4
+        anchors.left: parent.left
+        anchors.leftMargin: chip.padLeft
+        anchors.verticalCenter: parent.verticalCenter
+        spacing: 5
         WavyRing {
             opacity: chip.ring !== null ? 1 : 0
             visible: opacity > 0
@@ -56,6 +61,7 @@ Rectangle {
             anchors.verticalCenter: parent.verticalCenter
             role: "labelMedium"
             emphasized: true
+            preset: "badge"
             color: chip.ink
             value: chip.text
         }

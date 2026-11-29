@@ -54,6 +54,7 @@ Env: QS_ANKI_PROFILE (folder with collection.anki2, default ~/.local/share/Anki2
      QS_ANKI_DESKTOP (the command `handover` runs, default "anki").
 """
 import base64
+from datetime import datetime
 import html
 import http.server
 import importlib
@@ -434,12 +435,12 @@ KINDS = (("IsWordAndSentenceCard", "wordAndSentence"), ("IsClickCard", "click"),
 QUEUE = {0: "new", 1: "learn", 2: "review", 3: "learn", 4: "preview"}
 
 
-def card_payload(card, states):
+def card_payload(card, states=None):
     note = card.note()
     fields = dict(note.items())
     kind = next((k for f, k in KINDS if fields.get(f, "").strip()), "word")
     # Fluent wraps the number in bidi isolates ("<⁨1⁩m"); the shell's text has no use for them
-    labels = [re.sub("[⁨⁩]", "", s) for s in col.sched.describe_next_states(states)]
+    labels = [re.sub("[⁨⁩]", "", s) for s in col.sched.describe_next_states(states)] if states is not None else []
     pictures = []
     for f in ("Picture", "DefinitionPicture"):
         pictures += [{"field": f, "path": media_path(n)} for n in IMG.findall(fields.get(f, ""))]
@@ -579,6 +580,52 @@ def op_rebuild(req):
     return {"ok": rebuild_furigana(req["noteId"])}
 
 
+def op_unbury(req):
+    from anki.scheduler.base import UnburyDeck
+    modes = {"all": UnburyDeck.Mode.ALL, "sched": UnburyDeck.Mode.SCHED_ONLY, "user": UnburyDeck.Mode.USER_ONLY}
+    mode = modes.get(req.get("mode") or "all", UnburyDeck.Mode.ALL)
+    col.sched.unbury_deck(col.decks.get_current_id(), mode)
+    return op_next()
+
+
+def op_card_preview(req):
+    return card_payload(col.get_card(int(req["cardId"])), None)
+
+
+def op_card_info(req):
+    card = col.get_card(int(req["cardId"]))
+    note = card.note()
+    ms = card.memory_state
+    rev = col.db.first(
+        "select count(), coalesce(sum(time), 0), coalesce(avg(time), 0), min(id), max(id) from revlog where cid = ?",
+        card.id,
+    ) or (0, 0, 0, None, None)
+    return {
+        "cardId": card.id,
+        "noteId": note.id,
+        "deck": col.decks.name(card.odid or card.did),
+        "model": note.note_type()["name"],
+        "template": card.template()["name"],
+        "state": "suspended" if card.queue == -1 else "buried" if card.queue in (-2, -3) else STATE.get(card.type, "new"),
+        "queue": QUEUE.get(card.queue, "review"),
+        "dueText": due_text(card),
+        "ivl": card.ivl,
+        "reps": card.reps,
+        "lapses": card.lapses,
+        "flag": card.user_flag(),
+        "tags": note.tags,
+        "added": note.id,
+        "ease": round(card.factor / 10) if card.factor else 0,
+        "stability": round(ms.stability, 1) if ms is not None else None,
+        "difficulty": round(ms.difficulty, 1) if ms is not None else None,
+        "revCount": rev[0] or 0,
+        "totalTimeMs": int(rev[1] or 0),
+        "avgTimeMs": int(round(rev[2] or 0)),
+        "firstReview": rev[3],
+        "lastReview": rev[4],
+    }
+
+
 # ---------------------------------------------------------------- browse / edit
 
 STATE = {0: "new", 1: "learning", 2: "review", 3: "relearning"}
@@ -679,8 +726,454 @@ def op_remove_tags(req): return {"count": col.tags.bulk_remove([int(n) for n in 
 def op_tags(req): return col.tags.all()
 
 
+def _stats_deck_ids(scope, deck_name):
+    """Return (mode, dids, label) where mode is 'in' (include dids), 'notin' (exclude hidden dids), or 'all'."""
+    if scope == "deck":
+        name = deck_name or col.decks.current()["name"]
+        did = col.decks.id_for_name(name)
+        if not did:
+            return ("in", [], name)
+        dids = [did] + [d for _, d in col.decks.children(did)]
+        return ("in", dids, name)
+    hidden = []
+    for h in HIDDEN_DECKS:
+        hdid = col.decks.id_for_name(h)
+        if hdid:
+            hidden.append(hdid)
+            hidden.extend(d for _, d in col.decks.children(hdid))
+    return ("notin", hidden, "All decks") if hidden else ("all", [], "All decks")
+
+
+def op_stats(req):
+    scope = req.get("scope") or "deck"
+    rng = req.get("range") or "1m"
+    mode, dids, deck_label = _stats_deck_ids(scope, req.get("deck") or "")
+
+    # Build SQL filter fragments for cards (c) and revlog (r)
+    if mode == "in":
+        if not dids:
+            card_where = "1=0"
+            rev_where = "1=0"
+        else:
+            id_csv = ",".join(str(int(d)) for d in dids)
+            card_where = f"did IN ({id_csv})"
+            rev_where = f"cid IN (SELECT id FROM cards WHERE did IN ({id_csv}))"
+    elif mode == "notin":
+        id_csv = ",".join(str(int(d)) for d in dids)
+        card_where = f"did NOT IN ({id_csv})"
+        rev_where = f"cid NOT IN (SELECT id FROM cards WHERE did IN ({id_csv}))"
+    else:
+        card_where = "1=1"
+        rev_where = "1=1"
+
+    day_cutoff = int(col.sched.day_cutoff)           # epoch sec of tomorrow's rollover
+    today_start = day_cutoff - 86400                 # epoch sec of today's rollover
+    today_noon = today_start + 43200                 # DST-safe noon anchor for calendar date keys
+    cutoff_ms = day_cutoff * 1000
+    today_num = int(col.sched.today)
+
+    range_days_map = {"1m": 30, "3m": 90, "1y": 365, "all": 0}
+    range_days = range_days_map.get(rng, 30)
+
+    def day_key(days_ago):
+        return datetime.fromtimestamp(today_noon - days_ago * 86400).strftime("%Y-%m-%d")
+
+    # ---- 1. Fetch all revlog rows in scope (id, cid, ease, ivl, lastIvl, time, type) ----
+    # Note: 60k rows in SQLite takes ~20 ms in Python and gives exact streaks, heatmap, retention, history, hourly
+    rows = col.db.all(
+        f"SELECT id, cid, ease, ivl, lastIvl, time, type FROM revlog WHERE {rev_where} ORDER BY id ASC"
+    )
+
+    # First pass: group by days_ago for streaks & heatmap + compute range window
+    day_totals = {}          # days_ago -> {reviews, timeMs, again, hard, good, easy, learn, review, relearn, revPass, revTotal}
+    today_learn_cids = set()
+    today_mature_pass = 0
+    today_mature_total = 0
+
+    # Retention buckets: today (0), week (0..6), month (0..29), range
+    def new_ret():
+        return {"pass": 0, "fail": 0, "yPass": 0, "yFail": 0, "mPass": 0, "mFail": 0}
+
+    ret_today = new_ret()
+    ret_week = new_ret()
+    ret_month = new_ret()
+    ret_range = new_ret()
+    btn_range = {1: 0, 2: 0, 3: 0, 4: 0}
+    hourly = [{"hour": h, "reviews": 0, "pass": 0, "totalReview": 0, "pct": -1} for h in range(24)]
+
+    max_days_ago = 0
+    if rows:
+        first_ago = max(0, int((cutoff_ms - rows[0][0]) // 86400000))
+        max_days_ago = first_ago
+    eff_range_days = range_days if range_days > 0 else max(1, max_days_ago + 1)
+
+    for rid, cid, ease, ivl, last_ivl, rtime, rtype in rows:
+        days_ago = int((cutoff_ms - rid) // 86400000)
+        if days_ago < 0:
+            days_ago = 0
+        d = day_totals.get(days_ago)
+        if d is None:
+            d = {"reviews": 0, "timeMs": 0, "again": 0, "hard": 0, "good": 0, "easy": 0,
+                 "learn": 0, "review": 0, "relearn": 0, "revPass": 0, "revTotal": 0}
+            day_totals[days_ago] = d
+        d["reviews"] += 1
+        d["timeMs"] += max(0, int(rtime or 0))
+        if ease == 1:
+            d["again"] += 1
+        elif ease == 2:
+            d["hard"] += 1
+        elif ease == 3:
+            d["good"] += 1
+        elif ease == 4:
+            d["easy"] += 1
+        if rtype == 0:
+            d["learn"] += 1
+            if days_ago == 0:
+                today_learn_cids.add(cid)
+        elif rtype == 1:
+            d["review"] += 1
+            d["revTotal"] += 1
+            if ease > 1:
+                d["revPass"] += 1
+        elif rtype == 2:
+            d["relearn"] += 1
+
+        # True Retention (rtype == 1: review cards)
+        if rtype == 1:
+            passed = ease > 1
+            mature = (last_ivl or 0) >= 21
+            if days_ago == 0:
+                if mature:
+                    today_mature_total += 1
+                    if passed:
+                        today_mature_pass += 1
+            for limit, bucket in ((1, ret_today), (7, ret_week), (30, ret_month), (eff_range_days, ret_range)):
+                if days_ago < limit:
+                    if passed:
+                        bucket["pass"] += 1
+                        bucket["mPass" if mature else "yPass"] += 1
+                    else:
+                        bucket["fail"] += 1
+                        bucket["mFail" if mature else "yFail"] += 1
+
+        if days_ago < eff_range_days:
+            if ease in btn_range:
+                btn_range[ease] += 1
+            hr = datetime.fromtimestamp(rid / 1000.0).hour
+            hb = hourly[hr]
+            hb["reviews"] += 1
+            if rtype == 1:
+                hb["totalReview"] += 1
+                if ease > 1:
+                    hb["pass"] += 1
+
+    for hb in hourly:
+        if hb["totalReview"] > 0:
+            hb["pct"] = round(hb["pass"] * 1000 / hb["totalReview"]) / 10.0
+
+    def fin_ret(b):
+        tot = b["pass"] + b["fail"]
+        ytot = b["yPass"] + b["yFail"]
+        mtot = b["mPass"] + b["mFail"]
+        return {
+            "pass": b["pass"],
+            "fail": b["fail"],
+            "total": tot,
+            "pct": round(b["pass"] * 1000 / tot) / 10.0 if tot > 0 else -1,
+            "youngPct": round(b["yPass"] * 1000 / ytot) / 10.0 if ytot > 0 else -1,
+            "maturePct": round(b["mPass"] * 1000 / mtot) / 10.0 if mtot > 0 else -1,
+        }
+
+    # ---- 2. Today summary ----
+    td = day_totals.get(0) or {"reviews": 0, "timeMs": 0, "again": 0, "hard": 0, "good": 0, "easy": 0,
+                               "revPass": 0, "revTotal": 0}
+    today_time_sec = round(td["timeMs"] / 1000.0)
+    today_out = {
+        "reviews": td["reviews"],
+        "timeSec": today_time_sec,
+        "avgSec": round(td["timeMs"] / 1000.0 / td["reviews"], 1) if td["reviews"] > 0 else 0,
+        "again": td["again"],
+        "hard": td["hard"],
+        "good": td["good"],
+        "easy": td["easy"],
+        "newLearned": len(today_learn_cids),
+        "maturePassed": today_mature_pass,
+        "matureTotal": today_mature_total,
+        "retention": round(td["revPass"] * 1000 / td["revTotal"]) / 10.0 if td["revTotal"] > 0 else -1,
+    }
+
+    # ---- 3. Streaks & range totals ----
+    studied_set = set(day_totals.keys())
+    cur_streak = 0
+    probe = 0 if 0 in studied_set else (1 if 1 in studied_set else -1)
+    if probe >= 0:
+        while probe in studied_set:
+            cur_streak += 1
+            probe += 1
+    longest_streak = 0
+    if studied_set:
+        sorted_days = sorted(studied_set)
+        run = 1
+        longest_streak = 1
+        for i in range(1, len(sorted_days)):
+            if sorted_days[i] == sorted_days[i - 1] + 1:
+                run += 1
+                if run > longest_streak:
+                    longest_streak = run
+            else:
+                run = 1
+
+    range_days_studied = 0
+    range_total_reviews = 0
+    range_total_ms = 0
+    for da, info in day_totals.items():
+        if da < eff_range_days:
+            range_days_studied += 1
+            range_total_reviews += info["reviews"]
+            range_total_ms += info["timeMs"]
+
+    streak_out = {
+        "current": cur_streak,
+        "longest": longest_streak,
+        "daysStudied": range_days_studied,
+        "totalDays": eff_range_days,
+        "avgReviewsPerDay": round(range_total_reviews / range_days_studied) if range_days_studied > 0 else 0,
+        "totalReviews": range_total_reviews,
+        "totalTimeSec": round(range_total_ms / 1000.0),
+    }
+
+    # ---- 4. Heatmap (last 365 days, always full year) ----
+    hm_days = {}
+    hm_counts = []
+    for da, info in day_totals.items():
+        if da <= 366:
+            hm_days[day_key(da)] = {
+                "reviews": info["reviews"],
+                "timeSec": round(info["timeMs"] / 1000.0),
+                "again": info["again"],
+                "good": info["good"],
+            }
+            if info["reviews"] > 0:
+                hm_counts.append(info["reviews"])
+    hm_counts.sort()
+
+    def pct_val(arr, p):
+        if not arr:
+            return 0
+        idx = min(len(arr) - 1, max(0, int(len(arr) * p)))
+        return arr[idx]
+
+    heatmap_out = {
+        "days": hm_days,
+        "p25": pct_val(hm_counts, 0.25),
+        "p50": pct_val(hm_counts, 0.50),
+        "p75": pct_val(hm_counts, 0.75),
+        "p90": pct_val(hm_counts, 0.90),
+    }
+
+    # ---- 5. Review history buckets ----
+    if rng == "1m":
+        bucket_days = 1
+        num_buckets = 30
+    elif rng == "3m":
+        bucket_days = 3
+        num_buckets = 30
+    elif rng == "1y":
+        bucket_days = 10
+        num_buckets = 37
+    else:
+        num_buckets = min(36, max(12, eff_range_days))
+        bucket_days = max(1, (eff_range_days + num_buckets - 1) // num_buckets)
+        num_buckets = (eff_range_days + bucket_days - 1) // bucket_days
+
+    history_out = []
+    # oldest -> newest
+    for bi in range(num_buckets - 1, -1, -1):
+        start_ago = bi * bucket_days
+        end_ago = start_ago + bucket_days - 1
+        learn = review = relearn = total = time_ms = rev_pass = rev_tot = 0
+        for da in range(start_ago, end_ago + 1):
+            info = day_totals.get(da)
+            if info:
+                learn += info["learn"]
+                review += info["review"]
+                relearn += info["relearn"]
+                total += info["reviews"]
+                time_ms += info["timeMs"]
+                rev_pass += info["revPass"]
+                rev_tot += info["revTotal"]
+        sk = day_key(end_ago)
+        ek = day_key(start_ago)
+        label = ek[5:] if bucket_days == 1 else sk[5:]
+        history_out.append({
+            "label": label,
+            "startKey": sk,
+            "endKey": ek,
+            "learn": learn,
+            "review": review,
+            "relearn": relearn,
+            "total": total,
+            "timeSec": round(time_ms / 1000.0),
+            "passPct": round(rev_pass * 1000 / rev_tot) / 10.0 if rev_tot > 0 else -1,
+        })
+
+    # ---- 6. Card counts, maturity, future due, FSRS stability & difficulty ----
+    card_rows = col.db.all(f"SELECT queue, ivl, due, data FROM cards WHERE {card_where}")
+    c_new = c_learn = c_young = c_mature = c_susp = c_buried = 0
+    ivl_sum = 0
+    ivl_cnt = 0
+    ivl_max = 0
+
+    forecast_days = 30 if rng == "1m" else (60 if rng == "3m" else 90)
+    due_young = [0] * forecast_days
+    due_mature = [0] * forecast_days
+    overdue = 0
+
+    stabilities = []
+    difficulties = []
+    drs = []
+    s_bins = [0, 0, 0, 0, 0, 0]       # <1d, 1-7d, 7-21d, 21-90d, 90-365d, 365d+
+    d_bins = [0] * 10                 # 1..10
+
+    for queue, ivl, due, raw_data in card_rows:
+        if queue == 0:
+            c_new += 1
+        elif queue in (1, 3):
+            c_learn += 1
+        elif queue == 2:
+            if ivl >= 21:
+                c_mature += 1
+            else:
+                c_young += 1
+            ivl_sum += ivl
+            ivl_cnt += 1
+            if ivl > ivl_max:
+                ivl_max = ivl
+            delta = due - today_num
+            if delta < 0:
+                overdue += 1
+                if ivl >= 21:
+                    due_mature[0] += 1
+                else:
+                    due_young[0] += 1
+            elif delta < forecast_days:
+                if ivl >= 21:
+                    due_mature[delta] += 1
+                else:
+                    due_young[delta] += 1
+        elif queue == -1:
+            c_susp += 1
+        elif queue in (-2, -3):
+            c_buried += 1
+
+        if queue in (1, 2, 3) and raw_data and len(raw_data) > 2:
+            try:
+                cd = json.loads(raw_data)
+            except ValueError:
+                cd = None
+            if isinstance(cd, dict) and "s" in cd and "d" in cd:
+                s = float(cd["s"])
+                dv = float(cd["d"])
+                stabilities.append(s)
+                difficulties.append(dv)
+                if "dr" in cd:
+                    drs.append(float(cd["dr"]))
+                if s < 1:
+                    s_bins[0] += 1
+                elif s < 7:
+                    s_bins[1] += 1
+                elif s < 21:
+                    s_bins[2] += 1
+                elif s < 90:
+                    s_bins[3] += 1
+                elif s < 365:
+                    s_bins[4] += 1
+                else:
+                    s_bins[5] += 1
+                di = min(9, max(0, int(round(dv)) - 1))
+                d_bins[di] += 1
+
+    future_out = []
+    cum = 0
+    for i in range(forecast_days):
+        tot = due_young[i] + due_mature[i]
+        cum += tot
+        lbl = "Today" if i == 0 else ("Tmrw" if i == 1 else datetime.fromtimestamp(today_noon + i * 86400).strftime("%m-%d"))
+        future_out.append({
+            "day": i,
+            "label": lbl,
+            "young": due_young[i],
+            "mature": due_mature[i],
+            "total": tot,
+            "cumulative": cum,
+        })
+
+    stabilities.sort()
+    s_labels = ["<1d", "1–7d", "7–21d", "21–90d", "3–12m", "1y+"]
+    fsrs_out = {
+        "enabled": len(stabilities) > 0,
+        "count": len(stabilities),
+        "avgStability": round(sum(stabilities) / len(stabilities), 1) if stabilities else 0,
+        "medianStability": round(stabilities[len(stabilities) // 2], 1) if stabilities else 0,
+        "avgDifficulty": round(sum(difficulties) / len(difficulties), 2) if difficulties else 0,
+        "desiredRetention": round(sum(drs) / len(drs) * 100, 1) if drs else 0,
+        "stabilityBuckets": [{"label": s_labels[i], "count": s_bins[i]} for i in range(6)],
+        "difficultyBuckets": [{"label": str(i + 1), "count": d_bins[i]} for i in range(10)],
+    }
+
+    btn_tot = sum(btn_range.values())
+    btn_pass = btn_range[2] + btn_range[3] + btn_range[4]
+
+    return {
+        "meta": {
+            "scope": scope,
+            "range": rng,
+            "deckName": deck_label,
+            "daysInRange": eff_range_days,
+            "bucketDays": bucket_days,
+            "forecastDays": forecast_days,
+            "overdue": overdue,
+        },
+        "today": today_out,
+        "streak": streak_out,
+        "heatmap": heatmap_out,
+        "retention": {
+            "today": fin_ret(ret_today),
+            "week": fin_ret(ret_week),
+            "month": fin_ret(ret_month),
+            "range": fin_ret(ret_range),
+            "buttons": {
+                "again": btn_range[1],
+                "hard": btn_range[2],
+                "good": btn_range[3],
+                "easy": btn_range[4],
+                "total": btn_tot,
+                "passPct": round(btn_pass * 1000 / btn_tot) / 10.0 if btn_tot > 0 else -1,
+            },
+        },
+        "cards": {
+            "total": len(card_rows),
+            "new": c_new,
+            "learning": c_learn,
+            "young": c_young,
+            "mature": c_mature,
+            "suspended": c_susp,
+            "buried": c_buried,
+            "avgIvl": round(ivl_sum / ivl_cnt, 1) if ivl_cnt > 0 else 0,
+            "maxIvl": ivl_max,
+        },
+        "futureDue": future_out,
+        "history": history_out,
+        "hourly": hourly,
+        "fsrs": fsrs_out,
+    }
+
+
 OPS = {"status": op_status, "decks": op_decks, "set_deck": op_set_deck, "next": op_next, "answer": op_answer,
-       "undo": op_undo, "learning": op_learning, "rebuild": op_rebuild, "search": op_search, "search_ids": op_search_ids, "note": op_note, "update_note": op_update_note,
+       "undo": op_undo, "unbury": op_unbury, "card_info": op_card_info, "card_preview": op_card_preview,
+       "learning": op_learning, "rebuild": op_rebuild,
+       "stats": op_stats,
+       "search": op_search, "search_ids": op_search_ids, "note": op_note, "update_note": op_update_note,
        "suspend": op_suspend, "unsuspend": op_unsuspend, "bury": op_bury, "flag": op_flag, "forget": op_forget,
        "set_due": op_set_due, "move": op_move, "delete": op_delete, "add_tags": op_add_tags,
        "remove_tags": op_remove_tags, "tags": op_tags,

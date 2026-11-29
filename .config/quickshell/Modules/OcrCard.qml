@@ -195,7 +195,7 @@ PanelWindow {
         width: card.width
         height: card.height
         radius: card.radius
-        level: 3
+        level: hover.hovered ? 3 : 2
         opacity: card.opacity
         scale: card.scale
         transformOrigin: Item.Bottom
@@ -203,15 +203,15 @@ PanelWindow {
 
     Rectangle {
         id: card
-        width: 580
-        property real h: body.implicitHeight + 32
-        Behavior on h { Spring { speed: "default" } }
-        height: Math.max(0, h)
+        width: 596
+        // follows its content frame by frame: the parts inside already spring (Collapse, the history list),
+        // and a second spring here lagged behind them, so rows spilled out while the list opened
+        height: body.implicitHeight + 28
         anchors.horizontalCenter: parent.horizontalCenter
         radius: Motion.shapeExtraLarge
         color: Colors.surface_container_high
-        property real appear: win.wanted ? 1 : 0
-        Behavior on appear { Spring { speed: "default" } }
+        SpringValue { id: appearS; target: win.wanted ? 1 : 0; stiffness: 380; ratio: 0.8 }
+        readonly property real appear: appearS.value
         y: win.height - height - 28 + (1 - appear) * 40
         opacity: Math.max(0, Math.min(1, appear * 1.6))
         scale: 0.92 + 0.08 * appear
@@ -222,97 +222,150 @@ PanelWindow {
 
         ColumnLayout {
             id: body
-            x: 16
-            y: 16
-            width: parent.width - 32
+            x: 14
+            y: 14
+            width: parent.width - 28
             spacing: 12
 
-            // ---- header: crop, engine, status, close ----
-            RowLayout {
+            // ---- state-reactive header slab: crop, status, speed/device pills, close ----
+            Rectangle {
+                id: headerSlab
+                readonly property bool isErr: Ocr.phase === "error"
+                readonly property bool isBusy: Ocr.phase === "warming" || Ocr.phase === "running"
+                readonly property color fg: isErr ? Colors.on_error_container
+                    : isBusy ? Colors.on_tertiary_container : Colors.on_primary_container
                 Layout.fillWidth: true
-                spacing: 12
+                implicitHeight: headerRow.implicitHeight + 20
+                radius: Motion.shapeLarge
+                color: isErr ? Colors.error_container
+                    : isBusy ? Colors.tertiary_container : Colors.primary_container
+                Behavior on color { ColorFade {} }
 
-                ClippingRectangle {
-                    id: thumb
-                    // as wide as the crop is, so a tall strip isn't cut to a sliver
-                    property real w: thumb.rect ? Math.max(40, Math.min(168, 56 * thumb.rect[2] / Math.max(1, thumb.rect[3]))) : 96
-                    Behavior on w { Spring { speed: "fast" } }
-                    Layout.preferredWidth: Math.max(0, w)
-                    Layout.preferredHeight: 56
-                    radius: Motion.shapeMedium
-                    color: Colors.surface_container_highest
-                    readonly property var rect: Ocr.current ? Ocr.current.rect : null
-                    Image {
-                        anchors.fill: parent
-                        opacity: thumb.rect ? 1 : 0
-                        visible: opacity > 0
-                        Behavior on opacity { Fade {} }
-                        source: !!thumb.rect && Ocr.current ? "file://" + Ocr.current.path : ""
-                        sourceClipRect: thumb.rect ? Qt.rect(thumb.rect[0], thumb.rect[1], thumb.rect[2], thumb.rect[3]) : Qt.rect(0, 0, 0, 0)
-                        fillMode: Image.PreserveAspectFit
-                        cache: false
-                        asynchronous: true
-                    }
-                    LoadingIndicator {
-                        anchors.centerIn: parent
-                        width: 40
-                        height: 40
-                        opacity: Ocr.phase === "warming" || Ocr.phase === "running" ? 1 : 0
-                        visible: opacity > 0
-                        Behavior on opacity { Fade {} }
-                        running: visible
-                    }
-                    Icon {
-                        anchors.centerIn: parent
-                        size: 24
-                        opacity: !thumb.rect && Ocr.phase !== "warming" && Ocr.phase !== "running" ? 1 : 0
-                        visible: opacity > 0
-                        Behavior on opacity { Fade {} }
-                        name: Ocr.phase === "error" ? "error" : "crop_free"
-                        color: Colors.on_surface_variant
-                    }
-                }
-                ColumnLayout {
-                    Layout.fillWidth: true
-                    spacing: 0
-                    StyledText {
-                        role: "titleMedium"
-                        emphasized: true
-                        text: Ocr.phase === "warming" ? "Loading " + Ocr.engineLabel(Ocr.current ? Ocr.current.engine : "paddle") + "…"
-                            : Ocr.phase === "running" ? "Reading…"
-                            : Ocr.phase === "error" ? "Could not read"
-                            : Ocr.result && Ocr.result.text === "" ? "No text found" : "Copied"
-                    }
-                    StyledText {
-                        Layout.fillWidth: true
-                        role: "bodySmall"
-                        color: Colors.on_surface_variant
-                        elide: Text.ElideRight
-                        text: {
-                            if (Ocr.phase === "warming")
-                                return "The first read after a while takes a few seconds";
-                            if (Ocr.phase === "running" || Ocr.phase === "error")
-                                return Ocr.phase === "error" ? Ocr.errorText : "";
-                            if (!Ocr.result)
-                                return "";
-                            const dev = Ocr.result.engine === "manga" ? Ocr.mangaDevice : Ocr.paddleDevice;
-                            return Ocr.engineLabel(Ocr.result.engine) + "  ·  " + Ocr.result.ms + " ms" + (dev ? "  ·  " + dev.toUpperCase() : "")
-                                + (Ocr.hookerSent && Ocr.result.text !== "" ? "  ·  sent to texthooker" : "");
+                RowLayout {
+                    id: headerRow
+                    anchors.fill: parent
+                    anchors.margins: 10
+                    spacing: 12
+
+                    ClippingRectangle {
+                        id: thumb
+                        readonly property var rect: Ocr.current ? Ocr.current.rect : null
+                        // as wide as the crop is, so a tall strip isn't cut to a sliver
+                        SpringValue {
+                            id: thumbW
+                            target: thumb.rect ? Math.max(44, Math.min(168, 60 * thumb.rect[2] / Math.max(1, thumb.rect[3]))) : 96
+                            stiffness: 600
+                            ratio: 0.85
+                            Component.onCompleted: value = target
+                        }
+                        Layout.preferredWidth: Math.max(0, thumbW.value)
+                        Layout.preferredHeight: 60
+                        radius: Motion.shapeMedium
+                        color: Colors.surface_container_highest
+                        Image {
+                            anchors.fill: parent
+                            opacity: thumb.rect ? 1 : 0
+                            visible: opacity > 0
+                            Behavior on opacity { Fade {} }
+                            source: !!thumb.rect && Ocr.current ? "file://" + Ocr.current.path : ""
+                            sourceClipRect: thumb.rect ? Qt.rect(thumb.rect[0], thumb.rect[1], thumb.rect[2], thumb.rect[3]) : Qt.rect(0, 0, 0, 0)
+                            fillMode: Image.PreserveAspectFit
+                            cache: false
+                            asynchronous: true
+                        }
+                        LoadingIndicator {
+                            anchors.centerIn: parent
+                            width: 40
+                            height: 40
+                            opacity: headerSlab.isBusy ? 1 : 0
+                            visible: opacity > 0
+                            Behavior on opacity { Fade {} }
+                            running: visible && win.visible
+                        }
+                        Icon {
+                            anchors.centerIn: parent
+                            size: 24
+                            opacity: !thumb.rect && !headerSlab.isBusy ? 1 : 0
+                            visible: opacity > 0
+                            Behavior on opacity { Fade {} }
+                            name: headerSlab.isErr ? "error" : "crop_free"
+                            color: headerSlab.isErr ? Colors.error : Colors.on_surface_variant
                         }
                     }
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        Layout.alignment: Qt.AlignVCenter
+                        spacing: 4
+                        StyledText {
+                            Layout.fillWidth: true
+                            role: "titleMedium"
+                            emphasized: true
+                            preset: "editorial"
+                            color: headerSlab.fg
+                            text: Ocr.phase === "warming" ? "Loading " + Ocr.engineLabel(Ocr.current ? Ocr.current.engine : "paddle") + "…"
+                                : Ocr.phase === "running" ? "Reading…"
+                                : Ocr.phase === "error" ? "Could not read"
+                                : Ocr.result && Ocr.result.text === "" ? "No text found" : "Copied"
+                        }
+                        StyledText {
+                            Layout.fillWidth: true
+                            visible: Ocr.phase === "warming"
+                            role: "bodySmall"
+                            color: headerSlab.fg
+                            opacity: 0.82
+                            elide: Text.ElideRight
+                            text: "The first read after a while takes a few seconds"
+                        }
+                        Flow {
+                            Layout.fillWidth: true
+                            spacing: 6
+                            visible: Ocr.phase === "done" && !!Ocr.result
+                            InfoPill {
+                                container: Colors.primary
+                                content: Colors.on_primary
+                                text: Ocr.result ? Ocr.engineLabel(Ocr.result.engine) : ""
+                            }
+                            InfoPill {
+                                visible: !!Ocr.result && Ocr.result.ms > 0
+                                container: Colors.surface_container_highest
+                                content: Colors.on_surface
+                                text: Ocr.result ? Ocr.result.ms + " ms" : ""
+                            }
+                            InfoPill {
+                                readonly property string dev: !Ocr.result ? "" : (Ocr.result.engine === "manga" ? Ocr.mangaDevice : Ocr.paddleDevice)
+                                visible: dev !== ""
+                                container: Colors.secondary_container
+                                content: Colors.on_secondary_container
+                                text: dev.toUpperCase()
+                            }
+                            InfoPill {
+                                visible: Ocr.hookerSent && !!Ocr.result && Ocr.result.text !== ""
+                                container: Colors.tertiary_container
+                                content: Colors.on_tertiary_container
+                                text: "Texthooker"
+                            }
+                        }
+                    }
+                    IconButton {
+                        Layout.alignment: Qt.AlignTop
+                        icon: "close"
+                        size: "xs"
+                        onClicked: Ocr.dismiss()
+                        Tooltip { text: "Dismiss" }
+                    }
                 }
-                IconButton { icon: "close"; size: "xs"; onClicked: Ocr.dismiss() }
             }
 
             // ---- the text ----
             Collapse {
                 open: Ocr.phase === "done" && !!Ocr.result && Ocr.result.text !== ""
+                frameSpring: true
                 Layout.fillWidth: true
                 Rectangle {
                     // whole lines only (at most four), so a line is never cut in half at the edge
                     implicitHeight: Math.max(64, Math.min(textEdit.contentHeight, 4 * textEdit.contentHeight / Math.max(1, textEdit.lineCount)) + 24)
                     radius: Motion.shapeLarge
-                    color: Colors.surface_container
+                    color: Colors.surface
                     clip: true
                     Flickable {
                         id: textFlick
@@ -325,17 +378,17 @@ PanelWindow {
                         flickableDirection: Flickable.VerticalFlick
                         clip: true
                         FontMetrics { id: fm; font: textEdit.font }
-                        // the word under the pointer (or the open card) gets a tonal chip behind it
+                        // the word under the pointer (or the open card) gets a crisp tonal pill behind it
                         Repeater {
                             model: win.lit ? textEdit.litRects(win.lit) : []
                             Rectangle {
                                 required property var modelData
-                                x: modelData.x - 2
+                                x: modelData.x - 3
                                 y: modelData.y
-                                width: modelData.w + 4
+                                width: modelData.w + 6
                                 height: modelData.h
                                 radius: Motion.shapeSmall
-                                color: win.popOpen ? Colors.secondary_container : Colors.surface_container_highest
+                                color: win.popOpen ? Colors.primary_container : Colors.secondary_container
                             }
                         }
                         TextEdit {
@@ -389,6 +442,7 @@ PanelWindow {
             }
             Collapse {
                 open: Ocr.phase === "error"
+                frameSpring: true
                 Layout.fillWidth: true
                 Rectangle {
                     implicitHeight: errText.implicitHeight + 24
@@ -409,22 +463,30 @@ PanelWindow {
             // ---- re-read with the other engine, copy again, history ----
             Collapse {
                 open: Ocr.phase === "done" || Ocr.phase === "error"
+                frameSpring: true
                 Layout.fillWidth: true
                 RowLayout {
                     spacing: 8
-                    Chip {
-                        kind: "filter"
-                        text: "Manga"
-                        selected: Ocr.current ? Ocr.current.engine === "manga" : false
-                        enabled: !!Ocr.current && !Ocr.busy
-                        onClicked: Ocr.rerun("manga")
-                    }
-                    Chip {
-                        kind: "filter"
-                        text: "General"
-                        selected: Ocr.current ? Ocr.current.engine === "paddle" : false
-                        enabled: !!Ocr.current && !Ocr.busy
-                        onClicked: Ocr.rerun("paddle")
+                    // which engine read it, and a re-read with the other: a single-select connected group
+                    Row {
+                        spacing: 2
+                        Repeater {
+                            model: [
+                                { k: "manga", t: "Manga", i: "comic_bubble", p: "first" },
+                                { k: "paddle", t: "General", i: "text_fields", p: "last" }
+                            ]
+                            ConnectedButton {
+                                required property var modelData
+                                position: modelData.p
+                                text: modelData.t
+                                icon: modelData.i
+                                showCheck: false
+                                selected: Ocr.current ? Ocr.current.engine === modelData.k : false
+                                iconFilled: selected
+                                enabled: !!Ocr.current && !Ocr.busy
+                                onClicked: if (!selected) Ocr.rerun(modelData.k)
+                            }
+                        }
                     }
                     Item { Layout.fillWidth: true }
                     IconButton {
@@ -435,13 +497,15 @@ PanelWindow {
                         checked: win.historyOpen
                         enabled: Ocr.history.length > 0
                         onClicked: Ocr.historyOpen = !Ocr.historyOpen
+                        Tooltip { text: win.historyOpen ? "Hide history" : "Recent reads" }
                     }
                     Collapse {
                         horizontal: true
                         open: Ocr.phase === "done" && !!Ocr.result && Ocr.result.text !== ""
+                        frameSpring: true
                         Button {
                             size: "xs"
-                            style: "tonal"
+                            style: "filled"
                             icon: win.copied ? "check" : "content_copy"
                             text: win.copied ? "Copied" : "Copy"
                             onClicked: {
@@ -454,76 +518,89 @@ PanelWindow {
             }
 
             // ---- the last few results ----
-            // the wrapper animates its height and clips, so rows can't spill out of the card while it
-            // opens or closes; the card follows because its height is the layout's
             Item {
                 id: historyWrap
                 Layout.fillWidth: true
                 Layout.preferredHeight: Math.max(0, historyWrap.shown)
-                // a spring can undershoot zero, and a negative preferred height means "use the content's"
-                property real shown: win.historyOpen ? historyList.implicitHeight : 0
-                Behavior on shown { Spring { speed: "default" } }
+                readonly property real shown: hSpring.value
+                SpringValue {
+                    id: hSpring
+                    target: win.historyOpen ? historyList.implicitHeight : 0
+                    stiffness: 380
+                    ratio: 0.8
+                    Component.onCompleted: value = target
+                }
                 visible: historyWrap.shown > 0.5 || win.historyOpen
                 clip: true
                 opacity: win.historyOpen ? 1 : 0
                 Behavior on opacity { Fade {} }
-            ColumnLayout {
-                id: historyList
-                width: parent.width
-                spacing: 2
-                Repeater {
-                    model: Math.min(5, Ocr.history.length)
-                    delegate: Item {
-                        id: hrow
-                        required property int index
-                        readonly property var h: Ocr.history[index]
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: 40
-                        HoverHandler { id: rowHover }
-                        Rectangle {
-                            anchors.fill: parent
-                            radius: Motion.shapeMedium
-                            color: rowHover.hovered ? Colors.surface_container_highest : "transparent"
+                ColumnLayout {
+                    id: historyList
+                    width: parent.width
+                    spacing: 2
+                    Repeater {
+                        id: histRep
+                        model: Math.min(5, Ocr.history.length)
+                        delegate: Rectangle {
+                            id: hrow
+                            required property int index
+                            readonly property var h: Ocr.history[index]
+                            readonly property bool isFirst: index === 0
+                            readonly property bool isLast: index === histRep.count - 1
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 42
+                            topLeftRadius: isFirst ? Motion.shapeLarge : Motion.shapeExtraSmall
+                            topRightRadius: isFirst ? Motion.shapeLarge : Motion.shapeExtraSmall
+                            bottomLeftRadius: isLast ? Motion.shapeLarge : Motion.shapeExtraSmall
+                            bottomRightRadius: isLast ? Motion.shapeLarge : Motion.shapeExtraSmall
+                            color: rowHover.hovered ? Colors.surface_container_highest : Colors.surface
                             Behavior on color { ColorFade {} }
-                        }
-                        RowLayout {
-                            anchors.fill: parent
-                            anchors.leftMargin: 12
-                            anchors.rightMargin: 12
-                            spacing: 10
-                            StyledText {
-                                Layout.fillWidth: true
-                                jp: true
-                                role: "bodyLarge"
-                                emphasized: true
-                                elide: Text.ElideRight
-                                text: hrow.h ? hrow.h.text.replace(/\n/g, " ") : ""
+                            HoverHandler { id: rowHover }
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.leftMargin: 12
+                                anchors.rightMargin: 10
+                                spacing: 8
+                                StyledText {
+                                    Layout.fillWidth: true
+                                    jp: true
+                                    role: "bodyLarge"
+                                    emphasized: true
+                                    color: Colors.on_surface
+                                    elide: Text.ElideRight
+                                    text: hrow.h ? hrow.h.text.replace(/\n/g, " ") : ""
+                                }
+                                InfoPill {
+                                    visible: !!hrow.h
+                                    container: hrow.h && hrow.h.engine === "manga" ? Colors.primary_container : Colors.secondary_container
+                                    content: hrow.h && hrow.h.engine === "manga" ? Colors.on_primary_container : Colors.on_secondary_container
+                                    text: hrow.h ? (hrow.h.engine === "manga" ? "Manga" : "General") : ""
+                                }
+                                StyledText {
+                                    role: "labelSmall"
+                                    color: Colors.on_surface_variant
+                                    text: hrow.h ? Qt.formatTime(new Date(hrow.h.ts), "HH:mm") : ""
+                                }
+                                Icon {
+                                    size: 18
+                                    name: "content_copy"
+                                    color: Colors.primary
+                                    opacity: rowHover.hovered ? 1 : 0
+                                    Behavior on opacity { Fade {} }
+                                }
                             }
-                            StyledText {
-                                role: "labelSmall"
-                                color: Colors.on_surface_variant
-                                text: hrow.h ? (hrow.h.engine === "manga" ? "manga" : "general") + " · " + Qt.formatTime(new Date(hrow.h.ts), "HH:mm") : ""
-                            }
-                            Icon {
-                                size: 18
-                                name: "content_copy"
-                                color: Colors.on_surface_variant
-                                opacity: rowHover.hovered ? 1 : 0
-                                Behavior on opacity { Fade {} }
-                            }
-                        }
-                        TapHandler {
-                            onTapped: {
-                                if (hrow.h) {
-                                    Ocr.copyText(hrow.h.text);
-                                    if (Ocr.toast)
-                                        Ocr.toast.showToast("Copied again");
+                            TapHandler {
+                                onTapped: {
+                                    if (hrow.h) {
+                                        Ocr.copyText(hrow.h.text);
+                                        if (Ocr.toast)
+                                            Ocr.toast.showToast("Copied again");
+                                    }
                                 }
                             }
                         }
                     }
                 }
-            }
             }
         }
     }
@@ -551,7 +628,7 @@ PanelWindow {
         shown: win.popOpen
         pinned: win.popPinned
         below: flip
-        width: 380
+        width: 420
         maxBodyH: Math.max(120, Math.min(420, Math.max(roomAbove, roomBelow) - 260))
         x: Math.max(12, Math.min(a.x - width / 2, win.width - width - 12))
         y: Math.max(12, Math.min(win.height - height - 12, flip ? a.y + a.height + 8 : a.y - height - 8))

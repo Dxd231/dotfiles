@@ -22,6 +22,8 @@ Item {
 
     readonly property var devices: Nearby.devices
     readonly property string itemsText: paths.length === 1 ? "“" + paths[0].split("/").pop() + "”" : paths.length + " items"
+    property int hoveredIndex: -1
+    readonly property bool anyLit: hoveredIndex >= 0 || hi >= 0
 
     function show(ps, point, fromBar) {
         paths = ps;
@@ -126,20 +128,41 @@ Item {
             width: parent.width - 48
             spacing: 16
 
-            Column {
+            Row {
                 width: parent.width
-                spacing: 2
-                StyledText {
-                    role: "titleLarge"
-                    color: Colors.on_surface
-                    text: "Send to device"
+                spacing: 12
+                ShapeBadge {
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 40
+                    height: 40
+                    shapeRest: "cookie9"
+                    shapeActive: "cookie9"
+                    calmRest: false
+                    ownHover: false
+                    color: Colors.primary_container
+                    Icon {
+                        anchors.centerIn: parent
+                        name: "send"
+                        size: 20
+                        color: Colors.on_primary_container
+                    }
                 }
-                StyledText {
-                    width: parent.width
-                    role: "bodyMedium"
-                    color: Colors.on_surface_variant
-                    elide: Text.ElideMiddle
-                    text: card.itemsText + " with LocalSend"
+                Column {
+                    width: parent.width - 52
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: 4
+                    StyledText {
+                        role: "titleLarge"
+                        preset: "editorial"
+                        color: Colors.on_surface
+                        text: "Send to device"
+                    }
+                    InfoPill {
+                        text: card.itemsText + " · LocalSend"
+                        container: Colors.secondary_container
+                        content: Colors.on_secondary_container
+                        width: Math.min(parent.width, implicitWidth)
+                    }
                 }
             }
 
@@ -212,14 +235,25 @@ Item {
 
                         width: box.tileW
                         height: 132
+                        z: tile.lit ? 2 : 0
+                        opacity: card.anyLit && !tile.lit ? 0.78 : 1
+                        Behavior on opacity { Fade {} }
+                        SpringValue {
+                            id: tileLift
+                            target: tap.pressed ? 0.94 : tile.lit ? 1.06 : 1
+                            stiffness: 750
+                            ratio: 0.62
+                            epsilon: 0.001
+                        }
+                        scale: tileLift.value
                         Appear { frameSpring: true; lift: 0; from: 0.85; delay: tile.index * 40 }
 
-                        // the keyboard's pick: a quiet fill under the tile (no outline)
+                        // the keyboard/hover pick: a crisp tonal fill under the tile (no outline)
                         Rectangle {
                             anchors.fill: parent
                             radius: Motion.shapeLarge
-                            color: Colors.on_surface
-                            opacity: tile.lit ? (tap.pressed ? 0.10 : 0.08) : 0
+                            color: Colors.secondary_container
+                            opacity: tile.lit ? (tap.pressed ? 0.85 : 0.6) : 0
                             Behavior on opacity { Fade {} }
                         }
 
@@ -233,7 +267,7 @@ Item {
                             amplitude: 2
                             waves: 12
                             value: tile.s && tile.s.total > 0 ? tile.s.done / tile.s.total : 0
-                            waving: tile.st === "sending" && card.open
+                            waving: tile.st === "sending" && card.open && !!Window.window && Window.window.visible
                             opacity: tile.st === "sending" ? 1 : 0
                             visible: opacity > 0.01
                             Behavior on opacity { Fade {} }
@@ -246,11 +280,11 @@ Item {
                             height: 64
                             hovered: tile.lit
                             shapeRest: "cookie9"
-                            shapeActive: "clover4"
-                            active: tile.st === "done"
-                            spinning: tile.st === "waiting" && card.open
+                            shapeActive: tile.bad ? "boom" : "clover4"
+                            active: tile.st === "done" || tile.bad
+                            spinning: tile.st === "waiting" && card.open && !!Window.window && Window.window.visible
                             badgeScale: tile.st === "sending" ? 0.82 : tap.pressed ? 0.94 : 1
-                            color: tile.bad ? Colors.error_container : tile.st === "done" ? Colors.primary : Colors.primary_container
+                            color: tile.bad ? Colors.error_container : tile.st === "done" ? Colors.tertiary : Colors.primary_container
                             Behavior on color { ColorFade {} }
                             Icon {
                                 anchors.centerIn: parent
@@ -258,7 +292,7 @@ Item {
                                 name: tile.st === "done" ? "check" : tile.bad ? "block"
                                     : tile.modelData.deviceType === "mobile" ? "mobile_3" : tile.modelData.deviceType === "web" ? "public"
                                     : tile.modelData.deviceType === "headless" ? "terminal" : "computer"
-                                color: tile.bad ? Colors.on_error_container : tile.st === "done" ? Colors.on_primary : Colors.on_primary_container
+                                color: tile.bad ? Colors.on_error_container : tile.st === "done" ? Colors.on_tertiary : Colors.on_primary_container
                             }
                         }
                         Column {
@@ -270,7 +304,7 @@ Item {
                                 width: parent.width
                                 horizontalAlignment: Text.AlignHCenter
                                 role: "labelLarge"
-                                color: Colors.on_surface
+                                color: tile.lit ? Colors.on_secondary_container : Colors.on_surface
                                 elide: Text.ElideRight
                                 text: tile.modelData.alias
                             }
@@ -278,7 +312,7 @@ Item {
                                 width: parent.width
                                 horizontalAlignment: Text.AlignHCenter
                                 role: "labelSmall"
-                                color: tile.bad ? Colors.error : Colors.on_surface_variant
+                                color: tile.bad ? Colors.error : tile.st === "done" ? Colors.tertiary : Colors.on_surface_variant
                                 elide: Text.ElideRight
                                 value: tile.st === "waiting" ? (tap.hovered ? "Stop" : "Waiting…")
                                      : tile.st === "sending" ? (tap.hovered ? "Stop" : Math.round(ring.value * 100) + " %")
@@ -296,19 +330,34 @@ Item {
                             anchors.fill: parent
                             hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
+                            onEntered: card.hoveredIndex = tile.index
+                            onExited: if (card.hoveredIndex === tile.index) card.hoveredIndex = -1
                             onClicked: card.pick(tile.modelData)
                         }
                     }
                 }
             }
 
-            StyledText {
+            Item {
                 width: parent.width
-                role: "labelMedium"
-                color: Colors.on_surface_variant
-                elide: Text.ElideRight
-                visible: Nearby.alias !== ""
-                text: "Others see this PC as “" + Nearby.alias + "”"
+                height: 22
+                StyledText {
+                    anchors.left: parent.left
+                    anchors.right: escHint.left
+                    anchors.rightMargin: 8
+                    anchors.verticalCenter: parent.verticalCenter
+                    role: "labelMedium"
+                    color: Colors.on_surface_variant
+                    elide: Text.ElideRight
+                    visible: Nearby.alias !== ""
+                    text: "Visible as “" + Nearby.alias + "”"
+                }
+                KeyCap {
+                    id: escHint
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: "Esc"
+                }
             }
         }
     }

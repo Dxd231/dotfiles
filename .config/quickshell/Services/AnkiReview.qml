@@ -40,6 +40,37 @@ Singleton {
     property bool busy: false
     // reviews answered since the overlay was opened
     property int answered: 0
+    property int sessionGood: 0
+    property int sessionAgain: 0
+    property double sessionStartedAt: 0
+    readonly property int accuracy: (sessionGood + sessionAgain) > 0
+        ? Math.round(sessionGood * 100 / (sessionGood + sessionAgain)) : -1
+    property real pacePerMin: 0
+    property var _lastEases: []
+    property var allTags: []
+    // transient feedback pill inside the overlay (clears after 2.2 s)
+    property string toastMessage: ""
+
+    function showToast(msg) {
+        toastMessage = msg || "";
+        if (toastMessage !== "")
+            toastTimer.restart();
+        else
+            toastTimer.stop();
+    }
+    Timer {
+        id: toastTimer
+        interval: 2200
+        onTriggered: ar.toastMessage = ""
+    }
+    function _updatePace() {
+        if (answered <= 0 || sessionStartedAt <= 0) {
+            pacePerMin = 0;
+            return;
+        }
+        const mins = Math.max(0.25, (Date.now() - sessionStartedAt) / 60000);
+        pacePerMin = Math.round((answered / mins) * 10) / 10;
+    }
 
     // ---- upkeep (Health shows these) ----
     // the anki package version the worker runs, and the one on disk; they differ after a pacman upgrade until the
@@ -62,7 +93,7 @@ Singleton {
     property bool learnNotice: false
     property bool snoozed: false
     readonly property int snoozeMin: 10
-    readonly property bool quiet: Mpv.playing || Manga.open || Wellbeing.locked
+    readonly property bool quiet: Mpv.playing || Manga.open || Session.blocked
         || !!(Hyprland.focusedMonitor?.activeWorkspace?.hasFullscreen)
     readonly property bool toastShown: learnNotice && !snoozed && !quiet && !open && ready
 
@@ -114,8 +145,41 @@ Singleton {
 
     // ---- the overlay (Modules/AnkiView.qml binds to these) ----
     property bool open: false
-    // "review" or "browse"
+    // "review", "browse", or "stats"
     property string page: "review"
+
+    // ---- collection & deck statistics (op: "stats") ----
+    property var statsData: null
+    property bool statsLoading: false
+    property string statsError: ""
+    // "deck" | "collection"
+    property string statsScope: "deck"
+    // "1m" | "3m" | "1y" | "all"
+    property string statsRange: "1m"
+    property int _statsSeq: 0
+
+    function loadStats(scope, range) {
+        if (scope !== undefined && scope !== "")
+            statsScope = scope;
+        if (range !== undefined && range !== "")
+            statsRange = range;
+        if (!ready)
+            return;
+        const seq = ++_statsSeq;
+        statsLoading = true;
+        statsError = "";
+        request("stats", { scope: statsScope, range: statsRange, deck: deck }, d => {
+            if (seq !== ar._statsSeq)
+                return;
+            ar.statsData = d;
+            ar.statsLoading = false;
+        }, err => {
+            if (seq !== ar._statsSeq)
+                return;
+            ar.statsError = err || "Failed to load stats";
+            ar.statsLoading = false;
+        });
+    }
 
     // the collection changed behind the UI's back (a note added or edited over AnkiConnect)
     signal collectionChanged(string what, var noteIds)
@@ -134,10 +198,17 @@ Singleton {
         snooze.stop();
         if (!open) {
             answered = 0;
+            sessionGood = 0;
+            sessionAgain = 0;
+            sessionStartedAt = Date.now();
+            pacePerMin = 0;
+            _lastEases = [];
             open = true;
         }
         if (page === "review")
             start();
+        else if (page === "stats")
+            loadStats();
     }
     function browse(query, noteId) {
         show("browse");
@@ -218,6 +289,12 @@ Singleton {
         stopAudio();
         request("answer", { cardId: card.cardId, ease: ease }, d => {
             ar.answered++;
+            if (ease === 3)
+                ar.sessionGood++;
+            else if (ease === 1)
+                ar.sessionAgain++;
+            ar._lastEases = ar._lastEases.concat([ease]);
+            ar._updatePace();
             ar._gotNext(d);
         }, msg => {
             // the card went stale (a note changed over AnkiConnect): fetch it again
@@ -231,8 +308,18 @@ Singleton {
         busy = true;
         stopAudio();
         request("undo", {}, d => {
-            if (d.undone === "Answer Card" && ar.answered > 0)
+            if (d.undone === "Answer Card" && ar.answered > 0) {
                 ar.answered--;
+                if (ar._lastEases.length > 0) {
+                    const last = ar._lastEases[ar._lastEases.length - 1];
+                    ar._lastEases = ar._lastEases.slice(0, -1);
+                    if (last === 3 && ar.sessionGood > 0)
+                        ar.sessionGood--;
+                    else if (last === 1 && ar.sessionAgain > 0)
+                        ar.sessionAgain--;
+                }
+                ar._updatePace();
+            }
             ar._gotNext(d.next);
             ar.undone(d.undone);
         }, _busyFail);
@@ -243,7 +330,87 @@ Singleton {
             ar._checkLearning(true);
             if (ar.open && ar.page === "review")
                 ar.start();
+            else if (ar.open && ar.page === "stats" && ar.statsScope === "deck")
+                ar.loadStats();
         });
+    }
+    function flagCard(flag) {
+        if (!card)
+            return;
+        const f = Math.max(0, Math.min(7, Number(flag) || 0));
+        const cid = card.cardId;
+        card = Object.assign({}, card, { flag: f });
+        request("flag", { cardIds: [cid], flag: f }, () => {
+            ar.showToast(f === 0 ? "Flag cleared" : "Flag " + f);
+        }, msg => {
+            ar._fail(msg);
+            ar.start();
+        });
+    }
+    function buryCard() {
+        if (busy || !card)
+            return;
+        busy = true;
+        stopAudio();
+        request("bury", { cardIds: [card.cardId] }, () => {
+            ar.showToast("Card buried");
+            ar.start();
+            Anki.refresh();
+        }, _busyFail);
+    }
+    function suspendCard() {
+        if (busy || !card)
+            return;
+        busy = true;
+        stopAudio();
+        request("suspend", { cardIds: [card.cardId] }, () => {
+            ar.showToast("Card suspended");
+            ar.start();
+            Anki.refresh();
+        }, _busyFail);
+    }
+    function unburyDeck(mode) {
+        if (busy)
+            return;
+        busy = true;
+        request("unbury", { mode: mode || "all" }, d => {
+            ar._gotNext(d);
+            ar.showToast("Unburied cards");
+            Anki.refresh();
+        }, _busyFail);
+    }
+    function rebuildFurigana(noteId, fn) {
+        if (!noteId)
+            return;
+        request("rebuild", { noteId: noteId }, d => {
+            const ok = !!(d && d.ok);
+            ar.showToast(ok ? "Furigana rebuilt" : "No furigana changes");
+            if (ok && ar.card && ar.card.noteId === noteId)
+                ar.start();
+            if (fn)
+                fn(ok);
+        });
+    }
+    function cardInfo(cardId, fn, errFn) {
+        if (!cardId)
+            return;
+        request("card_info", { cardId: cardId }, fn, errFn);
+    }
+    function cardPreview(cardId, fn, errFn) {
+        if (!cardId)
+            return;
+        request("card_preview", { cardId: cardId }, fn, errFn);
+    }
+    function loadTags() {
+        request("tags", {}, d => ar.allTags = d || [], () => {});
+    }
+    function copyText(text, label) {
+        const s = String(text || "").trim();
+        if (!s)
+            return;
+        Clipboard._selfCopyAt = Date.now();
+        Quickshell.execDetached(["wl-copy", "-t", "text/plain;charset=utf-8", "--", s]);
+        showToast(label ? "Copied " + label : "Copied");
     }
     // a browse op that changes the collection (update_note, suspend, delete...): afterwards the counts and the undo
     // label are fetched again and `edited` tells the browser to reload what it shows
@@ -252,6 +419,8 @@ Singleton {
         request(op, args, d => {
             if (fn) fn(d);
             ar.request("status", {}, ar._status);
+            if (op === "add_tags" || op === "remove_tags" || op === "update_note")
+                ar.loadTags();
             ar.edited(op);
             Anki.refresh();
         });
@@ -266,19 +435,49 @@ Singleton {
     }
 
     // ---- audio: the card's own sound files, in order ----
-    function play(paths) {
-        audio.running = false;
-        if (!paths || paths.length === 0)
-            return;
+    readonly property bool audioPlaying: audio.running || _pendingAudio !== null
+    property string audioKind: ""
+    property var _pendingAudio: null
+    function _launchAudio(paths, kind) {
+        audioKind = kind || "all";
         // no config: the user's mpv scripts (immersion tracking, the OSC) must not see card audio
         audio.command = ["mpv", "--no-config", "--no-video", "--really-quiet", "--"].concat(paths);
         audio.running = true;
     }
+    function play(paths, kind) {
+        if (!paths || paths.length === 0) {
+            stopAudio();
+            return;
+        }
+        if (audio.running) {
+            // Wait for the previous mpv process to exit before launching the next one so its
+            // delayed running=false transition cannot clobber the new audioKind highlight.
+            _pendingAudio = { paths: paths, kind: kind || "all" };
+            audioKind = kind || "all";
+            audio.running = false;
+            return;
+        }
+        _pendingAudio = null;
+        _launchAudio(paths, kind);
+    }
     function stopAudio() {
+        _pendingAudio = null;
+        audioKind = "";
         audio.running = false;
     }
     Process {
         id: audio
+        onRunningChanged: {
+            if (running)
+                return;
+            if (ar._pendingAudio !== null) {
+                const next = ar._pendingAudio;
+                ar._pendingAudio = null;
+                ar._launchAudio(next.paths, next.kind);
+            } else {
+                ar.audioKind = "";
+            }
+        }
     }
 
     // ---- the worker ----
@@ -358,6 +557,8 @@ Singleton {
             _outbox = [];
             Anki.refresh();
             _checkLearning(true);
+            loadDecks();
+            loadTags();
             break;
         case "waiting":
             status = "waiting";
@@ -408,6 +609,164 @@ Singleton {
         }
     }
 
+    // ---- remining & batch snapshot upgrade (scripts/anki_remine.py) ----
+    readonly property string remineScript: Quickshell.shellDir + "/scripts/anki_remine.py"
+    property bool remineBusy: false
+    property var remineData: null
+    property string remineError: ""
+    property int batchUpgradeable: -1
+    property bool batchRunning: false
+    property int batchDone: 0
+    property int batchTotal: 0
+    property int batchUpgraded: 0
+    property int batchFailed: 0
+    property string batchCurrent: ""
+
+    property var _remineCb: null
+    property string _remineOut: ""
+    property string _remineMode: ""
+
+    function _runRemine(mode, argv, payload, cb) {
+        if (remineProc.running)
+            return;
+        remineBusy = true;
+        remineError = "";
+        _remineOut = "";
+        _remineMode = mode;
+        _remineCb = cb || null;
+        remineProc.command = payload !== null
+            ? ["bash", "-c", 'printf "%s" "$1" | python3 "$2" "$3"', "_", JSON.stringify(payload), remineScript, argv[0]]
+            : ["python3", remineScript].concat(argv);
+        remineProc.running = true;
+    }
+
+    Process {
+        id: remineProc
+        running: false
+        stdout: SplitParser {
+            onRead: line => ar._remineOut += line + "\n"
+        }
+        onExited: (code, _st) => {
+            ar.remineBusy = false;
+            const cb = ar._remineCb;
+            const mode = ar._remineMode;
+            ar._remineCb = null;
+            ar._remineMode = "";
+            let parsed = null;
+            try {
+                parsed = JSON.parse(ar._remineOut.trim());
+            } catch (_e) {
+                parsed = { error: ar._remineOut.trim() || ("Remine failed (exit " + code + ")") };
+            }
+            if (code !== 0 || !parsed || parsed.error) {
+                ar.remineError = (parsed && parsed.error) ? parsed.error : "Remine failed";
+                if (cb) cb(null, ar.remineError);
+                return;
+            }
+            if (mode === "inspect") {
+                ar.remineData = parsed;
+            } else if (mode === "batch_scan") {
+                ar.batchUpgradeable = parsed.count || 0;
+            } else {
+                // Media/span/definition updated in place — refresh active review card and browser
+                if (ar.open && ar.page === "review")
+                    ar.start();
+                ar.edited("remine");
+                if (mode === "recapture")
+                    ar.showToast("Re-captured " + (parsed.picHeight ? parsed.picHeight + "p " : "") + "media");
+                else if (mode === "respan")
+                    ar.showToast("Updated sentence span & media");
+                else if (mode === "refetch")
+                    ar.showToast(parsed.message || "Rebuilt note via AJT");
+            }
+            if (cb) cb(parsed, "");
+        }
+    }
+
+    function remineInspect(noteId, cb) {
+        if (!noteId)
+            return;
+        remineData = null;
+        _runRemine("inspect", ["inspect", String(noteId)], null, cb);
+    }
+    function remineRecapture(args, cb) {
+        _runRemine("recapture", ["recapture"], args, cb);
+    }
+    function remineRespan(args, cb) {
+        _runRemine("respan", ["respan"], args, cb);
+    }
+    function remineRefetch(noteId, term, reading, cb) {
+        _runRemine("refetch", ["refetch"], { noteId: noteId, term: term || "", reading: reading || "" }, cb);
+    }
+    function batchScanUpgrades(cb) {
+        _runRemine("batch_scan", ["batch_scan"], null, cb);
+    }
+
+    Process {
+        id: batchProc
+        running: false
+        stdout: SplitParser {
+            onRead: line => {
+                if (!line.trim())
+                    return;
+                let m;
+                try {
+                    m = JSON.parse(line);
+                } catch (_e) {
+                    return;
+                }
+                if (m.event === "progress") {
+                    ar.batchDone = m.done || 0;
+                    ar.batchTotal = m.total || 0;
+                    ar.batchUpgraded = m.upgraded || 0;
+                    ar.batchFailed = m.failed || 0;
+                    ar.batchCurrent = m.current || "";
+                } else if (m.event === "done") {
+                    ar.batchUpgraded = m.upgraded || 0;
+                    ar.batchFailed = m.failed || 0;
+                    ar.batchTotal = m.total || 0;
+                    ar.batchDone = ar.batchTotal;
+                    ar.batchUpgradeable = Math.max(0, ar.batchUpgradeable - ar.batchUpgraded);
+                }
+            }
+        }
+        onExited: (_code, _st) => {
+            const wasRunning = ar.batchRunning;
+            ar.batchRunning = false;
+            if (wasRunning) {
+                if (ar.open && ar.page === "review")
+                    ar.start();
+                ar.edited("remine");
+                ar.showToast("Batch remine: " + ar.batchUpgraded + " upgraded" + (ar.batchFailed > 0 ? ", " + ar.batchFailed + " failed" : ""));
+            }
+        }
+    }
+
+    function batchStartUpgrade(noteIds) {
+        if (batchProc.running)
+            return;
+        batchRunning = true;
+        batchDone = 0;
+        batchTotal = 0;
+        batchUpgraded = 0;
+        batchFailed = 0;
+        batchCurrent = "";
+        if (noteIds && noteIds.length > 0) {
+            batchProc.command = ["bash", "-c", 'printf "%s" "$1" | python3 "$2" batch_notes', "_",
+                                 JSON.stringify({ noteIds: noteIds, animated: true, captureAudio: false }), remineScript];
+        } else {
+            batchProc.command = ["python3", remineScript, "batch_upgrade"];
+        }
+        batchProc.running = true;
+    }
+    function batchCancelUpgrade() {
+        if (!batchProc.running)
+            return;
+        batchRunning = false;
+        batchProc.running = false;
+        showToast("Batch remine cancelled");
+    }
+
     IpcHandler {
         target: "ankireview"
         function status(): string {
@@ -419,6 +778,7 @@ Singleton {
         }
         function open(): void { ar.show("review"); }
         function browse(): void { ar.show("browse"); }
+        function openStats(): void { ar.show("stats"); }
         function search(query: string): void { ar.browse(query, 0); }
         function close(): void { ar.close(); }
         function toggle(): void { if (ar.open) ar.close(); else ar.show("review"); }
@@ -431,5 +791,22 @@ Singleton {
                                     notice: ar.learnNotice, snoozed: ar.snoozed, quiet: ar.quiet, toast: ar.toastShown });
         }
         function later(): void { ar.later(); }
+        function decks(): string { return JSON.stringify(ar.decks); }
+        function setDeck(name: string): void { ar.setDeck(name); }
+        function flag(n: int): void { ar.flagCard(n); }
+        function bury(): void { ar.buryCard(); }
+        function suspend(): void { ar.suspendCard(); }
+        function unbury(): void { ar.unburyDeck("all"); }
+        function stats(): string {
+            return JSON.stringify({ answered: ar.answered, good: ar.sessionGood, again: ar.sessionAgain,
+                                    accuracy: ar.accuracy, pacePerMin: ar.pacePerMin });
+        }
+        function batchScan(): void { ar.batchScanUpgrades(); }
+        function batchUpgrade(): void { ar.batchStartUpgrade(); }
+        function batchStatus(): string {
+            return JSON.stringify({ running: ar.batchRunning, done: ar.batchDone, total: ar.batchTotal,
+                                    upgraded: ar.batchUpgraded, failed: ar.batchFailed,
+                                    upgradeable: ar.batchUpgradeable, current: ar.batchCurrent });
+        }
     }
 }

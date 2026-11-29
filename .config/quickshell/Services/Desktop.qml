@@ -5,26 +5,28 @@ import Quickshell.Io
 import Quickshell.Hyprland
 import qs
 
-// Per-workspace switch between the scrolling tiling layout and a floating desktop. Leaving tiling remembers
-// each window's column order and width so tiling comes back the way it was left; entering desktop stacks the
-// workspace's windows in a centred cascade. A window that moves to a workspace takes on that workspace's mode.
-// Modes are kept per workspace number across sessions; snapshots are keyed by window address, so they only
-// live as long as the Hyprland session.
+// Per-workspace switch between a floating desktop (default) and the scrolling tiling layout. Leaving tiling
+// remembers each window's column order and width so tiling comes back the way it was left; entering desktop
+// stacks the workspace's windows in a centred cascade. A window that moves to a workspace takes on that
+// workspace's mode. Modes are kept per workspace number across sessions; snapshots are keyed by window
+// address, so they only live as long as the Hyprland session.
 Singleton {
     id: desktop
 
-    // ws id (as a string) -> "desktop"; a workspace that isn't listed tiles
+    // ws id (as a string) -> "tiling"; a workspace that isn't listed floats (desktop mode is the default)
     property var modes: ({})
     readonly property int focusedWs: Hyprland.focusedWorkspace?.id ?? -1
-    function isDesktop(ws) { return modes[String(ws)] === "desktop"; }
-    // the focused workspace's mode: the dock, SUPER+F and the bar follow it
+    function isDesktop(ws) { return modes[String(ws)] !== "tiling"; }
+    // the focused workspace's mode: the dock and SUPER+F follow it
     readonly property bool active: isDesktop(focusedWs)
     readonly property string mode: active ? "desktop" : "tiling"
     // addr -> { ws, col, frac, floating, at, size } for the tiled layout
     property var tiling: ({})
-    // addr -> true for windows the shell floated (cascade, placement, fill, tile); only these tile again when
-    // they land on a tiling workspace, the ones Hyprland floats itself (dialogs, rules) stay floating
+    // addr -> true for windows the shell floated (cascade, placement, fill, tile, session restore)
     property var ours: ({})
+    // addr -> true for windows Hyprland floated on its own (dialogs, window rules) or the user explicitly
+    // floated on a tiling workspace; these stay floating when switching to or moving onto a tiling workspace
+    property var nativeFloat: ({})
     function _own(addr, on) {
         const key = _norm(addr);
         if (!!ours[key] === on)
@@ -35,6 +37,24 @@ Singleton {
         else
             delete next[key];
         ours = next;
+    }
+    function _native(addr, on) {
+        const key = _norm(addr);
+        if (!!nativeFloat[key] === on)
+            return;
+        const next = Object.assign({}, nativeFloat);
+        if (on)
+            next[key] = true;
+        else
+            delete next[key];
+        nativeFloat = next;
+    }
+    // called by Session when it restores a floating window onto a desktop workspace so adoptProc does not
+    // mistake it for a Hyprland-floated dialog/rule
+    function own(addr) {
+        _own(addr, true);
+        _native(addr, false);
+        _save();
     }
     // addr -> time until which its workspace moves are the shell's own (parking, restore) and not adopted
     property var _quiet: ({})
@@ -189,12 +209,13 @@ Singleton {
             delete next[r.a];
             const sel = _sel(r.a);
             const onDesktop = isDesktop(r.m.ws);
-            r.tile = !onDesktop && (!r.m.floating || !!ours[r.a]);
+            r.tile = !onDesktop && (!r.m.floating || !nativeFloat[r.a]);
             _hush(r.a);
             _d('hl.dsp.window.move({ workspace = ' + r.m.ws + ', follow = false, ' + sel + ' })');
             if (r.m.floating && r.tile) {
                 _d('hl.dsp.window.float({ action = "disable", ' + sel + ' })');
                 _own(r.a, false);
+                _native(r.a, false);
             } else if (r.m.floating) {
                 _d('hl.dsp.window.resize({ x = ' + r.m.size[0] + ', y = ' + r.m.size[1] + ', exact = true, ' + sel + ' })');
                 _d('hl.dsp.window.move({ x = ' + r.m.at[0] + ', y = ' + r.m.at[1] + ', exact = true, ' + sel + ' })');
@@ -353,20 +374,23 @@ Singleton {
                     live.add(desktop._norm(t.address));
             if (live.size === 0)
                 return;
-            if (desktop._migrate) {
-                const m = {};
-                for (const t of Hyprland.toplevels.values)
-                    if (t.workspace && t.workspace.id >= 1)
-                        m[String(t.workspace.id)] = "desktop";
-                desktop.modes = m;
-                desktop._migrate = false;
-                desktop._save();
-            }
-            const deadOurs = Object.keys(desktop.ours).filter(a => !live.has(a));
-            for (const a of deadOurs)
-                desktop._own(a, false);
-            const next = {};
             let changed = false;
+            const deadOurs = Object.keys(desktop.ours).filter(a => !live.has(a));
+            for (const a of deadOurs) {
+                desktop._own(a, false);
+                changed = true;
+            }
+            const deadNative = Object.keys(desktop.nativeFloat).filter(a => !live.has(a));
+            for (const a of deadNative) {
+                desktop._native(a, false);
+                changed = true;
+            }
+            const deadFilled = Object.keys(desktop.filled).filter(a => !live.has(a));
+            for (const a of deadFilled) {
+                desktop._unfill(a);
+                changed = true;
+            }
+            const next = {};
             for (const a of Object.keys(desktop.minimized)) {
                 if (live.has(a))
                     next[a] = desktop.minimized[a];
@@ -409,8 +433,8 @@ Singleton {
             else
                 desktop._toTiling(ws);
             const next = Object.assign({}, desktop.modes);
-            if (target === "desktop")
-                next[String(ws)] = "desktop";
+            if (target === "tiling")
+                next[String(ws)] = "tiling";
             else
                 delete next[String(ws)];
             desktop.modes = next;
@@ -497,6 +521,7 @@ Singleton {
     function _cascade(o, n) {
         const mon = _monitor(o);
         const r = (mon.reserved || [0, 0, 0, 0]).slice();
+        r[1] = Math.max(r[1], barReserve);
         r[3] = Math.max(r[3], dockReserve);
         const sc = mon.scale || 1;
         const w = Math.round((mon.width / sc - r[0] - r[2]) * 0.6);
@@ -525,12 +550,13 @@ Singleton {
             ? Hyprland.activeToplevel.lastIpcObject.address : "";
         for (const o of known.concat(fresh)) {
             const t = tiling[o.address];
-            if (t ? t.floating : (o.floating && !ours[o.address]))
+            if (t ? t.floating : (o.floating && !!nativeFloat[o.address]))
                 continue;
             const sel = _sel(o.address);
             if (o.floating)
                 _d('hl.dsp.window.float({ action = "disable", ' + sel + ' })');
             _own(o.address, false);
+            _native(o.address, false);
             _unfill(o.address);
             _unsnap(o.address);
             // a window opened in desktop mode gets the layout's default width rather than its floating one
@@ -562,6 +588,7 @@ Singleton {
                 desktop._unsnap("0x" + String(event.data));
                 desktop._forget("0x" + String(event.data));
                 desktop._own("0x" + String(event.data), false);
+                desktop._native("0x" + String(event.data), false);
                 return;
             }
             if (event.name === "activewindowv2") {
@@ -587,26 +614,26 @@ Singleton {
                         return;
                 }
                 if (Number(f[1]) >= 1 && !desktop.busy)
-                    desktop._adoptLater(addr);
+                    desktop._adoptLater(addr, false);
                 return;
             }
             if (desktop.busy || event.name !== "openwindow")
                 return;
-            desktop._adoptLater("0x" + String(event.data).split(",")[0]);
+            desktop._adoptLater("0x" + String(event.data).split(",")[0], true);
         }
     }
 
     // ---- adopting a workspace's mode ----
     // Windows that open on or move to a workspace queue here. On a desktop workspace a tiled one is floated and
     // lands in the middle of the usable area, like macOS, no bigger than 70% × 80% of it; while another floating
-    // window already sits on that spot it steps down and right. On a tiling workspace one the shell floated
-    // tiles again. Windows Hyprland floats on its own (dialogs, rules) keep Hyprland's placement, which already
-    // centres them on their parent. Stage 0 reads the windows as they are, stage 1 the floating sizes.
-    property var _pending: []
-    function _adoptLater(addr) {
+    // window already sits on that spot it steps down and right. On a tiling workspace one not natively floated
+    // tiles again. Windows Hyprland floats on its own (dialogs, rules) are noted on open and keep Hyprland's
+    // placement, which already centres them on their parent. Stage 0 reads the windows as they are, stage 1 the
+    // floating sizes.
+    property var _pending: ({})
+    function _adoptLater(addr, opened) {
         const key = _norm(addr);
-        if (_pending.indexOf(key) === -1)
-            _pending.push(key);
+        _pending[key] = !!_pending[key] || !!opened;
         adoptDelay.restart();
     }
     Timer {
@@ -617,8 +644,9 @@ Singleton {
                 restart();
                 return;
             }
-            adoptProc.addrs = desktop._pending;
-            desktop._pending = [];
+            adoptProc.opened = desktop._pending;
+            adoptProc.addrs = Object.keys(desktop._pending);
+            desktop._pending = {};
             adoptProc.stage = 0;
             adoptProc.running = true;
         }
@@ -626,6 +654,7 @@ Singleton {
     Process {
         id: adoptProc
         property var addrs: []
+        property var opened: ({})
         property int stage: 0
         command: ["/usr/bin/hyprctl", "-j", "clients"]
         stdout: StdioCollector {
@@ -646,15 +675,25 @@ Singleton {
                 const toPlace = [];
                 for (const o of list) {
                     const sel = desktop._sel(o.address);
-                    if (desktop.isDesktop(o.workspace.id) && !o.floating) {
-                        desktop._d('hl.dsp.window.float({ action = "enable", ' + sel + ' })');
-                        desktop._own(o.address, true);
-                        toPlace.push(o.address);
-                    } else if (!desktop.isDesktop(o.workspace.id) && o.floating && desktop.ours[o.address]) {
-                        desktop._d('hl.dsp.window.float({ action = "disable", ' + sel + ' })');
-                        desktop._own(o.address, false);
-                        desktop._unfill(o.address);
-                        desktop._unsnap(o.address);
+                    const isOpen = !!adoptProc.opened[o.address];
+                    if (desktop.isDesktop(o.workspace.id)) {
+                        if (!o.floating) {
+                            desktop._d('hl.dsp.window.float({ action = "enable", ' + sel + ' })');
+                            desktop._own(o.address, true);
+                            desktop._native(o.address, false);
+                            toPlace.push(o.address);
+                        } else if (isOpen && !desktop.ours[o.address]) {
+                            desktop._native(o.address, true);
+                        }
+                    } else if (o.floating) {
+                        if (isOpen && !desktop.ours[o.address]) {
+                            desktop._native(o.address, true);
+                        } else if (!desktop.nativeFloat[o.address]) {
+                            desktop._d('hl.dsp.window.float({ action = "disable", ' + sel + ' })');
+                            desktop._own(o.address, false);
+                            desktop._unfill(o.address);
+                            desktop._unsnap(o.address);
+                        }
                     }
                 }
                 desktop._flush();
@@ -710,21 +749,24 @@ Singleton {
     property var filled: ({})
     function isFilled(addr) { return filled[_norm(addr)] !== undefined; }
 
-    // The pinned dock's strip at the bottom (set by AppDock). The dock claims no exclusive zone, since that
-    // would push the desktop widgets out too, so windows are kept clear of it here: floating ones by the
-    // work area below, tiled ones by a matching bottom gap.
+    // The pinned dock's bottom strip (set by AppDock) and pinned top bar's strip (set by Bar). Neither claims
+    // an exclusive zone, since that would push the desktop widgets out too, so windows are kept clear of them
+    // here: floating ones by the work area below, tiled ones by matching outer gaps.
     property real dockReserve: 0
+    property real barReserve: 0
     readonly property int baseGap: 16
     onDockReserveChanged: Qt.callLater(_tellHyprland)
+    onBarReserveChanged: Qt.callLater(_tellHyprland)
 
     // { x, y, w, h } of a monitor's usable area in layout coordinates
     function _workArea(mo) {
         const sc = mo.scale || 1;
         const r = mo.reserved || [0, 0, 0, 0];
         const g = snapGap;
+        const top = Math.max(r[1], barReserve);
         const bottom = Math.max(r[3], dockReserve);
-        return { x: mo.x + r[0] + g, y: mo.y + r[1] + g,
-                 w: mo.width / sc - r[0] - r[2] - 2 * g, h: mo.height / sc - r[1] - bottom - 2 * g };
+        return { x: mo.x + r[0] + g, y: mo.y + top + g,
+                 w: mo.width / sc - r[0] - r[2] - 2 * g, h: mo.height / sc - top - bottom - 2 * g };
     }
 
     // no address fills the focused window; in tiling mode it is plain fullscreen
@@ -789,7 +831,7 @@ Singleton {
             return;
         }
         const g = baseGap;
-        const gaps = "{ top = " + g + ", right = " + g + ", bottom = " + Math.round(g + dockReserve) + ", left = " + g + " }";
+        const gaps = "{ top = " + Math.round(g + barReserve) + ", right = " + g + ", bottom = " + Math.round(g + dockReserve) + ", left = " + g + " }";
         tellProc.command = ["/usr/bin/hyprctl", "eval",
             "qs_desktop = " + (active ? "true" : "false") + "; hl.config({ general = { gaps_out = " + gaps + " } })"];
         tellProc.running = true;
@@ -1005,7 +1047,7 @@ Singleton {
     function _openLayouts(mo, lx, mw, mh) {
         const tw = layoutTileW, th = Math.round(tw * mh / mw), pad = layoutPad, n = snapLayouts.length;
         const w = 2 * pad + n * tw + (n - 1) * pad, h = 2 * pad + th;
-        const top = (mo.reserved ? mo.reserved[1] : 0) + 8;
+        const top = Math.max(mo.reserved ? mo.reserved[1] : 0, barReserve) + 8;
         const x = Math.round(Math.max(16, Math.min(mw - w - 16, lx - w / 2)));
         const tiles = snapLayouts.map((l, i) => ({
             x: pad + i * (tw + pad), y: pad, w: tw, h: th,
@@ -1228,6 +1270,9 @@ Singleton {
             // floated on purpose on a tiling workspace, it stays floating wherever it goes
             if (isDesktop(o.workspace.id))
                 _own(o.address, true);
+            else
+                _native(o.address, true);
+            _save();
         }
         _d('hl.dsp.window.resize({ x = ' + r.w + ', y = ' + r.h + ', exact = true, ' + sel + ' })');
         _d('hl.dsp.window.move({ x = ' + r.x + ', y = ' + r.y + ', exact = true, ' + sel + ' })');
@@ -1241,11 +1286,8 @@ Singleton {
     // ---- persistence ----
     function _save() {
         store.setText(JSON.stringify({ instance: instance, modes: modes, tiling: tiling, minimized: minimized,
-                                       filled: filled, ours: ours }));
+                                       filled: filled, ours: ours, nativeFloat: nativeFloat }));
     }
-    // a file from the global mode said "desktop": every workspace with windows becomes a desktop one, once the
-    // toplevels are in
-    property bool _migrate: false
     FileView {
         id: store
         path: Paths.state + "/desktop.json"
@@ -1256,17 +1298,28 @@ Singleton {
                 const d = JSON.parse(text());
                 if (!d)
                     return;
-                // workspace numbers mean the same thing in every session
-                if (d.modes)
-                    desktop.modes = d.modes;
+                // workspace numbers mean the same thing in every session; only non-default "tiling" overrides are kept
+                let stale = false;
+                if (d.modes) {
+                    const m = {};
+                    for (const k in d.modes) {
+                        if (d.modes[k] === "tiling")
+                            m[k] = "tiling";
+                        else
+                            stale = true;
+                    }
+                    desktop.modes = m;
+                }
                 // addresses are only meaningful inside the Hyprland session that handed them out
                 if (d.instance === desktop.instance) {
-                    desktop._migrate = !d.modes && d.mode === "desktop";
                     desktop.tiling = d.tiling || {};
                     desktop.minimized = d.minimized || {};
                     desktop.filled = d.filled || {};
                     desktop.ours = d.ours || {};
+                    desktop.nativeFloat = d.nativeFloat || {};
                 }
+                if (stale)
+                    Qt.callLater(desktop._save);
             } catch (e) {}
         }
     }

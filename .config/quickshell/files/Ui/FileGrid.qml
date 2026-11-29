@@ -44,9 +44,13 @@ GridView {
     }
     onLayoutChanged: _ask()
     onShownChanged: _ask()
+    // only while on show does the view hold the listing: a hidden view would build its delegates again on
+    // every folder change (and one fading out would build the new folder's, never to show them)
+    readonly property bool live: shown
+    onLiveChanged: _bind()
     Component.onCompleted: {
         _ask();
-        model = tab ? tab.model : null;
+        _bind();
     }
     Connections {
         target: grid.tab
@@ -63,19 +67,27 @@ GridView {
     readonly property real scrollY: contentY + topMargin
     // A tab switch swaps the model. Items pooled by reuseItems while it swaps keep the old model's data, so
     // pooling is off for the swap.
-    onTabChanged: {
+    onTabChanged: _bind()
+    function _bind() {
+        const m = tab && live ? tab.model : null;
+        if (model === m)
+            return;
         reuseItems = false;
-        model = tab ? tab.model : null;
+        model = m;
         Qt.callLater(() => grid.reuseItems = true);
+        // coming on show: open on the focused item
+        if (m && shown)
+            Qt.callLater(() => grid.reveal(grid.tab.currentIndex));
     }
     clip: true
     boundsBehavior: Flickable.StopAtBounds
     cacheBuffer: 280
     reuseItems: true
-    currentIndex: tab.currentIndex
+    // (an item a feeding listing hasn't reached yet waits for it)
+    currentIndex: tab.currentIndex < count ? tab.currentIndex : -1
     highlightFollowsCurrentItem: false
     keyNavigationEnabled: false
-    topMargin: 4
+    topMargin: 8
     bottomMargin: 96
     leftMargin: 12
     rightMargin: 12
@@ -92,8 +104,8 @@ GridView {
         const r = cellRect(i);
         return contentItem.mapToItem(null, r.x + r.width / 2, r.y + r.width * 0.6);
     }
-    // scroll so item i shows, with a short eased glide
-    function reveal(i) {
+    // scroll so item i shows, with a short eased glide (`now`: at once)
+    function reveal(i, now) {
         if (i < 0)
             return;
         const r = cellRect(i);
@@ -106,6 +118,10 @@ GridView {
         if (Math.abs(to - contentY) < 0.5)
             return;
         scroll.stop();
+        if (now) {
+            contentY = to;
+            return;
+        }
         scroll.from = contentY;
         scroll.to = to;
         scroll.start();
@@ -126,7 +142,8 @@ GridView {
         f();
         pointerPick = false;
     }
-    onCurrentIndexChanged: if (!pointerPick) Qt.callLater(() => reveal(currentIndex))
+    // (not while a listing feeds in: the window lands on its item once it is all there)
+    onCurrentIndexChanged: if (!pointerPick && !tab.feeding) Qt.callLater(() => reveal(currentIndex))
     // the preview pane opening (or the window resizing) reflows the columns: keep the selection in view
     onColumnsChanged: Qt.callLater(() => reveal(currentIndex))
 
@@ -265,14 +282,17 @@ GridView {
         id: fill
         parent: grid.contentItem
         z: -1
+        fadeMode: true
+        targetKey: grid.tab.current
         shown: grid.tab.currentIndex >= 0 && grid.tab.selection[grid.tab.current] === true
         target: grid.tab.currentIndex >= 0 ? grid.cellRect(grid.tab.currentIndex) : Qt.rect(0, 0, 0, 0)
-        radius: Motion.shapeExtraLarge
+        radius: Motion.shapeExtraLargeIncreased
     }
 
     delegate: FileTile {
         required property var modelData
         entry: modelData
+        entering: grid.tab.feeding
         width: grid.cellWidth
         height: grid.cellHeight
         selected: grid.tab.selection[modelData.path] === true
@@ -305,5 +325,10 @@ GridView {
         onActivated: grid.tab.open(index)
         onRenamed: t => grid.tab.finishRename(t)
         onRenameCancelled: grid.tab.renaming = ""
+    }
+
+    ScrollBar {
+        view: grid
+        bottomInset: 16
     }
 }

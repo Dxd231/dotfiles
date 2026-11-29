@@ -39,7 +39,7 @@ Item {
                 required property int index
                 readonly property bool here: group.current === modelData.k
                 // one driver for the colours: an effects spring (no bounce), frame by frame, that keeps its speed when
-                // the status changes again mid-fade. The shape keeps the spatial springs below.
+                // the status changes again mid-fade. Spatial springs below drive the corner morphs at 100 Hz.
                 readonly property real sel: selSpring.value
                 SpringValue {
                     id: selSpring
@@ -49,22 +49,34 @@ Item {
                     epsilon: 0.002
                     instant: !group.animate
                 }
-                property real _inner: here ? 12 : pressed ? 2 : 4
-                property real _outer: here ? 12 : height / 2
-                Behavior on _inner { enabled: group.animate; Spring { speed: "fast" } }
-                Behavior on _outer { enabled: group.animate; Spring { speed: "fast" } }
+                SpringValue {
+                    id: innerR
+                    target: seg.here ? Motion.shapeMedium : seg.pressed ? 2 : Motion.shapeExtraSmall
+                    stiffness: 800
+                    ratio: 0.65
+                    epsilon: 0.05
+                    instant: !group.animate
+                }
+                SpringValue {
+                    id: outerR
+                    target: seg.here ? Motion.shapeMedium : seg.height / 2
+                    stiffness: 800
+                    ratio: 0.65
+                    epsilon: 0.05
+                    instant: !group.animate
+                }
                 width: Math.max(0, (group.width - 6) / 4)
                 height: 40
                 // colours and radii are driven above, so the base's own fades stay out of the way
                 animate: false
-                restRadius: 12
-                pressedRadius: 12
-                topLeftRadius: Math.max(0, index === 0 ? _outer : _inner)
+                restRadius: Motion.shapeMedium
+                pressedRadius: Motion.shapeMedium
+                topLeftRadius: Math.max(0, index === 0 ? outerR.value : innerR.value)
                 bottomLeftRadius: topLeftRadius
-                topRightRadius: Math.max(0, index === group.items.length - 1 ? _outer : _inner)
+                topRightRadius: Math.max(0, index === group.items.length - 1 ? outerR.value : innerR.value)
                 bottomRightRadius: topRightRadius
-                color: Qt.tint(Colors.surface_container_highest, Qt.alpha(modelData.c, sel))
-                contentColor: group.labelOn(color, modelData.on, Colors.on_surface_variant)
+                color: Qt.tint(Colors.secondary_container, Qt.alpha(modelData.c, sel))
+                contentColor: group.labelOn(color, modelData.on, Colors.on_secondary_container)
                 onClicked: group.picked(modelData.k)
 
                 // the label changes colour once, halfway through the fill, so it is never a blend of the two

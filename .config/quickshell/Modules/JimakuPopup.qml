@@ -32,17 +32,13 @@ BarPopup {
 
     property bool fixOpen: false
 
-    // the badge glyph follows the state; every change pops the new one in on a spring
+    // the badge glyph follows the state; every change pops the new one in on a 100 Hz spring
     readonly property string glyph: !haveFile ? "subtitles" : !Jimaku.hasKey ? "key" : busy ? "subtitles"
         : !cur ? "subtitles" : cur.state === "saved" ? "check" : cur.state === "none" ? "subtitles_off" : "error"
-    property real pop: 1
-    property bool popSpring: true
-    Behavior on pop { enabled: win.popSpring; Spring { speed: "fast" } }
+    SpringValue { id: popSv; target: 1; stiffness: 800; ratio: 0.6; epsilon: 0.002 }
     onGlyphChanged: {
-        popSpring = false;
-        pop = 0.2;
-        popSpring = true;
-        pop = 1;
+        popSv.jump(0.2);
+        popSv.target = 1;
     }
     // a subtitle landing gives the badge a little hop
     Connections {
@@ -60,7 +56,7 @@ BarPopup {
         onTriggered: badge.badgeScale = 1
     }
 
-    // text that changes by sliding: the old line rises out, the new one comes up under it
+    // text that changes by sliding: the old line rises out, the new one comes up under it (100 Hz SpringValue)
     component SlideText: Item {
         id: st
         property string text
@@ -68,45 +64,41 @@ BarPopup {
         property bool jp: false
         property color color: Colors.on_surface
         property int elide: Text.ElideRight
-        property real slide: 1
-        property bool slideSpring: true
         property string shownText: text
         property string oldText: ""
         implicitHeight: cur.implicitHeight
         clip: true
-        Behavior on slide { enabled: st.slideSpring; Spring { speed: "default" } }
+        SpringValue { id: slideSv; target: 1; stiffness: 380; ratio: 0.8; epsilon: 0.002 }
         onTextChanged: {
             if (text === shownText)
                 return;
             oldText = shownText;
             shownText = text;
-            slideSpring = false;
-            slide = 0;
-            slideSpring = true;
-            slide = 1;
+            slideSv.jump(0);
+            slideSv.target = 1;
         }
         StyledText {
             width: parent.width
-            y: -st.height * 0.6 * st.slide
+            y: -st.height * 0.6 * slideSv.value
             jp: st.jp
             role: st.role
             emphasized: true
             elide: st.elide
             color: st.color
             text: st.oldText
-            opacity: Math.max(0, 1 - st.slide * 1.6)
+            opacity: Math.max(0, 1 - slideSv.value * 1.6)
         }
         StyledText {
             id: cur
             width: parent.width
-            y: st.height * 0.6 * (1 - st.slide)
+            y: st.height * 0.6 * (1 - slideSv.value)
             jp: st.jp
             role: st.role
             emphasized: true
             elide: st.elide
             color: st.color
             text: st.shownText
-            opacity: Math.min(1, st.slide * 1.6)
+            opacity: Math.min(1, slideSv.value * 1.6)
         }
     }
 
@@ -147,6 +139,10 @@ BarPopup {
         return cur.error || "Something went wrong";
     }
     readonly property bool bad: haveFile && !busy && Jimaku.hasKey && !!cur && cur.state !== "saved"
+    readonly property bool saved: haveFile && !busy && !bad && !!cur && cur.state === "saved"
+    readonly property color heroBg: bad ? Colors.error_container : saved ? Colors.primary_container : Colors.surface_container_highest
+    readonly property color heroFg: bad ? Colors.on_error_container : saved ? Colors.on_primary_container : Colors.on_surface
+    readonly property color heroMuted: bad ? Qt.alpha(Colors.on_error_container, 0.85) : saved ? Qt.alpha(Colors.on_primary_container, 0.82) : Colors.on_surface_variant
 
     function groupOf(name) {
         const m = String(name).match(/\[([^\]]+)\]|\(([^)]+)\)/);
@@ -157,80 +153,129 @@ BarPopup {
         return m ? m[1].toUpperCase() : "";
     }
 
-    // ---- header ----
-    Item {
+    // ---- vivid hero slab: anime title, episode badge, status, saved-subtitle facts ----
+    Rectangle {
         Layout.fillWidth: true
-        Layout.topMargin: 4
-        implicitHeight: 72
-        Appear { shown: win.isOpen }
+        implicitHeight: heroCol.implicitHeight + 28
+        radius: Motion.shapeLargeIncreased
+        color: win.heroBg
+        Behavior on color { ColorFade {} }
+        Appear { shown: win.isOpen; frameSpring: true }
 
-        ShapeBadge {
-            id: badge
-            anchors.left: parent.left
-            anchors.leftMargin: 4
-            anchors.verticalCenter: parent.verticalCenter
-            width: 64
-            height: 64
-            shapeRest: "cookie4"
-            shapeActive: "sunny"
-            active: win.haveFile && !win.busy && !win.bad && !!win.cur && win.cur.state === "saved"
-            busy: win.busy
-            color: win.bad ? Colors.error_container : Colors.primary_container
-            Icon {
-                anchors.centerIn: parent
-                size: 30
-                name: win.glyph
-                scale: win.pop
-                rotation: (1 - win.pop) * -50
-                color: win.bad ? Colors.on_error_container : Colors.on_primary_container
-            }
-        }
-        Connections {
-            target: win
-            function onBusyChanged() { if (!win.busy && win.haveFile) badge.finish(!win.bad); }
-        }
         ColumnLayout {
-            anchors.left: badge.right
-            anchors.leftMargin: 16
-            anchors.right: parent.right
-            anchors.verticalCenter: parent.verticalCenter
-            spacing: 2
-            SlideText {
-                Layout.fillWidth: true
-                jp: true
-                role: "titleLarge"
-                text: win.entryName !== "" ? win.entryName : (win.haveFile ? Mpv.title : "Jimaku")
-            }
-            SlideText {
-                Layout.fillWidth: true
-                role: "titleSmall"
-                elide: Text.ElideMiddle
-                color: win.bad ? Colors.error : Colors.on_surface_variant
-                text: win.stateText
-            }
-        }
-    }
+            id: heroCol
+            anchors { left: parent.left; right: parent.right; top: parent.top; margins: 14 }
+            spacing: 0
 
-    // ---- facts about what was saved ----
-    Collapse {
-        open: win.cur !== null && win.cur.state === "saved"
-        Layout.fillWidth: true
-        Flow {
-            spacing: 6
-            move: Transition { Spring { properties: "x,y"; speed: "default" } }
-            ImmersionChip { visible: win.cur !== null && win.cur.ep > 0; icon: "movie"; text: "Ep " + (win.cur ? win.cur.ep : "") }
-            ImmersionChip { icon: "subtitles"; text: win.cur ? win.extOf(win.cur.chosen) : "" }
-            ImmersionChip {
-                readonly property string cp: win.cur ? Lexicon.comprehension(win.cur.saved) : ""
-                visible: cp !== ""
-                icon: "translate"
-                ring: win.cur ? Lexicon.comprehensionParts(win.cur.saved) : null
-                text: cp
-                tint: Colors.secondary_container
-                ink: Colors.on_secondary_container
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 14
+
+                ShapeBadge {
+                    id: badge
+                    Layout.alignment: Qt.AlignVCenter
+                    width: 60
+                    height: 60
+                    shapeRest: win.bad ? "boom" : "cookie4"
+                    shapeActive: "sunny"
+                    active: win.saved
+                    busy: win.busy
+                    color: win.bad ? Colors.error : win.saved ? Colors.primary : Colors.secondary_container
+                    Icon {
+                        anchors.centerIn: parent
+                        size: 28
+                        name: win.glyph
+                        scale: popSv.value
+                        rotation: (1 - popSv.value) * -50
+                        color: win.bad ? Colors.on_error : win.saved ? Colors.on_primary : Colors.on_secondary_container
+                    }
+                }
+                Connections {
+                    target: win
+                    function onBusyChanged() { if (!win.busy && win.haveFile) badge.finish(!win.bad); }
+                }
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    Layout.alignment: Qt.AlignVCenter
+                    spacing: 4
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        SlideText {
+                            Layout.fillWidth: true
+                            jp: true
+                            role: "titleLarge"
+                            color: win.heroFg
+                            text: win.entryName !== "" ? win.entryName : (win.haveFile ? Mpv.title : "Jimaku")
+                        }
+                        Rectangle {
+                            visible: win.cur !== null && win.cur.ep > 0
+                            Layout.alignment: Qt.AlignVCenter
+                            height: 24
+                            width: epLbl.implicitWidth + 18
+                            radius: height / 2
+                            color: win.bad ? Colors.error : Colors.primary
+                            StyledText {
+                                id: epLbl
+                                anchors.centerIn: parent
+                                role: "labelMedium"
+                                emphasized: true
+                                preset: "badge"
+                                color: win.bad ? Colors.on_error : Colors.on_primary
+                                text: "Ep " + (win.cur ? win.cur.ep : "")
+                            }
+                        }
+                    }
+                    SlideText {
+                        Layout.fillWidth: true
+                        role: "labelLarge"
+                        elide: Text.ElideMiddle
+                        color: win.heroMuted
+                        text: win.stateText
+                    }
+                }
             }
-            ImmersionChip { visible: win.cur !== null && !!win.cur.converted; icon: "sync"; text: "Converted to SRT" }
-            ImmersionChip { visible: win.cur !== null && !!win.cur.cleaned; icon: "cleaning_services"; text: "Cleaned 中日 subs"; tint: Colors.tertiary_container; ink: Colors.on_tertiary_container }
+
+            // ---- facts about what was saved ----
+            Collapse {
+                open: win.cur !== null && win.cur.state === "saved"
+                Layout.fillWidth: true
+                gap: 12
+                frameSpring: true
+                Flow {
+                    spacing: 6
+                    ImmersionChip {
+                        icon: "subtitles"
+                        text: win.cur ? win.extOf(win.cur.chosen) : ""
+                        tint: Colors.primary
+                        ink: Colors.on_primary
+                    }
+                    ImmersionChip {
+                        readonly property string cp: win.cur ? Lexicon.comprehension(win.cur.saved) : ""
+                        visible: cp !== ""
+                        icon: "translate"
+                        ring: win.cur ? Lexicon.comprehensionParts(win.cur.saved) : null
+                        text: cp
+                        tint: Colors.secondary_container
+                        ink: Colors.on_secondary_container
+                    }
+                    ImmersionChip {
+                        visible: win.cur !== null && !!win.cur.converted
+                        icon: "sync"
+                        text: "Converted to SRT"
+                        tint: Colors.surface
+                        ink: Colors.on_surface
+                    }
+                    ImmersionChip {
+                        visible: win.cur !== null && !!win.cur.cleaned
+                        icon: "cleaning_services"
+                        text: "Cleaned 中日 subs"
+                        tint: Colors.tertiary_container
+                        ink: Colors.on_tertiary_container
+                    }
+                }
+            }
         }
     }
 
@@ -238,9 +283,10 @@ BarPopup {
     Collapse {
         open: !Jimaku.hasKey
         Layout.fillWidth: true
+        frameSpring: true
         ColumnLayout {
             spacing: 8
-            Appear { shown: win.isOpen && !Jimaku.hasKey }
+            Appear { shown: win.isOpen && !Jimaku.hasKey; frameSpring: true }
             StyledText {
                 Layout.fillWidth: true
                 role: "bodyMedium"
@@ -259,6 +305,7 @@ BarPopup {
             Collapse {
                 open: Jimaku.keyError !== ""
                 Layout.fillWidth: true
+                frameSpring: true
                 StyledText {
                     role: "labelLarge"
                     color: Colors.error
@@ -288,13 +335,14 @@ BarPopup {
         }
     }
 
-    // ---- every file Jimaku has for this episode ----
+    // ---- every file Jimaku has for this episode: expressive connected cards ----
     Collapse {
         open: Jimaku.hasKey && Jimaku.candidates.length > 0
         Layout.fillWidth: true
+        frameSpring: true
         Flickable {
             id: listView
-            implicitHeight: Math.min(list.implicitHeight, 280)
+            implicitHeight: Math.min(list.implicitHeight, 290)
             contentHeight: list.implicitHeight
             clip: true
             boundsBehavior: Flickable.StopAtBounds
@@ -302,33 +350,56 @@ BarPopup {
             Column {
                 id: list
                 width: listView.width
-                spacing: 4
+                spacing: 2
                 Repeater {
                     model: Jimaku.candidates
                     delegate: Item {
                         id: slot
                         required property var modelData
                         required property int index
+                        readonly property bool first: index === 0
+                        readonly property bool last: index === Jimaku.candidates.length - 1
                         width: list.width
-                        height: 52
+                        height: 60
                         // the rows come up one after another; the dimming of a banned one lives on the row itself
-                        Appear { shown: win.isOpen; delay: 40 + Math.min(slot.index, 8) * 45 }
-                        Clickable {
+                        Appear { shown: win.isOpen; delay: 40 + Math.min(slot.index, 8) * 40; frameSpring: true }
+                        Rectangle {
                             id: row
                             readonly property var modelData: slot.modelData
                             readonly property bool here: win.cur !== null && modelData.name === win.cur.chosen
                             readonly property string group: win.groupOf(modelData.name)
-                            readonly property string note: modelData.blocked ? String(modelData.blocked)
-                                : here ? "In use" : modelData.cls === "bi" ? "中日 · the Chinese is cleaned out" : ""
+                            readonly property string ext: win.extOf(modelData.name)
+                            readonly property color contentColor: here ? Colors.on_primary_container : Colors.on_surface
+
                             anchors.fill: parent
-                            // the row in use rounds into a pill, the others stay squircles
-                            restRadius: here ? 26 : Motion.shapeMedium
-                            pressedRadius: Motion.shapeSmall
-                            color: here ? Colors.secondary_container : Colors.surface_container_high
-                            contentColor: here ? Colors.on_secondary_container : Colors.on_surface
-                            enabled: !modelData.blocked
-                            opacity: modelData.blocked ? 0.55 : 1
-                            onClicked: Jimaku.pick(modelData)
+                            SpringValue {
+                                id: innerR
+                                target: row.here ? Motion.shapeLarge : rowTap.containsMouse ? Motion.shapeMedium : Motion.shapeExtraSmall
+                                stiffness: 800
+                                ratio: 0.6
+                                epsilon: 0.1
+                            }
+                            topLeftRadius: slot.first ? Motion.shapeLarge : innerR.value
+                            topRightRadius: topLeftRadius
+                            bottomLeftRadius: slot.last ? Motion.shapeLarge : innerR.value
+                            bottomRightRadius: bottomLeftRadius
+                            color: here ? Colors.primary_container : Colors.surface
+                            Behavior on color { ColorFade {} }
+                            opacity: modelData.blocked ? 0.52 : 1
+
+                            StateLayer {
+                                hovered: rowTap.containsMouse && !row.modelData.blocked
+                                pressed: rowTap.pressed && !row.modelData.blocked
+                                color: row.contentColor
+                            }
+                            MouseArea {
+                                id: rowTap
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                enabled: !row.modelData.blocked
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: Jimaku.pick(row.modelData)
+                            }
 
                             Icon {
                                 id: lead
@@ -337,14 +408,15 @@ BarPopup {
                                 anchors.verticalCenter: parent.verticalCenter
                                 size: 20
                                 name: row.modelData.blocked ? "block" : row.here ? "check" : "subtitles"
-                                color: row.contentColor
+                                color: row.modelData.blocked ? Colors.error : row.contentColor
                             }
                             Column {
                                 anchors.left: lead.right
-                                anchors.leftMargin: 12
-                                anchors.right: blockBtn.left
-                                anchors.rightMargin: 4
+                                anchors.leftMargin: 10
+                                anchors.right: blockBtn.visible ? blockBtn.left : parent.right
+                                anchors.rightMargin: blockBtn.visible ? 6 : 12
                                 anchors.verticalCenter: parent.verticalCenter
+                                spacing: 4
                                 StyledText {
                                     width: parent.width
                                     jp: true
@@ -354,24 +426,55 @@ BarPopup {
                                     color: row.contentColor
                                     text: row.modelData.name
                                 }
-                                StyledText {
-                                    visible: row.note !== ""
-                                    width: parent.width
-                                    role: "labelSmall"
-                                    elide: Text.ElideRight
-                                    color: row.modelData.blocked ? Colors.error : Qt.alpha(row.contentColor, 0.75)
-                                    text: row.note
+                                Row {
+                                    spacing: 6
+                                    InfoPill {
+                                        visible: row.here
+                                        animate: false
+                                        text: "In use"
+                                        container: Colors.primary
+                                        content: Colors.on_primary
+                                    }
+                                    InfoPill {
+                                        visible: row.ext !== ""
+                                        animate: false
+                                        text: row.ext
+                                        container: row.here ? Qt.alpha(Colors.on_primary_container, 0.14) : Colors.secondary_container
+                                        content: row.here ? Colors.on_primary_container : Colors.on_secondary_container
+                                    }
+                                    InfoPill {
+                                        visible: row.group !== "" && !row.modelData.blocked
+                                        animate: false
+                                        text: row.group.length > 16 ? row.group.slice(0, 15) + "…" : row.group
+                                        container: row.here ? Qt.alpha(Colors.on_primary_container, 0.14) : Colors.surface_container_highest
+                                        content: row.here ? Colors.on_primary_container : Colors.on_surface_variant
+                                    }
+                                    InfoPill {
+                                        visible: row.modelData.cls === "bi" && !row.modelData.blocked
+                                        animate: false
+                                        text: "中日"
+                                        container: Colors.tertiary_container
+                                        content: Colors.on_tertiary_container
+                                    }
+                                    InfoPill {
+                                        visible: !!row.modelData.blocked
+                                        animate: false
+                                        text: String(row.modelData.blocked)
+                                        container: Colors.error_container
+                                        content: Colors.on_error_container
+                                    }
                                 }
                             }
                             IconButton {
                                 id: blockBtn
                                 anchors.right: parent.right
-                                anchors.rightMargin: 6
+                                anchors.rightMargin: 8
                                 anchors.verticalCenter: parent.verticalCenter
                                 size: "xs"
                                 icon: "person_off"
                                 // only files named [Group] can be told apart by author
                                 visible: row.group !== "" && !row.modelData.blocked
+                                Tooltip { text: "Block author" }
                                 onClicked: Jimaku.block(row.group)
                             }
                         }
@@ -385,6 +488,7 @@ BarPopup {
     Collapse {
         open: Jimaku.blacklist.length > 0
         Layout.fillWidth: true
+        frameSpring: true
         ColumnLayout {
             spacing: 6
             StyledText {
@@ -414,6 +518,7 @@ BarPopup {
     Collapse {
         open: Jimaku.hasKey
         Layout.fillWidth: true
+        frameSpring: true
         RowLayout {
             spacing: 8
             Button {
@@ -441,6 +546,7 @@ BarPopup {
                 style: "tonal"
                 icon: "open_in_new"
                 enabled: win.entryName !== ""
+                Tooltip { text: "Open on Jimaku" }
                 onClicked: Jimaku.openEntry()
             }
         }
@@ -450,8 +556,9 @@ BarPopup {
     Collapse {
         open: win.fixOpen
         Layout.fillWidth: true
+        frameSpring: true
         ColumnLayout {
-            spacing: 6
+            spacing: 8
             TextField {
                 id: fixField
                 Layout.fillWidth: true
@@ -461,46 +568,63 @@ BarPopup {
             }
             Collapse {
                 open: Jimaku.entrySearching
+                frameSpring: true
                 StyledText {
                     role: "labelLarge"
                     color: Colors.on_surface_variant
                     text: "Searching…"
                 }
             }
-            Repeater {
-                model: Jimaku.searchResults
-                delegate: Clickable {
-                    id: hit
-                    required property var modelData
-                    Layout.fillWidth: true
-                    implicitHeight: 48
-                    restRadius: Motion.shapeMedium
-                    pressedRadius: Motion.shapeSmall
-                    color: Colors.surface_container_high
-                    onClicked: {
-                        Jimaku.pinEntry(modelData.id);
-                        win.fixOpen = false;
-                    }
-                    Column {
-                        anchors.left: parent.left
-                        anchors.leftMargin: 14
-                        anchors.right: parent.right
-                        anchors.rightMargin: 14
-                        anchors.verticalCenter: parent.verticalCenter
-                        StyledText {
-                            width: parent.width
-                            jp: true
-                            role: "bodyMedium"
-                            emphasized: true
-                            elide: Text.ElideRight
-                            text: hit.modelData.japanese || hit.modelData.name
+            Column {
+                Layout.fillWidth: true
+                spacing: 2
+                Repeater {
+                    model: Jimaku.searchResults
+                    delegate: Rectangle {
+                        id: hit
+                        required property var modelData
+                        required property int index
+                        readonly property bool first: index === 0
+                        readonly property bool last: index === Jimaku.searchResults.length - 1
+                        width: parent.width
+                        height: 52
+                        topLeftRadius: first ? Motion.shapeLarge : Motion.shapeExtraSmall
+                        topRightRadius: topLeftRadius
+                        bottomLeftRadius: last ? Motion.shapeLarge : Motion.shapeExtraSmall
+                        bottomRightRadius: bottomLeftRadius
+                        color: Colors.surface
+                        StateLayer { hovered: hitTap.containsMouse; pressed: hitTap.pressed }
+                        MouseArea {
+                            id: hitTap
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                Jimaku.pinEntry(hit.modelData.id);
+                                win.fixOpen = false;
+                            }
                         }
-                        StyledText {
-                            width: parent.width
-                            role: "labelSmall"
-                            elide: Text.ElideRight
-                            color: Colors.on_surface_variant
-                            text: hit.modelData.english || hit.modelData.name
+                        Column {
+                            anchors.left: parent.left
+                            anchors.leftMargin: 14
+                            anchors.right: parent.right
+                            anchors.rightMargin: 14
+                            anchors.verticalCenter: parent.verticalCenter
+                            StyledText {
+                                width: parent.width
+                                jp: true
+                                role: "bodyMedium"
+                                emphasized: true
+                                elide: Text.ElideRight
+                                text: hit.modelData.japanese || hit.modelData.name
+                            }
+                            StyledText {
+                                width: parent.width
+                                role: "labelSmall"
+                                elide: Text.ElideRight
+                                color: Colors.on_surface_variant
+                                text: hit.modelData.english || hit.modelData.name
+                            }
                         }
                     }
                 }

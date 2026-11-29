@@ -3,7 +3,7 @@ import qs
 import qs.Components
 import qs.Services
 
-// The tab strip (only with 2+ tabs; the window folds it in): M3 primary tabs (docs/m3e.md "Tabs"). A 48 px
+// The tab strip (only with 2+ tabs; the window folds it in): M3 primary tabs (docs/m3e/components.md "Tabs"). A 48 px
 // row of fixed tabs sharing the width up to a cap, an inline icon + titleSmall label centred in each, the
 // active one in primary over a 3 px primary indicator (top corners 3) as wide as its content, gliding and
 // stretching between tabs (the grid's SelectionFill). No divider (no borders here). Ours on top of M3: a close
@@ -44,13 +44,11 @@ Item {
     }
 
     SelectionFill {
-        z: 1
+        z: 0
         shown: strip.activeItem !== null
-        target: strip.activeItem ? Qt.rect(strip.activeItem.x + strip.activeItem.contentX, strip.height - 3, strip.activeItem.contentW, 3) : Qt.rect(0, 0, 0, 0)
-        color: Colors.primary
-        radius: 0
-        topLeftRadius: 3
-        topRightRadius: 3
+        target: strip.activeItem ? Qt.rect(strip.activeItem.x + 4, 6, Math.max(0, strip.activeItem.width - 8), 36) : Qt.rect(0, 0, 0, 0)
+        color: Colors.secondary_container
+        radius: Motion.shapeFull
     }
 
     Row {
@@ -75,7 +73,7 @@ Item {
                     for (const f of Places.favorites)
                         if (f.path === tab.path)
                             return f.icon;
-                    return tab.isRecents ? "schedule" : tab.isTag ? "label" : tab.path === Places.home ? "home" : "folder";
+                    return tab.isRecents ? "schedule" : tab.isTag ? "label" : tab.isDevice ? "devices" : tab.path === Places.home ? "home" : "folder";
                 }
                 // the icon + label block, for the indicator under it (at least 24 px, M3)
                 readonly property real contentX: content.x + Math.min(0, (content.width - 24) / 2)
@@ -100,9 +98,9 @@ Item {
                 // a drag over this tab: a primary_container pill fills in behind its content
                 Rectangle {
                     x: 4
-                    y: 4
-                    width: strip.tabWidth - 8
-                    height: parent.height - 8
+                    y: 6
+                    width: Math.max(0, strip.tabWidth - 8)
+                    height: 36
                     radius: height / 2
                     color: Colors.primary_container
                     opacity: slot.dropping ? 1 : 0
@@ -119,12 +117,14 @@ Item {
 
                 Clickable {
                     id: hit
-                    width: strip.tabWidth
-                    height: parent.height
-                    restRadius: 0
+                    x: 4
+                    y: 6
+                    width: Math.max(0, strip.tabWidth - 8)
+                    height: 36
+                    restRadius: height / 2
                     opacity: Math.min(1, slot.width / 48)
                     acceptedButtons: Qt.LeftButton | Qt.MiddleButton
-                    contentColor: slot.dropping ? Colors.on_primary_container : slot.active ? Colors.primary : Colors.on_surface_variant
+                    contentColor: slot.dropping ? Colors.on_primary_container : slot.active ? Colors.on_secondary_container : Colors.on_surface_variant
                     onClicked: m => {
                         if (m.button === Qt.MiddleButton)
                             strip.tabs.close(slot.tab);
@@ -136,8 +136,8 @@ Item {
                     Row {
                         id: content
                         // room for the close button on both sides keeps the block centred
-                        readonly property real room: strip.tabWidth - 2 * (12 + close.width)
-                        x: Math.round((strip.tabWidth - width) / 2)
+                        readonly property real room: hit.width - 2 * (8 + close.width)
+                        x: Math.round((hit.width - width) / 2)
                         anchors.verticalCenter: parent.verticalCenter
                         spacing: 8
                         Icon {
@@ -149,7 +149,7 @@ Item {
                         }
                         StyledText {
                             anchors.verticalCenter: parent.verticalCenter
-                            width: Math.min(implicitWidth, content.room - 28)
+                            width: Math.min(implicitWidth, Math.max(0, content.room - 28))
                             role: "titleSmall"
                             emphasized: slot.active
                             elide: Text.ElideMiddle
@@ -159,14 +159,16 @@ Item {
                     }
                     IconButton {
                         id: close
-                        x: strip.tabWidth - width - 8
+                        x: hit.width - width - 6
                         anchors.verticalCenter: parent.verticalCenter
                         size: "xs"
                         iconSize: 18
                         icon: "close"
+                        contentColor: hit.contentColor
                         opacity: slot.active || hov.hovered ? 1 : 0
                         Behavior on opacity { Fade {} }
                         onClicked: strip.tabs.close(slot.tab)
+                        Tooltip { text: "Close tab"; keys: "Ctrl W"; below: true }
                     }
                 }
             }
@@ -179,5 +181,6 @@ Item {
         anchors.verticalCenter: parent.verticalCenter
         icon: "add"
         onClicked: strip.tabs.add(strip.tabs.current ? strip.tabs.current.path : "")
+        Tooltip { text: "New tab"; keys: "Ctrl T"; below: true }
     }
 }

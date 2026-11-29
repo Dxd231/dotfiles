@@ -8,10 +8,10 @@ import qs
 import qs.Components
 import qs.Services
 
-// Power dialog. A hero shape in the selected action's colour springs (and overshoots) into that
-// action's own Expressive shape as the selection moves (it only turns while an action is launching);
-// below it a button group: round buttons that share one shape, the selected one widening into a labelled pill.
-// Keys: ←/→ or h/l to move, Enter/Space to run, 1–6 direct.
+// Power cinema stage. A full-screen flat tonal backdrop hosts live session context pills, a huge
+// sculpted hero slab tinted to the selected action's M3E role (with a giant overshooting MorphShape
+// and displayLarge title), an action dock below, and a keycap footer.
+// Keys: ←/→ or h/l to move, Enter/Space to run, 1–6 direct, Esc to close.
 Scope {
     id: root
 
@@ -24,9 +24,21 @@ Scope {
     property var heroTo: "cookie9"
     property var heroFrom2: null
     property real heroFromMix: 0
-    property real heroMorph: 1
-    property bool heroSpring: true
+    readonly property real heroMorph: heroSpring.value
     property real heroSpin: 0
+
+    readonly property int openWindowCount: ToplevelManager.toplevels.values.length
+    readonly property string windowCountText: openWindowCount === 0
+        ? "No open windows"
+        : openWindowCount === 1
+            ? "1 open window"
+            : openWindowCount + " open windows"
+    readonly property string pendingUpdateText: {
+        const n = Power.pendingPackages.length;
+        if (n > 0)
+            return n === 1 ? "1 update waiting" : n + " updates waiting";
+        return "Reboot needed for updates";
+    }
 
     function open() { menuVisible = true; }
     function close() { menuVisible = false; }
@@ -86,12 +98,10 @@ Scope {
         dialogUp = true;
         selectedIndex = 0;
         // open on the first action's shape, no morph
-        heroSpring = false;
         heroFrom2 = null;
         heroFromMix = 0;
         heroFrom = heroTo = actions[0].shape;
-        heroMorph = 1;
-        heroSpring = true;
+        heroSpring.jump(1);
     }
     // a new selection: snap the morph to 0, then let it spring to 1; the low damping overshoots to
     // about 1.3 and wobbles back, so the shape visibly stretches past its target
@@ -110,14 +120,15 @@ Scope {
         heroFrom2 = parts[1].w > 0 ? parts[1].s : null;
         heroSpin = (heroSpin + heroMorph * 90) % 360;
         heroTo = actions[selectedIndex].shape;
-        heroSpring = false;
-        heroMorph = 0;
-        heroSpring = true;
-        heroMorph = 1;
+        heroSpring.jump(0);
+        heroSpring.target = 1;
     }
-    Behavior on heroMorph {
-        enabled: root.heroSpring
-        SpringAnimation { spring: 3.2; damping: 0.16; epsilon: 0.001 }
+    SpringValue {
+        id: heroSpring
+        target: 1
+        stiffness: Motion.landingStiffness
+        ratio: Motion.landingRatio
+        epsilon: 0.001
     }
     FrameAnimation {
         running: root.menuVisible || root.dialogUp
@@ -156,21 +167,29 @@ Scope {
 
     // role: "primary" | "tertiary" | "attention" | "error"; shape indices are MorphShape's
     readonly property var actions: [
-        { icon: "lock", label: "Lock", desc: "Lock the screen", role: "primary", shape: "cookie9", run: () => root.lock() },
-        { icon: "monitor", label: "Screen off", desc: "Lock, then turn the display off", role: "primary", shape: "oval", run: () => root.lockThen(["/usr/bin/hyprctl", "dispatch", "hl.dsp.dpms({ action = \"off\" })"]) },
-        { icon: "bedtime", label: "Suspend", desc: "Lock, then sleep until you wake it", role: "primary", shape: "cookie4", run: () => root.lockThen(["systemctl", "suspend"]) },
-        { icon: "logout", label: "Log out", desc: "End this session", role: "tertiary", shape: "clover4", run: () => Power.run("logout") },
-        { icon: "restart_alt", label: "Restart", desc: root.restartDesc, role: Power.rebootPending ? "attention" : "tertiary", shape: "sunny", run: () => Power.run("reboot") },
-        { icon: "power_settings_new", label: "Shut down", desc: "Power off completely", role: "error", shape: "boom", run: () => Power.run("poweroff") }
+        { icon: "lock", label: "Lock", desc: "Lock the screen right away", eyebrow: "PRIVACY", role: "primary", shape: "cookie9", run: () => root.lock() },
+        { icon: "monitor", label: "Screen off", desc: "Lock, then turn the display off", eyebrow: "DISPLAY", role: "primary", shape: "oval", run: () => root.lockThen(["/usr/bin/hyprctl", "dispatch", "hl.dsp.dpms({ action = \"off\" })"]) },
+        { icon: "bedtime", label: "Suspend", desc: "Lock, then sleep until you wake it", eyebrow: "SLEEP", role: "primary", shape: "cookie4", run: () => root.lockThen(["systemctl", "suspend"]) },
+        { icon: "logout", label: "Log out", desc: "Close open apps and end this session", eyebrow: "SESSION", role: "tertiary", shape: "clover4", run: () => Power.run("logout") },
+        { icon: "restart_alt", label: "Restart", desc: root.restartDesc, eyebrow: Power.rebootPending ? "UPDATES READY" : "SYSTEM", role: Power.rebootPending ? "attention" : "tertiary", shape: "sunny", run: () => Power.run("reboot") },
+        { icon: "power_settings_new", label: "Shut down", desc: "Close open apps and power off completely", eyebrow: "POWER OFF", role: "error", shape: "boom", run: () => Power.run("poweroff") }
     ]
 
-    // colour roles: the hero and idle buttons use the container; the selected button the full colour
+    // colour roles: container/onContainer for the hero slab & resting controls; full/onFull for vivid accents
     function container(role) { return role === "attention" ? Colors.primary_container : role === "error" ? Colors.error_container : role === "tertiary" ? Colors.tertiary_container : Colors.secondary_container; }
     function onContainer(role) { return role === "attention" ? Colors.on_primary_container : role === "error" ? Colors.on_error_container : role === "tertiary" ? Colors.on_tertiary_container : Colors.on_secondary_container; }
     function full(role) { return role === "attention" ? Colors.primary : role === "error" ? Colors.error : role === "tertiary" ? Colors.tertiary : Colors.primary; }
     function onFull(role) { return role === "attention" ? Colors.on_primary : role === "error" ? Colors.on_error : role === "tertiary" ? Colors.on_tertiary : Colors.on_primary; }
 
     readonly property var current: actions[selectedIndex]
+
+    SpringValue {
+        id: stageScale
+        target: root.dialogUp ? 1 : 0.94
+        stiffness: 380
+        ratio: 0.78
+        epsilon: 0.001
+    }
 
     Variants {
         model: Quickshell.screens
@@ -179,7 +198,7 @@ Scope {
             id: panelWindow
             required property var modelData
             screen: modelData
-            visible: root.menuVisible || scrim.opacity > 0 || dialog.opacity > 0
+            visible: root.menuVisible || scrim.opacity > 0 || stage.opacity > 0
             WlrLayershell.layer: WlrLayer.Overlay
             WlrLayershell.keyboardFocus: root.menuVisible ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
             WlrLayershell.namespace: "quickshell:powermenu"
@@ -210,10 +229,11 @@ Scope {
                 }
             }
 
+            // Full-screen flat tonal cinema scrim (no gradients)
             Rectangle {
                 id: scrim
                 anchors.fill: parent
-                color: Qt.alpha(Colors.scrim, 0.32)
+                color: Qt.alpha(Colors.surface_container_lowest, 0.90)
                 opacity: root.menuVisible ? 1 : 0
                 Behavior on opacity { Fade { speed: "default" } }
                 MouseArea {
@@ -223,248 +243,462 @@ Scope {
                 }
             }
 
-            Elevation {
-                anchors.fill: dialog
-                radius: dialog.radius
-                level: 3
-                opacity: dialog.opacity
-                scale: dialog.scale
-            }
-
-            Rectangle {
-                id: dialog
+            // Full-screen centered cinema stage
+            ColumnLayout {
+                id: stage
                 anchors.centerIn: parent
-                width: 640
-                height: content.implicitHeight + 64
-                radius: Motion.shapeExtraLarge
-                color: Colors.surface_container_high
+                width: Math.min(parent.width - 96, 980)
+                spacing: 24
                 opacity: root.dialogUp ? 1 : 0
-                scale: root.dialogUp ? 1 : 0.9
+                scale: stageScale.value
                 Behavior on opacity { Fade { speed: "default" } }
-                Behavior on scale { Spring { speed: "default" } }
 
-                // swallow clicks so they don't reach the scrim
-                MouseArea { anchors.fill: parent }
+                // ---- Top live context bar ----
+                RowLayout {
+                    Layout.alignment: Qt.AlignHCenter
+                    spacing: 12
+                    opacity: root.launchFade
 
-                ColumnLayout {
-                    id: content
-                    anchors.centerIn: parent
-                    width: parent.width - 64
-                    spacing: 8
+                    // Open windows live pill
+                    Rectangle {
+                        implicitWidth: winRow.implicitWidth + 28
+                        implicitHeight: 38
+                        radius: Motion.shapeFull
+                        color: Colors.surface_container_high
 
-                    // ---- hero ----
-                    Item {
-                        Layout.alignment: Qt.AlignHCenter
-                        implicitWidth: 240
-                        implicitHeight: 240
-                        scale: root.launching ? 0.55 : root.menuVisible ? 1 : 0.4
-                        Behavior on scale { Spring { speed: "default" } }
+                        MouseArea { anchors.fill: parent }
 
-                        MorphShape {
-                            id: hero
-                            anchors.fill: parent
-                            shape: root.heroTo
-                            fromShape: root.heroFrom
-                            fromShape2: root.heroFrom2
-                            fromMix: root.heroFromMix
-                            morph: root.heroMorph
-                            spin: root.heroSpin
-                            color: root.container(root.current.role)
-                        }
-                        Icon {
+                        Row {
+                            id: winRow
                             anchors.centerIn: parent
-                            name: root.current.icon
-                            size: 88
-                            color: root.onContainer(root.current.role)
-                            // pops in with the morph's overshoot
-                            scale: 0.5 + 0.5 * root.heroMorph
-                            rotation: (1 - Math.min(1, root.heroMorph)) * -25
+                            spacing: 8
+                            Icon {
+                                anchors.verticalCenter: parent.verticalCenter
+                                name: "apps"
+                                size: 18
+                                color: Colors.on_surface_variant
+                            }
+                            StyledText {
+                                anchors.verticalCenter: parent.verticalCenter
+                                role: "labelLarge"
+                                emphasized: true
+                                preset: "badge"
+                                color: Colors.on_surface
+                                text: root.windowCountText
+                            }
                         }
                     }
 
-                    // ---- what it does ----
-                    StyledText {
-                        Layout.alignment: Qt.AlignHCenter
-                        Layout.topMargin: 8
-                        role: "displaySmall"
-                        emphasized: true
-                        text: root.current.label
-                        opacity: Math.min(1, 0.15 + root.heroMorph * 1.2) * root.launchFade
-                        scale: 0.85 + 0.15 * Math.min(1.1, root.heroMorph)
-                        transform: Translate { y: (1 - Math.min(1, root.heroMorph)) * 24 }
+                    // Pending reboot updates badge (clickable to jump to Restart)
+                    Rectangle {
+                        visible: Power.rebootPending
+                        implicitWidth: updRow.implicitWidth + 28
+                        implicitHeight: 38
+                        radius: Motion.shapeFull
+                        color: Colors.primary_container
+
+                        StateLayer {
+                            tint: Colors.on_primary_container
+                            hovered: updMouse.containsMouse
+                            pressed: updMouse.pressed
+                        }
+                        MouseArea {
+                            id: updMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: if (!root.launching) root.selectedIndex = 4
+                        }
+                        Row {
+                            id: updRow
+                            anchors.centerIn: parent
+                            spacing: 8
+                            Icon {
+                                anchors.verticalCenter: parent.verticalCenter
+                                name: "update"
+                                size: 18
+                                color: Colors.on_primary_container
+                            }
+                            StyledText {
+                                anchors.verticalCenter: parent.verticalCenter
+                                role: "labelLarge"
+                                emphasized: true
+                                preset: "badge"
+                                color: Colors.on_primary_container
+                                text: root.pendingUpdateText
+                            }
+                        }
                     }
-                    StyledText {
-                        Layout.alignment: Qt.AlignHCenter
-                        Layout.bottomMargin: 16
-                        role: "bodyLarge"
-                        color: Colors.on_surface_variant
-                        text: root.current.desc
-                        opacity: Math.min(1, 0.15 + root.heroMorph * 1.2) * root.launchFade
+
+                    // Active action counter pill tinted to the active role
+                    Rectangle {
+                        implicitWidth: idxText.implicitWidth + 28
+                        implicitHeight: 38
+                        radius: Motion.shapeFull
+                        color: root.container(root.current.role)
+                        Behavior on color { ColorFade {} }
+
+                        MouseArea { anchors.fill: parent }
+
+                        SwapText {
+                            id: idxText
+                            anchors.centerIn: parent
+                            role: "labelLarge"
+                            emphasized: true
+                            color: root.onContainer(root.current.role)
+                            value: "0" + (root.selectedIndex + 1) + " / 0" + root.actions.length
+                        }
+                    }
+                }
+
+                // ---- Hero Cinema Slab (stage-wide role color shift) ----
+                Item {
+                    Layout.fillWidth: true
+                    implicitHeight: 344
+
+                    Elevation {
+                        anchors.fill: heroSlab
+                        radius: heroSlab.radius
+                        level: 3
+                        opacity: root.launchFade
                     }
 
-                    // ---- button group: one round shape for every idle button; the selected one expands into a pill ----
-                    Row {
-                        Layout.alignment: Qt.AlignHCenter
-                        spacing: 12
+                    Rectangle {
+                        id: heroSlab
+                        anchors.fill: parent
+                        radius: Motion.shapeExtraExtraLarge
+                        color: root.container(root.current.role)
+                        Behavior on color { ColorFade {} }
 
-                        Repeater {
-                            model: root.actions
-                            delegate: Item {
-                                id: btn
-                                required property var modelData
-                                required property int index
-                                // while launching, the chosen button folds back into its shape
-                                readonly property bool selected: index === root.selectedIndex && !root.launching
-                                property bool shown: false
+                        // swallow clicks on the slab itself
+                        MouseArea { anchors.fill: parent }
 
-                                width: selected ? 18 + 28 + 8 + label.implicitWidth + 22 : 64
-                                height: 64
-                                Behavior on width { Spring { speed: "default" } }
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: 52
+                            anchors.rightMargin: 52
+                            anchors.topMargin: 36
+                            anchors.bottomMargin: 36
+                            spacing: 48
 
-                                // staggered entrance: rises into place
-                                opacity: shown ? 1 : 0
-                                Behavior on opacity { Fade { speed: "default" } }
-                                transform: Translate {
-                                    y: btn.shown ? 0 : 48
-                                    Behavior on y { Spring { speed: "default" } }
-                                }
-                                Timer {
-                                    interval: 120 + btn.index * 45
-                                    running: root.menuVisible
-                                    onTriggered: btn.shown = true
-                                }
-                                // leaving: the buttons go in reverse order, last first; launching: all but the chosen one
-                                Timer {
-                                    id: out
-                                    interval: (root.actions.length - 1 - btn.index) * 30
-                                    onTriggered: btn.shown = false
-                                }
-                                Connections {
-                                    target: root
-                                    function onMenuVisibleChanged() { if (!root.menuVisible) out.restart(); }
-                                    function onLaunchingChanged() { if (root.launching && btn.index !== root.selectedIndex) out.restart(); }
-                                }
+                            // Giant inverted M3E MorphShape sculpture (guaranteed paired contrast on any palette)
+                            Item {
+                                Layout.alignment: Qt.AlignVCenter
+                                implicitWidth: 256
+                                implicitHeight: 256
+                                scale: root.launching ? 0.55 : root.menuVisible ? 1 : 0.4
+                                Behavior on scale { Spring { speed: "default" } }
 
-                                // idle: a round tonal button in the action's container colour; hover is the state layer,
-                                // a press squares the corners off (the Expressive button press)
-                                Rectangle {
+                                MorphShape {
+                                    id: hero
+                                    anchors.fill: parent
+                                    shape: root.heroTo
+                                    fromShape: root.heroFrom
+                                    fromShape2: root.heroFrom2
+                                    fromMix: root.heroFromMix
+                                    morph: root.heroMorph
+                                    spin: root.heroSpin
+                                    color: root.onContainer(root.current.role)
+                                }
+                                Icon {
                                     anchors.centerIn: parent
-                                    width: 64
-                                    height: 64
-                                    radius: mouse.pressed ? Motion.shapeLarge : height / 2
-                                    Behavior on radius { Spring { speed: "fast" } }
-                                    color: root.container(btn.modelData.role)
+                                    name: root.current.icon
+                                    size: Math.min(92, Math.round(Shapes.glyphMax(root.current.shape, 256)))
+                                    color: root.container(root.current.role)
                                     Behavior on color { ColorFade {} }
-                                    opacity: btn.selected ? 0 : 1
-                                    scale: btn.selected ? 0.5 : 1
-                                    Behavior on opacity { Fade { speed: "default" } }
-                                    Behavior on scale { Spring { speed: "fast" } }
+                                    scale: 0.5 + 0.5 * root.heroMorph
+                                    rotation: (1 - Math.min(1, root.heroMorph)) * -25
+                                }
+                            }
 
-                                    StateLayer {
-                                        tint: root.onContainer(btn.modelData.role)
-                                        hovered: mouse.containsMouse
-                                        pressed: mouse.pressed
+                            // Right editorial typography & CTA column
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                Layout.alignment: Qt.AlignVCenter
+                                spacing: 10
+                                opacity: root.launchFade
+
+                                // Category eyebrow
+                                Rectangle {
+                                    implicitWidth: eyeText.implicitWidth + 24
+                                    implicitHeight: 28
+                                    radius: Motion.shapeFull
+                                    color: Qt.alpha(root.onContainer(root.current.role), 0.14)
+                                    Behavior on color { ColorFade {} }
+                                    SwapText {
+                                        id: eyeText
+                                        anchors.centerIn: parent
+                                        role: "labelMedium"
+                                        emphasized: true
+                                        color: root.onContainer(root.current.role)
+                                        value: root.current.eyebrow
                                     }
                                 }
-                                // selected: the full-colour pill; clipped so a fading label never draws past a shrinking pill.
-                                // Icon and label sit at fixed offsets, so the pill's target width never depends on visibility.
-                                Item {
-                                    anchors.fill: parent
+
+                                // Massive displayLarge title
+                                StyledText {
+                                    Layout.fillWidth: true
+                                    role: "displayLarge"
+                                    emphasized: true
+                                    preset: "hero"
+                                    color: root.onContainer(root.current.role)
+                                    Behavior on color { ColorFade {} }
+                                    text: root.current.label
+                                    opacity: Math.min(1, 0.15 + root.heroMorph * 1.2)
+                                    scale: 0.90 + 0.10 * Math.min(1.06, root.heroMorph)
+                                    transformOrigin: Item.Left
+                                    transform: Translate { y: (1 - Math.min(1, root.heroMorph)) * 20 }
+                                }
+
+                                // Description
+                                StyledText {
+                                    Layout.fillWidth: true
+                                    wrapMode: Text.WordWrap
+                                    role: "titleLarge"
+                                    color: Qt.alpha(root.onContainer(root.current.role), 0.84)
+                                    Behavior on color { ColorFade {} }
+                                    text: root.current.desc
+                                    opacity: Math.min(1, 0.15 + root.heroMorph * 1.2)
+                                }
+
+                                // Primary confirm pill CTA
+                                Rectangle {
+                                    id: ctaPill
+                                    Layout.topMargin: 12
+                                    implicitWidth: ctaRow.implicitWidth + 40
+                                    implicitHeight: 48
+                                    radius: ctaMouse.pressed ? Motion.shapeLarge : height / 2
+                                    Behavior on radius { Spring { speed: "fast" } }
+                                    color: root.onContainer(root.current.role)
+                                    Behavior on color { ColorFade {} }
                                     clip: true
 
-                                    Rectangle {
+                                    StateLayer {
+                                        tint: root.container(root.current.role)
+                                        hovered: ctaMouse.containsMouse
+                                        pressed: ctaMouse.pressed
+                                    }
+                                    MouseArea {
+                                        id: ctaMouse
                                         anchors.fill: parent
-                                        radius: btn.selected && mouse.pressed ? Motion.shapeLarge : height / 2
-                                        Behavior on radius { Spring { speed: "fast" } }
-                                        color: root.full(btn.modelData.role)
-                                        opacity: btn.selected ? 1 : 0
-                                        scale: btn.selected ? 1 : 0.5
-                                        Behavior on opacity { Fade { speed: "default" } }
-                                        Behavior on scale { Spring { speed: "default" } }
-                                        Behavior on color { ColorFade {} }
-
-                                        StateLayer {
-                                            tint: root.onFull(btn.modelData.role)
-                                            hovered: btn.selected && mouse.containsMouse
-                                            pressed: btn.selected && mouse.pressed
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: root.run(root.selectedIndex)
+                                    }
+                                    Row {
+                                        id: ctaRow
+                                        anchors.centerIn: parent
+                                        spacing: 10
+                                        StyledText {
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            role: "titleMedium"
+                                            emphasized: true
+                                            color: root.container(root.current.role)
+                                            Behavior on color { ColorFade {} }
+                                            text: "Press Enter to " + root.current.label
+                                        }
+                                        Icon {
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            name: "arrow_forward"
+                                            size: 20
+                                            color: root.container(root.current.role)
+                                            Behavior on color { ColorFade {} }
                                         }
                                     }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // ---- Chunky sculpted action cards dock ----
+                RowLayout {
+                    id: actionRow
+                    Layout.fillWidth: true
+                    spacing: 14
+                    opacity: root.launchFade
+
+                    Repeater {
+                        model: root.actions
+                        delegate: Item {
+                            id: btn
+                            required property var modelData
+                            required property int index
+                            readonly property bool selected: index === root.selectedIndex && !root.launching
+                            readonly property color bg: selected ? root.full(modelData.role) : root.container(modelData.role)
+                            readonly property color fg: selected ? root.onFull(modelData.role) : root.onContainer(modelData.role)
+                            property bool shown: false
+
+                            Layout.fillWidth: true
+                            Layout.preferredWidth: 1
+                            implicitHeight: 124
+                            z: selected ? 2 : 0
+                            scale: cardScale.value
+
+                            opacity: shown ? (selected ? 1.0 : 0.76) : 0
+                            Behavior on opacity { Fade { speed: "default" } }
+
+                            transform: Translate { y: enterY.value }
+
+                            SpringValue {
+                                id: cardScale
+                                target: btn.selected ? 1.06 : 1.0
+                                stiffness: 500
+                                ratio: 0.72
+                                epsilon: 0.001
+                            }
+                            SpringValue {
+                                id: cardRadius
+                                target: mouse.pressed
+                                    ? Motion.shapeMedium
+                                    : btn.selected
+                                        ? Motion.shapeExtraLargeIncreased
+                                        : Motion.shapeLarge
+                                stiffness: 700
+                                ratio: 0.75
+                                epsilon: 0.2
+                            }
+                            SpringValue {
+                                id: iconWellRadius
+                                target: btn.selected ? 22 : Motion.shapeMedium
+                                stiffness: 700
+                                ratio: 0.75
+                                epsilon: 0.2
+                            }
+                            SpringValue {
+                                id: enterY
+                                target: btn.shown ? 0 : 44
+                                stiffness: 380
+                                ratio: 0.78
+                                epsilon: 0.2
+                            }
+
+                            Timer {
+                                interval: 120 + btn.index * 45
+                                running: root.menuVisible
+                                onTriggered: btn.shown = true
+                            }
+                            Timer {
+                                id: out
+                                interval: (root.actions.length - 1 - btn.index) * 30
+                                onTriggered: btn.shown = false
+                            }
+                            Connections {
+                                target: root
+                                function onMenuVisibleChanged() { if (!root.menuVisible) out.restart(); }
+                                function onLaunchingChanged() { if (root.launching && btn.index !== root.selectedIndex) out.restart(); }
+                            }
+
+                            Elevation {
+                                anchors.fill: cardSurface
+                                radius: cardRadius.value
+                                level: btn.selected ? 3 : 0
+                            }
+
+                            Rectangle {
+                                id: cardSurface
+                                anchors.fill: parent
+                                radius: cardRadius.value
+                                color: btn.bg
+                                Behavior on color { ColorFade {} }
+                                clip: true
+
+                                StateLayer {
+                                    tint: btn.fg
+                                    hovered: mouse.containsMouse
+                                    pressed: mouse.pressed
+                                }
+
+                                // Sculpted icon well
+                                Rectangle {
+                                    anchors.top: parent.top
+                                    anchors.left: parent.left
+                                    anchors.topMargin: 14
+                                    anchors.leftMargin: 14
+                                    width: 44
+                                    height: 44
+                                    radius: iconWellRadius.value
+                                    color: Qt.alpha(btn.fg, btn.selected ? 0.18 : 0.12)
+                                    Behavior on color { ColorFade {} }
+
                                     Icon {
-                                        x: 18
-                                        anchors.verticalCenter: parent.verticalCenter
+                                        anchors.centerIn: parent
                                         name: btn.modelData.icon
-                                        size: 28
-                                        color: btn.selected ? root.onFull(btn.modelData.role) : root.onContainer(btn.modelData.role)
-                                    }
-                                    StyledText {
-                                        id: label
-                                        x: 18 + 28 + 8
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        opacity: btn.selected ? 1 : 0
-                                        Behavior on opacity { Fade {} }
-                                        role: "titleMedium"
-                                        emphasized: true
-                                        color: root.onFull(btn.modelData.role)
-                                        text: btn.modelData.label
+                                        size: 24
+                                        color: btn.fg
+                                        Behavior on color { ColorFade {} }
                                     }
                                 }
 
+                                // Bottom action label
+                                StyledText {
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.bottom: parent.bottom
+                                    anchors.leftMargin: 16
+                                    anchors.rightMargin: 16
+                                    anchors.bottomMargin: 14
+                                    role: "titleMedium"
+                                    emphasized: true
+                                    color: btn.fg
+                                    Behavior on color { ColorFade {} }
+                                    text: btn.modelData.label
+                                }
+
+                                // Click selects (or runs if already selected); hover shows StateLayer only (no layout shift)
                                 MouseArea {
                                     id: mouse
                                     anchors.fill: parent
                                     hoverEnabled: true
                                     cursorShape: Qt.PointingHandCursor
-                                    // only a real pointer move selects: buttons sliding under a resting cursor re-deliver hover
-                                    // and would otherwise feed back into the layout
-                                    property point lastScene: Qt.point(-1, -1)
-                                    onClicked: root.run(btn.index)
-                                    onPositionChanged: mouse => {
-                                        const p = mapToItem(null, mouse.x, mouse.y);
-                                        const moved = lastScene.x >= 0 && Math.hypot(p.x - lastScene.x, p.y - lastScene.y) > 0.5;
-                                        lastScene = p;
-                                        if (moved && !root.launching)
+                                    onClicked: {
+                                        if (root.launching)
+                                            return;
+                                        if (root.selectedIndex === btn.index)
+                                            root.run(btn.index);
+                                        else
                                             root.selectedIndex = btn.index;
                                     }
-                                    onExited: lastScene = Qt.point(-1, -1)
                                 }
                             }
                         }
                     }
+                }
 
-                    // ---- keys: keycaps beside what they do ----
-                    Row {
-                        Layout.alignment: Qt.AlignHCenter
-                        Layout.topMargin: 16
-                        spacing: 20
-                        opacity: root.launchFade
+                // ---- Keys: keycaps beside what they do ----
+                Row {
+                    Layout.alignment: Qt.AlignHCenter
+                    spacing: 24
+                    opacity: root.launchFade
 
-                        Repeater {
-                            model: [
-                                { keys: ["←", "→"], label: "Choose" },
-                                { keys: ["Enter"], label: "Confirm" },
-                                { keys: ["1–6"], label: "Jump" },
-                                { keys: ["Esc"], label: "Close" }
-                            ]
-                            delegate: Row {
-                                id: hint
-                                required property var modelData
-                                spacing: 4
+                    Repeater {
+                        model: [
+                            { keys: ["←", "→"], label: "Choose" },
+                            { keys: ["Enter"], label: "Confirm" },
+                            { keys: ["1–6"], label: "Run now" },
+                            { keys: ["Esc"], label: "Close" }
+                        ]
+                        delegate: Row {
+                            id: hint
+                            required property var modelData
+                            spacing: 6
 
-                                Repeater {
-                                    model: hint.modelData.keys
-                                    delegate: KeyCap {
-                                        required property string modelData
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        text: modelData
-                                    }
-                                }
-                                StyledText {
+                            Repeater {
+                                model: hint.modelData.keys
+                                delegate: KeyCap {
+                                    required property string modelData
                                     anchors.verticalCenter: parent.verticalCenter
-                                    leftPadding: 4
-                                    role: "labelMedium"
-                                    color: Colors.on_surface_variant
-                                    text: hint.modelData.label
+                                    large: true
+                                    text: modelData
+                                    tint: Colors.on_surface_variant
                                 }
+                            }
+                            StyledText {
+                                anchors.verticalCenter: parent.verticalCenter
+                                leftPadding: 2
+                                role: "labelLarge"
+                                color: Colors.on_surface_variant
+                                text: hint.modelData.label
                             }
                         }
                     }

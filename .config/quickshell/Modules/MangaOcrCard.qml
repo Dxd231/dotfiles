@@ -72,11 +72,14 @@ Rectangle {
     property int shapeAt: 0
     onDoneChanged: if (working) shapeAt = (shapeAt + 1) % shapes.length
 
+    readonly property color fg: problem ? Colors.on_error_container : working || finished ? Colors.on_tertiary_container : Colors.on_surface
+    readonly property color fgSub: problem ? Qt.alpha(Colors.on_error_container, 0.82) : working || finished ? Qt.alpha(Colors.on_tertiary_container, 0.82) : Colors.on_surface_variant
+
     implicitHeight: body.implicitHeight + 28
     radius: Motion.shapeExtraLarge
-    color: problem ? Qt.tint(Colors.surface_container, Qt.alpha(Colors.error_container, 0.6)) : working || finished ? Qt.tint(Colors.surface_container, Qt.alpha(Colors.tertiary_container, 0.55)) : Colors.surface_container
+    color: problem ? Colors.error_container : working || finished ? Colors.tertiary_container : Colors.surface_container_highest
     Behavior on color { ColorFade {} }
-    Appear { shown: card.shown; delay: card.delay; from: 0.97 }
+    Appear { shown: card.shown; delay: card.delay; from: 0.97; frameSpring: true }
 
     ColumnLayout {
         id: body
@@ -85,18 +88,24 @@ Rectangle {
         anchors.verticalCenter: parent.verticalCenter
         anchors.leftMargin: 18
         anchors.rightMargin: 18
-        spacing: 8
+        spacing: 10
 
         RowLayout {
             Layout.fillWidth: true
             spacing: 14
 
+            SpringValue {
+                id: coverW
+                target: card.vol ? 52 : 0
+                stiffness: 420
+                ratio: 0.85
+                epsilon: 0.2
+            }
             ShapeMask {
-                Layout.preferredWidth: card.vol ? 52 : 0
+                Layout.preferredWidth: coverW.value
                 Layout.preferredHeight: 52
                 Layout.alignment: Qt.AlignVCenter
-                visible: Layout.preferredWidth > 0.5
-                Behavior on Layout.preferredWidth { Spring { speed: "default" } }
+                visible: coverW.value > 0.5
                 source: card.coverPath !== "" ? Manga.cover(card.coverPath) : ""
                 shape: card.working ? card.shapes[card.shapeAt] : "cookie4"
                 opacity: card.vol ? 1 : 0
@@ -105,11 +114,13 @@ Rectangle {
 
             ColumnLayout {
                 Layout.fillWidth: true
-                spacing: 0
+                spacing: 2
                 StyledText {
                     role: "titleLarge"
                     emphasized: true
+                    preset: "editorial"
                     text: "Text recognition"
+                    color: card.fg
                     Layout.fillWidth: true
                     elide: Text.ElideRight
                 }
@@ -119,15 +130,15 @@ Rectangle {
                     emphasized: true
                     jp: true
                     elide: Text.ElideRight
-                    color: card.problem ? Colors.error : Colors.on_surface_variant
+                    color: card.fgSub
                     value: card.vol ? card.vol.series + "  ·  " + (card.vol.title || "") : card.line
                 }
             }
 
             // the share of the volume, or a tick once it is all read
             Item {
-                Layout.preferredWidth: pctRow.implicitWidth
-                Layout.preferredHeight: 40
+                Layout.preferredWidth: Math.max(44, pctRow.implicitWidth)
+                Layout.preferredHeight: 44
                 Layout.alignment: Qt.AlignVCenter
                 RowLayout {
                     id: pctRow
@@ -138,13 +149,15 @@ Rectangle {
                     RollingDigits {
                         text: Math.round(card.frac * 100).toString()
                         role: "headlineLarge"
-                        color: card.problem ? Colors.error : Colors.on_surface
+                        preset: "hero"
+                        color: card.fg
                     }
                     StyledText {
                         role: "titleMedium"
                         emphasized: true
+                        preset: "editorial"
                         text: "%"
-                        color: Colors.on_surface_variant
+                        color: card.fgSub
                         Layout.alignment: Qt.AlignBottom
                     }
                 }
@@ -156,12 +169,12 @@ Rectangle {
                     visible: badgeScale > 0.02
                     shapeRest: "cookie9"
                     shapeActive: "sunny"
-                    color: Colors.tertiary_container
+                    color: Colors.tertiary
                     Icon {
                         anchors.centerIn: parent
                         name: "check"
                         size: 24
-                        color: Colors.on_tertiary_container
+                        color: Colors.on_tertiary
                     }
                 }
             }
@@ -176,8 +189,8 @@ Rectangle {
             value: card.frac
             indeterminate: card.starting && card.vol === null
             waving: card.working && !card.finished && card.shown
-            activeColor: card.problem ? Colors.error : card.working || card.finished ? Colors.tertiary : Colors.outline
-            trackColor: card.working || card.finished ? Qt.alpha(Colors.tertiary, 0.2) : Colors.surface_container_highest
+            activeColor: card.problem ? Colors.error : card.working || card.finished ? Colors.tertiary : Colors.primary
+            trackColor: card.problem ? Qt.alpha(Colors.on_error_container, 0.2) : card.working || card.finished ? Qt.alpha(Colors.on_tertiary_container, 0.2) : Colors.secondary_container
             Behavior on activeColor { ColorFade {} }
             Behavior on trackColor { ColorFade {} }
         }
@@ -188,7 +201,7 @@ Rectangle {
             emphasized: true
             elide: Text.ElideRight
             visible: card.vol !== null
-            color: card.problem ? Colors.error : card.finished ? Colors.on_tertiary_container : Colors.on_surface_variant
+            color: card.fgSub
             value: card.line
         }
 
@@ -204,23 +217,32 @@ Rectangle {
                 role: "bodyMedium"
                 emphasized: true
                 text: "Other volumes while idle"
+                color: card.fg
                 Layout.fillWidth: true
                 elide: Text.ElideRight
             }
+            SpringValue {
+                id: pillW
+                target: stateText.implicitWidth + 24
+                stiffness: 700
+                ratio: 0.85
+                epsilon: 0.2
+            }
             Rectangle {
                 implicitHeight: 28
-                implicitWidth: stateText.implicitWidth + 24
-                radius: height / 2
-                color: card.problem ? Colors.error_container : card.working ? Colors.tertiary_container : card.quiet ? Colors.surface_container_highest : Colors.secondary_container
+                implicitWidth: pillW.value
+                radius: Motion.shapeFull
+                clip: true
+                color: card.problem ? Colors.error : card.working || card.finished ? Colors.tertiary : card.quiet ? Colors.surface_container_high : Colors.secondary_container
                 Behavior on color { ColorFade {} }
-                Behavior on implicitWidth { Spring { speed: "fast" } }
                 SwapText {
                     id: stateText
-                    anchors.centerIn: parent
+                    x: 12
+                    anchors.verticalCenter: parent.verticalCenter
                     role: "labelLarge"
                     emphasized: true
                     value: card.stateLabel
-                    color: card.problem ? Colors.on_error_container : card.working ? Colors.on_tertiary_container : card.quiet ? Colors.on_surface_variant : Colors.on_secondary_container
+                    color: card.problem ? Colors.on_error : card.working || card.finished ? Colors.on_tertiary : card.quiet ? Colors.on_surface_variant : Colors.on_secondary_container
                 }
             }
             IconButton {
@@ -228,6 +250,7 @@ Rectangle {
                 style: "tonal"
                 icon: card.o.paused ? "play_arrow" : "pause"
                 enabled: card.st !== "missing"
+                Tooltip { text: card.o.paused ? "Resume OCR" : "Pause OCR" }
                 onClicked: card.o.paused ? Manga.ocrResume() : Manga.ocrPause()
             }
         }

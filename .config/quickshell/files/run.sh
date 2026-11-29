@@ -2,8 +2,8 @@
 # Opens folders in Files, the shell's own file manager: in the running instance when there is one, else in a
 # new one. A file path (or file:// URI) opens its folder with the file selected.
 #   run.sh [--new-window] [path|uri ...]
-# No path: raise the running window (or start one in the home folder); --new-window always makes another
-# window. Without the qs-files helper installed (files/install.sh) it hands the folder to xdg-open instead.
+# No path (the .desktop launch): a new window in the running instance (or start one in the home folder), so
+# the launcher can open as many windows as you like; --new-window always makes another window. Without the qs-files helper installed (files/install.sh) it hands the folder to xdg-open instead.
 set -u
 here=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
 cfg="$here/shell.qml"
@@ -57,6 +57,7 @@ ipc() { qs ipc -p "$cfg" call files "$@" >/dev/null 2>&1; }
 raise() { /usr/bin/hyprctl dispatch 'hl.dsp.focus({ window = "class:qs-files" })' >/dev/null 2>&1; }
 
 if ipc state; then
+    [ ${#paths[@]} -eq 0 ] && new=1
     if [ $new -eq 1 ]; then
         ws=$(/usr/bin/hyprctl activeworkspace -j | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
         before=$(addrs)

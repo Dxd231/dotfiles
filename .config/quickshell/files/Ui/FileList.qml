@@ -5,7 +5,7 @@ import qs.Services
 import "Format.js" as Format
 
 // The list view: sortable column headers over expressive connected rows (rest 4/16, hover 12, selected 16
-// all round, docs/m3e.md "Lists"). Ctrl/Shift+click select several; then each selected row's well turns
+// all round, docs/m3e/components.md "Lists"). Ctrl/Shift+click select several; then each selected row's well turns
 // into a check badge. A click below the rows clears the selection. A folder row has a chevron: it opens the
 // folder in place, its contents indented under it, rows growing in and folding away on a spring (Right / Left
 // do the same from the keyboard).
@@ -13,6 +13,8 @@ Item {
     id: root
 
     required property var tab
+    // only while on show (or still fading out) do the rows hold the listing (see FileGrid)
+    readonly property bool live: tab.view === "list"
     signal pointerUsed()
     signal sortBy(string key)
     // a folder middle-clicked: open it in a new tab
@@ -84,7 +86,7 @@ Item {
             model: [
                 { key: "name", label: "Name", w: head.width - root.sizeW - root.dateW - root.kindW, right: false },
                 { key: "size", label: "Size", w: root.sizeW, right: true },
-                { key: "mtime", label: root.tab.isRecents ? "Opened" : "Modified", w: root.dateW, right: false },
+                { key: "mtime", label: root.tab.isRecents ? "Opened" : root.tab.isDevice ? "Received" : "Modified", w: root.dateW, right: false },
                 { key: "kind", label: "Kind", w: root.kindW, right: false }
             ]
             delegate: Clickable {
@@ -92,12 +94,12 @@ Item {
                 required property var modelData
                 visible: modelData.w > 0
                 // Recents has its own order: newest opened first
-                readonly property bool active: root.tab.isRecents ? modelData.key === "mtime" : Places.prefs.sort === modelData.key
+                readonly property bool active: root.tab.ownOrder ? modelData.key === "mtime" : Places.prefs.sort === modelData.key
                 width: modelData.w
                 height: 32
                 anchors.verticalCenter: parent.verticalCenter
                 contentColor: active ? Colors.primary : Colors.on_surface_variant
-                onClicked: if (!root.tab.isRecents) root.sortBy(modelData.key)
+                onClicked: if (!root.tab.ownOrder) root.sortBy(modelData.key)
                 Row {
                     anchors.verticalCenter: parent.verticalCenter
                     x: col.modelData.right ? parent.width - width - 12 : 12
@@ -105,13 +107,15 @@ Item {
                     StyledText {
                         anchors.verticalCenter: parent.verticalCenter
                         role: "labelLarge"
+                        preset: "eyebrow"
                         emphasized: col.active
+                        active: col.active
                         text: col.modelData.label
                         color: col.contentColor
                     }
                     Icon {
                         anchors.verticalCenter: parent.verticalCenter
-                        name: root.tab.isRecents || Places.prefs.desc ? "arrow_downward" : "arrow_upward"
+                        name: root.tab.ownOrder || Places.prefs.desc ? "arrow_downward" : "arrow_upward"
                         size: 16
                         color: col.contentColor
                         opacity: col.active ? 1 : 0
@@ -140,7 +144,7 @@ Item {
         boundsBehavior: Flickable.StopAtBounds
         cacheBuffer: 400
         reuseItems: true
-        currentIndex: root.tab.currentIndex
+        currentIndex: root.tab.currentIndex < count ? root.tab.currentIndex : -1
         highlightFollowsCurrentItem: false
         keyNavigationEnabled: false
 
@@ -149,12 +153,21 @@ Item {
         Connections {
             target: root
             function onTabChanged() {
-                list.reuseItems = false;
-                list.model = root.tab ? root.tab.model : null;
-                Qt.callLater(() => list.reuseItems = true);
+                list.bind();
+            }
+            function onLiveChanged() {
+                list.bind();
             }
         }
-        Component.onCompleted: model = root.tab ? root.tab.model : null
+        function bind() {
+            const m = root.tab && root.live ? root.tab.model : null;
+            if (model === m)
+                return;
+            reuseItems = false;
+            model = m;
+            Qt.callLater(() => list.reuseItems = true);
+        }
+        Component.onCompleted: bind()
 
         ScrollIntoView { view: list; margin: 8 }
 
@@ -203,27 +216,45 @@ Item {
             opacity: Ops.cutPaths[modelData.path] === true ? 0.5 : 1
             Behavior on opacity { Fade {} }
 
+            property bool _grown: !born
             SpringValue {
                 id: rv
-                target: 1
+                target: row.folding ? 0 : (row._grown ? 1 : 0)
                 stiffness: 600
                 ratio: 1
                 epsilon: 0.002
             }
             function settle() {
-                rv.jump(born ? 0 : 1);
+                _grown = !born;
+                rv.instant = true;
+                rv.instant = false;
                 if (born)
-                    rv.target = 1;
+                    Qt.callLater(() => { if (row) row._grown = true; });
+                // a fresh listing feeding in (Tab.feeding): the row fades and rises into place
+                if (root.tab.feeding)
+                    arrive.restart();
+            }
+            property real _in: 1
+            NumberAnimation {
+                id: arrive
+                target: row
+                property: "_in"
+                from: 0
+                to: 1
+                duration: Motion.medium2
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: Motion.emphasizedDecelerate
             }
             Component.onCompleted: settle()
             ListView.onReused: settle()
-            onFoldingChanged: rv.target = folding ? 0 : 1
+            onModelDataChanged: if (root.tab.feeding) arrive.restart()
 
             Rectangle {
                 id: body
                 width: parent.width
                 height: root.rowH
-                opacity: Math.min(1, Math.max(0, rv.value) * 1.6)
+                opacity: Math.min(1, Math.max(0, rv.value) * 1.6) * row._in
+                transform: Translate { y: (1 - row._in) * 12 }
                 // pressed > selected > hovered > rest, the shape on the fast spatial spring
                 readonly property real inner: hit.pressed ? Motion.shapeSmall : row.selected ? Motion.shapeLarge : hit.containsMouse ? Motion.shapeMedium : Motion.shapeExtraSmall
                 property real rTop: row.first || row.selected || row.dropping ? Motion.shapeLarge : inner
@@ -234,7 +265,7 @@ Item {
                 topRightRadius: rTop
                 bottomLeftRadius: rBottom
                 bottomRightRadius: rBottom
-                color: row.dropping ? Colors.primary_container : row.selected ? Colors.secondary_container : Colors.surface_container
+                color: row.dropping ? Colors.primary_container : row.selected ? Colors.secondary_container : hit.containsMouse ? Colors.surface_container_high : Colors.surface_container
                 Behavior on color { ColorFade { speed: "default" } }
                 // a drag over this folder swells it a little
                 SpringValue {
@@ -292,29 +323,32 @@ Item {
                         radius: Motion.shapeSmall
                         glyphSize: 18
                         entry: row.entry
-
-                        // selected among several: the well wears a check badge
-                        Rectangle {
-                            id: check
-                            anchors.fill: parent
-                            radius: width / 2
-                            color: Colors.primary
-                            SpringValue {
-                                id: pop
-                                target: row.selected && row.multi ? 1 : 0
-                                stiffness: 900
-                                ratio: 0.6
-                                epsilon: 0.002
-                            }
-                            scale: pop.value
-                            opacity: Math.min(1, pop.value * 2)
-                            visible: pop.value > 0.01
-                            Icon {
-                                anchors.centerIn: parent
-                                name: "check"
-                                size: 18
-                                color: Colors.on_primary
-                            }
+                        opacity: Math.max(0, 1 - pop.value * 1.4)
+                    }
+                    // selected among several: the well wears a check badge
+                    ShapeBadge {
+                        id: check
+                        anchors.fill: well
+                        shapeRest: "cookie9"
+                        shapeActive: "cookie9"
+                        calmRest: false
+                        ownHover: false
+                        color: Colors.primary
+                        SpringValue {
+                            id: pop
+                            target: row.selected && row.multi ? 1 : 0
+                            stiffness: 900
+                            ratio: 0.6
+                            epsilon: 0.002
+                        }
+                        scale: pop.value
+                        opacity: Math.min(1, pop.value * 2)
+                        visible: pop.value > 0.01
+                        Icon {
+                            anchors.centerIn: parent
+                            name: "check"
+                            size: 16
+                            color: Colors.on_primary
                         }
                     }
                     Column {
@@ -324,19 +358,36 @@ Item {
                         anchors.right: parent.right
                         anchors.rightMargin: 8
                         anchors.verticalCenter: parent.verticalCenter
-                        // the name, then its tag dots
+                        // the name, an optional symlink badge, then its tag dots
                         Row {
                             width: parent.width
-                            spacing: rowDots.width > 0 ? 8 : 0
+                            spacing: 6
+                            readonly property real extraW: (linkBadge.visible ? linkBadge.width + spacing : 0) + (rowDots.width > 0 ? rowDots.width + spacing : 0)
                             StyledText {
-                                width: Math.min(implicitWidth, parent.width - rowDots.width - parent.spacing)
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: Math.min(implicitWidth, Math.max(0, parent.width - parent.extraW))
                                 role: "bodyMedium"
                                 emphasized: row.selected
                                 elide: Text.ElideMiddle
                                 textFormat: root.tab.words.length ? Text.StyledText : Text.PlainText
-                                text: root.tab.words.length ? Format.mark(row.entry.name, root.tab.words, String(row.selected ? Colors.on_secondary_container : Colors.primary)) + (row.entry.link ? "  ↗" : "")
-                                                             : row.entry.name + (row.entry.link ? "  ↗" : "")
+                                text: root.tab.words.length ? Format.mark(row.entry.name, root.tab.words, String(row.selected ? Colors.on_secondary_container : Colors.primary))
+                                                             : row.entry.name
                                 color: body.ink
+                            }
+                            Rectangle {
+                                id: linkBadge
+                                visible: row.entry.link === true
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: 22
+                                height: 20
+                                radius: height / 2
+                                color: row.selected ? Colors.primary : Colors.surface_container_highest
+                                Icon {
+                                    anchors.centerIn: parent
+                                    name: "link"
+                                    size: 14
+                                    color: row.selected ? Colors.on_primary : Colors.on_surface_variant
+                                }
                             }
                             TagDots {
                                 id: rowDots
@@ -379,7 +430,9 @@ Item {
                     width: root.sizeW - 12
                     height: parent.height
                     horizontalAlignment: Text.AlignRight
+                    verticalAlignment: Text.AlignVCenter
                     role: "bodyMedium"
+                    preset: "clock"
                     color: body.dim
                     text: row.entry.dir ? "—" : Format.size(row.entry.size)
                 }
@@ -387,20 +440,35 @@ Item {
                     x: nameCell.width + root.sizeW + 12
                     width: root.dateW - 12
                     height: parent.height
+                    verticalAlignment: Text.AlignVCenter
                     role: "bodyMedium"
                     elide: Text.ElideRight
                     color: body.dim
                     text: Format.date(row.entry.mtime)
                 }
-                StyledText {
+                Rectangle {
                     visible: root.kindW > 0
-                    x: nameCell.width + root.sizeW + root.dateW
-                    width: root.kindW - 12
-                    height: parent.height
-                    role: "bodyMedium"
-                    elide: Text.ElideRight
-                    color: body.dim
-                    text: Format.kindName(row.entry.kind)
+                    x: nameCell.width + root.sizeW + root.dateW + 12
+                    anchors.verticalCenter: parent.verticalCenter
+                    readonly property var kindTone: Format.tone(row.entry.kind)
+                    readonly property bool kindNeutral: row.entry.kind === "folder" || (row.selected && kindTone[0] === "secondary_container")
+                    width: Math.min(root.kindW - 20, kindLabel.implicitWidth + 20)
+                    height: 24
+                    radius: height / 2
+                    clip: true
+                    color: kindNeutral ? Colors.surface_container_highest : Colors[kindTone[0]]
+                    StyledText {
+                        id: kindLabel
+                        anchors.verticalCenter: parent.verticalCenter
+                        x: 10
+                        width: parent.width - 20
+                        role: "labelMedium"
+                        preset: "badge"
+                        emphasized: true
+                        elide: Text.ElideRight
+                        color: parent.kindNeutral ? Colors.on_surface_variant : Colors[parent.kindTone[1]]
+                        text: Format.kindName(row.entry.kind)
+                    }
                 }
             }
 
@@ -457,5 +525,10 @@ Item {
                 onClicked: root.tab.toggleOpen(row.entry.path)
             }
         }
+    }
+
+    ScrollBar {
+        view: list
+        bottomInset: 16
     }
 }

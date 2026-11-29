@@ -16,6 +16,9 @@ Rectangle {
     // a 40px fully round search bar for toolbars: the label stays put and fades once there is text
     // instead of floating, and the trailing slot shows `key` (while idle) or a clear button (with text)
     property bool compact: false
+    // a search bar (androidx SearchBarTokens: surface_container_high); other fields are filled text fields
+    // (FilledTextFieldTokens: surface_container_highest). Defaults on for a compact field with the search icon.
+    property bool search: compact && leadingIcon === "search"
     // palette: the shell's by default; a themed host (the Spotify player) passes its own
     property color inkColor: Colors.on_surface
     property color inkDimColor: Colors.on_surface_variant
@@ -35,8 +38,9 @@ Rectangle {
 
     implicitWidth: 240
     implicitHeight: compact ? 40 : 56
-    color: Colors.surface_container_highest
-    radius: compact ? Motion.shapeFull : Motion.shapeLarge
+    color: search ? Colors.surface_container_high : Colors.surface_container_highest
+    Behavior on color { ColorFade {} }
+    radius: compact ? height / 2 : Motion.shapeLarge
     Behavior on radius { Spring {} }
 
     StateLayer {
@@ -139,6 +143,7 @@ Rectangle {
             scale: 0.6 + 0.4 * opacity
             visible: opacity > 0.01
             Behavior on opacity { Fade {} }
+            Tooltip { text: "Clear" }
             onClicked: {
                 input.text = "";
                 field.cleared();
@@ -153,6 +158,7 @@ Rectangle {
         anchors.right: parent.right
         anchors.rightMargin: 4
         icon: field.revealed ? "visibility_off" : "visibility"
+        Tooltip { text: field.revealed ? "Hide password" : "Show password" }
         onClicked: field.revealed = !field.revealed
     }
 }

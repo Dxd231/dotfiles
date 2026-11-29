@@ -29,7 +29,7 @@ Clickable {
     }
     clip: true
     restRadius: Motion.shapeSmall
-    color: selected ? Colors.secondary_container : Colors.surface_container_highest
+    color: selected ? Colors.secondary_container : Colors.surface_container_low
     contentColor: selected ? Colors.on_secondary_container : Colors.on_surface_variant
 
     Row {
@@ -73,6 +73,7 @@ Clickable {
         StyledText {
             anchors.verticalCenter: parent.verticalCenter
             role: "labelLarge"
+            preset: "badge"
             text: chip.tag
             color: chip.contentColor
         }

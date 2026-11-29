@@ -5,7 +5,7 @@ import qs.Services
 
 // The file chooser (xdg-desktop-portal FileChooser: a browser's "Save as" / "Open file") as a modal card over
 // a scrim, drawn from Finder's own parts: the sidebar, the path chips and the list. Basic-dialog rules
-// (docs/m3e.md "Dialogs"): surface_container_high, 28 corners, actions on the trailing edge with the
+// (docs/m3e/components.md "Dialogs"): surface_container_high, 28 corners, actions on the trailing edge with the
 // confirming one last, Esc cancels, Enter confirms. The request is `Picker.req`, its folder-browsing tabs
 // `Picker.set`; the answer goes out through `Picker.answer`.
 //   open:       pick a file (several when `multiple`) or, with `directory`, folders; a double-click or
@@ -44,10 +44,29 @@ Item {
         const fs = r ? r.filters : [];
         if (foldersOnly || filterIndex < 0 || filterIndex >= fs.length)
             return [];
-        return fs[filterIndex].patterns.map(g => {
-            const re = g.replace(/[.+^${}()|\\\[\]]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".");
-            return new RegExp("^" + re + "$", "i");
-        });
+        return fs[filterIndex].patterns.map(globRe);
+    }
+    // a shell glob as a regexp: * ? and [...] classes ([!...] negated; GTK sends "*.[pP][nN][gG]"), the rest literal
+    function globRe(g) {
+        let re = "";
+        for (let i = 0; i < g.length; i++) {
+            const c = g[i];
+            const end = c === "[" ? g.indexOf("]", i + 2) : -1;
+            if (c === "*") {
+                re += ".*";
+            } else if (c === "?") {
+                re += ".";
+            } else if (end > 0) {
+                let body = g.slice(i + 1, end);
+                if (body[0] === "!")
+                    body = "^" + body.slice(1);
+                re += "[" + body.replace(/\\/g, "\\\\") + "]";
+                i = end;
+            } else {
+                re += c.replace(/[.+^${}()|\\\[\]]/g, "\\$&");
+            }
+        }
+        return new RegExp("^" + re + "$", "i");
     }
 
     // ---- what the tabs ask of the chooser
@@ -62,7 +81,10 @@ Item {
     function narrow(list) {
         if (foldersOnly)
             return list.filter(e => e.dir);
-        return list.filter(e => e.dir || matches(e.name));
+        const p = patterns();
+        if (!p.length)
+            return list;
+        return list.filter(e => e.dir || p.some(re => re.test(e.name)));
     }
     function activate(e) {
         if (isSave) {
@@ -180,6 +202,8 @@ Item {
     }
 
     // ---- keys
+    // the view on show, for the keys (a row up or down, a page)
+    readonly property var view: !tab || tab.view === "list" ? list : tab.view === "pictures" ? pics : grid
     function _move(i) {
         const t = tab;
         if (t && t.count > 0)
@@ -231,14 +255,24 @@ Item {
             t.newFolder();
         else if (ctrl && e.key === Qt.Key_A && multiple && !isSave)
             t.selectAll();
+        else if (ctrl && e.key === Qt.Key_1)
+            t.setView("grid");
+        else if (ctrl && e.key === Qt.Key_2)
+            t.setView("list");
+        else if (ctrl && e.key === Qt.Key_4)
+            t.setView("pictures");
         else if (e.key === Qt.Key_Down)
-            _move(t.currentIndex < 0 ? 0 : t.currentIndex + 1);
+            _move(t.currentIndex < 0 ? 0 : view.vertical(t.currentIndex, 1));
         else if (e.key === Qt.Key_Up)
+            _move(t.currentIndex < 0 ? 0 : view.vertical(t.currentIndex, -1));
+        else if (e.key === Qt.Key_Right && t.view !== "list" && !nameField.focused)
+            _move(t.currentIndex < 0 ? 0 : t.currentIndex + 1);
+        else if (e.key === Qt.Key_Left && t.view !== "list" && !nameField.focused)
             _move(t.currentIndex < 0 ? 0 : t.currentIndex - 1);
         else if (e.key === Qt.Key_PageDown)
-            _move(t.currentIndex + list.pageItems());
+            _move(t.currentIndex + view.pageItems());
         else if (e.key === Qt.Key_PageUp)
-            _move(t.currentIndex - list.pageItems());
+            _move(t.currentIndex - view.pageItems());
         else if (e.key === Qt.Key_Home && !nameField.focused)
             _move(0);
         else if (e.key === Qt.Key_End && !nameField.focused)
@@ -328,24 +362,77 @@ Item {
                 width: parent.width - x - 24
                 height: parent.height - 32
 
-                // headline: what the app asked for, and where
-                StyledText {
+                // expressive mode header: cookie9 badge + what the app asked for
+                Row {
                     id: headline
                     width: parent.width
-                    role: "headlineSmall"
-                    emphasized: true
-                    elide: Text.ElideRight
-                    text: card.r ? (card.r.title || (card.isSave ? "Save" : card.mode === "saveFiles" ? "Save files" : card.foldersOnly ? "Choose a folder" : "Open")) : ""
+                    spacing: 12
+                    ShapeBadge {
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 40
+                        height: 40
+                        shapeRest: "cookie9"
+                        color: card.confirming ? Colors.error_container : Colors.primary_container
+                        Icon {
+                            anchors.centerIn: parent
+                            size: 20
+                            name: card.confirming ? "warning" : card.isSave || card.mode === "saveFiles" ? "save" : card.foldersOnly ? "folder_open" : "description"
+                            color: card.confirming ? Colors.on_error_container : Colors.on_primary_container
+                        }
+                    }
+                    StyledText {
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: parent.width - 52
+                        role: "headlineSmall"
+                        preset: "editorial"
+                        emphasized: true
+                        elide: Text.ElideRight
+                        text: card.r ? (card.r.title || (card.isSave ? "Save" : card.mode === "saveFiles" ? "Save files" : card.foldersOnly ? "Choose a folder" : "Open")) : ""
+                    }
                 }
                 PathBar {
                     id: path
                     tab: card.tab || dummyTab
                     anchors.top: headline.bottom
-                    anchors.topMargin: 6
+                    anchors.topMargin: 8
                     x: -12
-                    width: parent.width + 12
+                    width: parent.width + 12 - views.width - 12
                     onGo: p => card.tab.go(p, "in")
                     onDone: card.forceActiveFocus()
+                }
+                // the view switcher, as in Finder's toolbar: tiles / rows / pictures, one connected group (the
+                // pick is the folder's view in Finder too)
+                Row {
+                    id: views
+                    anchors.right: parent.right
+                    anchors.verticalCenter: path.verticalCenter
+                    spacing: 2
+                    Repeater {
+                        model: [
+                            { v: "grid", icon: "grid_view", label: "Grid view", keys: "Ctrl+1" },
+                            { v: "list", icon: "view_list", label: "List view", keys: "Ctrl+2" },
+                            { v: "pictures", icon: "photo_library", label: "Pictures view", keys: "Ctrl+4" }
+                        ]
+                        delegate: ConnectedButton {
+                            required property var modelData
+                            required property int index
+                            anchors.verticalCenter: parent.verticalCenter
+                            height: 40
+                            implicitWidth: 48
+                            position: index === 0 ? "first" : index === 2 ? "last" : "middle"
+                            icon: modelData.icon
+                            iconSize: 24
+                            showCheck: false
+                            iconFilled: selected
+                            selected: !!card.tab && (modelData.v === "grid" ? ["grid", "videos", "music", "manga"].indexOf(card.tab.view) >= 0
+                                                                            : card.tab.view === modelData.v)
+                            onClicked: {
+                                card.tab.setView(modelData.v);
+                                card.forceActiveFocus();
+                            }
+                            Tooltip { text: modelData.label; keys: modelData.keys; below: true }
+                        }
+                    }
                 }
 
                 // the list pane, between the path and the footer
@@ -361,6 +448,26 @@ Item {
                     color: Colors.surface_container_low
                     clip: true
 
+                    // the folder's view: tiles (also the media layouts), justified pictures or rows, crossfading
+                    FileGrid {
+                        id: grid
+                        anchors.fill: parent
+                        tab: card.tab || dummyTab
+                        onPointerUsed: card.forceActiveFocus()
+                        opacity: shown ? 1 : 0
+                        visible: opacity > 0.01
+                        Behavior on opacity { Fade { speed: "default" } }
+                    }
+                    PictureGrid {
+                        id: pics
+                        anchors.fill: parent
+                        tab: card.tab || dummyTab
+                        shown: tab.view === "pictures"
+                        onPointerUsed: card.forceActiveFocus()
+                        opacity: shown ? 1 : 0
+                        visible: opacity > 0.01
+                        Behavior on opacity { Fade { speed: "default" } }
+                    }
                     FileList {
                         id: list
                         anchors.fill: parent
@@ -372,6 +479,9 @@ Item {
                             else
                                 Places.set("sort", key);
                         }
+                        opacity: tab.view === "list" ? 1 : 0
+                        visible: opacity > 0.01
+                        Behavior on opacity { Fade { speed: "default" } }
                     }
 
                     // nothing here
@@ -415,7 +525,13 @@ Item {
                             }
                         }
                     }
-                    Item { width: 1; height: card.isSave ? 12 : 0; Behavior on height { Spring { speed: "fast" } } }
+                    SpringValue {
+                        id: saveGapS
+                        target: card.isSave ? 12 : 0
+                        stiffness: 800
+                        ratio: 0.6
+                    }
+                    Item { width: 1; height: saveGapS.value }
 
                     // the app's choices
                     Collapse {
@@ -523,11 +639,13 @@ Item {
                             spacing: 8
                             Button {
                                 text: "Cancel"
-                                style: "text"
+                                style: "tonal"
                                 onClicked: card.cancel()
                             }
                             Button {
                                 id: accept
+                                style: "filled"
+                                icon: card.confirming ? "warning" : card.isSave || card.mode === "saveFiles" ? "save" : "check"
                                 text: card.acceptLabel
                                 enabled: card.canAccept
                                 color: !enabled ? Qt.alpha(Colors.on_surface, Motion.disabledContainer) : card.confirming ? Colors.error : Colors.primary

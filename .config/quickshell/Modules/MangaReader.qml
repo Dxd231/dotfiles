@@ -784,97 +784,160 @@ PanelWindow {
             readonly property bool showTop: topOn && win.vol !== null
             readonly property bool showBot: botOn && win.vol !== null && !win.libOpen
 
-            Rectangle {
+            // 64 px floating chrome grammar: title + comprehension pill | mode switcher | companion icon toolbar
+            Item {
                 id: topBar
                 anchors.horizontalCenter: parent.horizontalCenter
                 readonly property bool on: chrome.showTop && !win.libOpen
-                y: on ? 16 : -height - 8
+                SpringValue {
+                    id: topBarY
+                    target: topBar.on ? 16 : -topBar.height - 16
+                    stiffness: topBar.on ? 400 : 750
+                    ratio: topBar.on ? 0.80 : 0.95
+                    epsilon: 0.5
+                }
+                y: topBarY.value
                 opacity: on ? 1 : 0
                 visible: opacity > 0.01
-                Behavior on y { Spring {} }
                 Behavior on opacity { Fade {} }
-                implicitWidth: bar.implicitWidth + 24
-                implicitHeight: 56
+                implicitWidth: topRow.implicitWidth
+                implicitHeight: 64
                 width: Math.min(implicitWidth, chrome.width - 32)
-                height: implicitHeight
-                radius: Motion.shapeExtraLarge
-                color: Colors.surface_container
+                height: 64
 
-                // a click on the pill's own surface must not reach the page's tap handler (it would pin the bars)
-                MouseArea { anchors.fill: parent; z: -1 }
-
-                RowLayout {
-                    id: bar
+                Row {
+                    id: topRow
                     anchors.centerIn: parent
                     spacing: 10
-                    IconButton {
-                        icon: "grid_view"
-                        onClicked: win.openLibrary()
-                    }
-                    StyledText {
-                        role: "titleSmall"
-                        emphasized: true
-                        jp: true
-                        text: win.vol ? win.vol.series + "  ·  " + win.vol.title : ""
-                        elide: Text.ElideRight
-                        Layout.maximumWidth: 360
-                    }
-                    Collapse {
-                        horizontal: true
-                        open: win.compText !== ""
-                        InfoPill {
-                            text: win.compText + (win.hereNew > 0 ? " · " + win.hereNew + " here" : "")
-                            container: Colors.tertiary_container
-                            content: Colors.on_tertiary_container
+
+                    // 1. Title + comprehension pill
+                    Item {
+                        implicitWidth: Math.min(titleRow.implicitWidth + 24, 420)
+                        implicitHeight: 64
+                        Elevation { anchors.fill: titlePill; radius: titlePill.radius; level: 3 }
+                        Rectangle {
+                            id: titlePill
+                            anchors.fill: parent
+                            radius: Motion.shapeFull
+                            color: Colors.surface_container_high
+                            MouseArea { anchors.fill: parent; z: -1 }
+                            RowLayout {
+                                id: titleRow
+                                anchors.fill: parent
+                                anchors.leftMargin: 10
+                                anchors.rightMargin: 16
+                                spacing: 8
+                                IconButton {
+                                    icon: "grid_view"
+                                    onClicked: win.openLibrary()
+                                    Tooltip { text: "Library"; keys: "L"; below: true }
+                                }
+                                StyledText {
+                                    role: "titleSmall"
+                                    emphasized: true
+                                    jp: true
+                                    text: win.vol ? win.vol.series + "  ·  " + win.vol.title : ""
+                                    elide: Text.ElideRight
+                                    Layout.fillWidth: true
+                                    Layout.maximumWidth: 220
+                                }
+                                Collapse {
+                                    horizontal: true
+                                    frameSpring: true
+                                    open: win.compText !== ""
+                                    InfoPill {
+                                        text: win.compText + (win.hereNew > 0 ? " · " + win.hereNew + " here" : "")
+                                        container: Colors.tertiary_container
+                                        content: Colors.on_tertiary_container
+                                    }
+                                }
+                            }
                         }
                     }
-                    Row {
-                        spacing: 2
-                        ConnectedButton { position: "first"; text: "Spread"; selected: win.mode === "spread"; onClicked: win.setMode("spread") }
-                        ConnectedButton { position: "middle"; text: "Page"; selected: win.mode === "single"; onClicked: win.setMode("single") }
-                        ConnectedButton { position: "last"; text: "Scroll"; selected: win.mode === "scroll"; onClicked: win.setMode("scroll") }
-                    }
-                    Collapse {
-                        horizontal: true
-                        gap: 0
-                        open: win.mode === "spread"
-                        Chip { kind: "filter"; text: "Shift pairing"; selected: win.offset === 1; onClicked: win.toggleOffset() }
-                    }
-                    Chip {
-                        kind: "filter"
-                        text: "Hidden bubbles"
-                        selected: win.showHidden
-                        onClicked: win.showHidden = !win.showHidden
-                    }
-                    Chip {
-                        kind: "filter"
-                        text: (win.rtl ? "Right to left" : "Left to right") + (win.rtlNote ? " · this series" : "")
-                        selected: win.rtl
-                        onClicked: win.toggleRtl()
-                    }
-                    Collapse {
-                        horizontal: true
-                        open: win.behind
-                        Chip {
-                            icon: "skip_next"
-                            text: "Back to p." + (win.furthest + 1)
-                            onClicked: win.goFurthest()
+
+                    // 2. Mode switcher toolbar (Spread · Page · Scroll)
+                    Toolbar {
+                        elevation: 3
+                        ToolbarModes {
+                            anchors.verticalCenter: parent.verticalCenter
+                            modes: [
+                                { key: "spread", text: "Spread", icon: "menu_book" },
+                                { key: "single", text: "Page", icon: "article" },
+                                { key: "scroll", text: "Scroll", icon: "view_day" }
+                            ]
+                            current: win.mode
+                            onPicked: k => win.setMode(k)
                         }
                     }
-                    IconButton {
-                        icon: "bookmark"
-                        iconFilled: win.viewBookmarked
-                        style: win.viewBookmarked ? "tonal" : "standard"
-                        onClicked: win.toggleBookmark()
-                    }
-                    Collapse {
-                        horizontal: true
-                        open: win.zoom > 1.01
-                        Chip { text: Math.round(win.zoom * 100) + "%"; onClicked: win.resetZoom() }
-                    }
-                    IconButton {
-                        icon: "close"
-                        onClicked: Manga.hide()
+
+                    // 3. Companion icon toolbar
+                    Toolbar {
+                        elevation: 3
+                        Collapse {
+                            anchors.verticalCenter: parent.verticalCenter
+                            horizontal: true
+                            frameSpring: true
+                            open: win.mode === "spread"
+                            IconButton {
+                                icon: "swap_horiz"
+                                style: win.offset === 1 ? "tonal" : "standard"
+                                onClicked: win.toggleOffset()
+                                Tooltip { text: "Shift spread"; keys: "O"; below: true }
+                            }
+                        }
+                        IconButton {
+                            anchors.verticalCenter: parent.verticalCenter
+                            icon: win.showHidden ? "visibility" : "visibility_off"
+                            style: win.showHidden ? "tonal" : "standard"
+                            onClicked: win.showHidden = !win.showHidden
+                            Tooltip { text: win.showHidden ? "Hide suppressed bubbles" : "Show hidden bubbles"; below: true }
+                        }
+                        IconButton {
+                            anchors.verticalCenter: parent.verticalCenter
+                            icon: win.rtl ? "format_textdirection_r_to_l" : "format_textdirection_l_to_r"
+                            style: win.rtl ? "tonal" : "standard"
+                            onClicked: win.toggleRtl()
+                            Tooltip { text: win.rtl ? "Right to left" : "Left to right"; keys: "D"; below: true }
+                        }
+                        Collapse {
+                            anchors.verticalCenter: parent.verticalCenter
+                            horizontal: true
+                            frameSpring: true
+                            open: win.behind
+                            IconButton {
+                                icon: "skip_next"
+                                style: "tonal"
+                                onClicked: win.goFurthest()
+                                Tooltip { text: "Jump to furthest"; keys: "U"; below: true }
+                            }
+                        }
+                        IconButton {
+                            anchors.verticalCenter: parent.verticalCenter
+                            icon: "bookmark"
+                            iconFilled: win.viewBookmarked
+                            style: win.viewBookmarked ? "tonal" : "standard"
+                            onClicked: win.toggleBookmark()
+                            Tooltip { text: win.viewBookmarked ? "Remove bookmark" : "Bookmark"; keys: "B"; below: true }
+                        }
+                        Collapse {
+                            anchors.verticalCenter: parent.verticalCenter
+                            horizontal: true
+                            frameSpring: true
+                            open: win.zoom > 1.01
+                            Button {
+                                size: "xs"
+                                style: "tonal"
+                                text: Math.round(win.zoom * 100) + "%"
+                                onClicked: win.resetZoom()
+                                Tooltip { text: "Reset zoom"; keys: "0"; below: true }
+                            }
+                        }
+                        IconButton {
+                            anchors.verticalCenter: parent.verticalCenter
+                            icon: "close"
+                            onClicked: Manga.hide()
+                            Tooltip { text: "Close"; keys: "Esc"; below: true }
+                        }
                     }
                 }
             }
@@ -884,10 +947,16 @@ PanelWindow {
                 anchors.horizontalCenter: parent.horizontalCenter
                 readonly property bool on: chrome.showBot
                 width: Math.min(chrome.width - 64, 880)
-                y: on ? chrome.height - height - 24 : chrome.height + 12
+                SpringValue {
+                    id: scrubY
+                    target: scrub.on ? chrome.height - scrub.height - 24 : chrome.height + 16
+                    stiffness: scrub.on ? 400 : 750
+                    ratio: scrub.on ? 0.80 : 0.95
+                    epsilon: 0.5
+                }
+                y: scrubY.value
                 opacity: on ? 1 : 0
                 visible: opacity > 0.01
-                Behavior on y { Spring {} }
                 Behavior on opacity { Fade {} }
                 volId: win.vol ? win.vol.vol : -1
                 total: win.pages.length
@@ -902,16 +971,23 @@ PanelWindow {
 
             // unpacking an archive
             Rectangle {
+                id: unpackPill
                 readonly property bool on: win.extractFrac >= 0 && !win.libOpen
                 x: 24
-                y: on ? chrome.height - height - 24 : chrome.height + 12
+                SpringValue {
+                    id: unpackY
+                    target: unpackPill.on ? chrome.height - unpackPill.height - 24 : chrome.height + 16
+                    stiffness: 420
+                    ratio: 0.82
+                    epsilon: 0.5
+                }
+                y: unpackY.value
                 width: label.implicitWidth + 32
                 height: 40
                 radius: Motion.shapeFull
                 color: Colors.secondary_container
                 opacity: on ? 1 : 0
                 visible: opacity > 0.01
-                Behavior on y { Spring {} }
                 Behavior on opacity { Fade {} }
                 MouseArea { anchors.fill: parent; z: -1 }
                 StyledText {
@@ -919,6 +995,7 @@ PanelWindow {
                     anchors.centerIn: parent
                     role: "labelLarge"
                     emphasized: true
+                    preset: "live"
                     color: Colors.on_secondary_container
                     text: "Unpacking  " + Math.round(Math.max(0, win.extractFrac) * 100) + "%"
                 }

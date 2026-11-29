@@ -6,14 +6,19 @@ import qs.Components
 import qs.Services
 
 // The app launcher's handle, always built: the dock, IPC and the Launcher service use it. The launcher itself
-// (AppLauncherView) is built on first open and freed 10 min after it closes (Components/LazyPanel.qml).
+// (AppLauncherView) is built on first open (or dock hover prewarm) and kept alive (Components/LazyPanel.qml).
 Scope {
     id: root
 
     property var dock: null
     property alias isOpenLauncher: panel.isOpen
-    // builds the launcher ahead of a likely open (the dock's launcher button calls it on hover)
+    // builds the launcher ahead of a likely open (dock hover or shortly after startup so first SUPER+Space is instant)
     function prewarm() { panel.prewarm(); }
+    Timer {
+        running: true
+        interval: 2000
+        onTriggered: panel.prewarm()
+    }
 
     // the service's window filter, icons and focusing come from the dock, also while the view is unloaded
     Binding {
@@ -21,12 +26,14 @@ Scope {
         property: "dock"
         value: root.dock
     }
+    Connections {
+        target: Clipboard
+        function onSwitchToLauncher() { panel.show(); }
+    }
 
     LazyPanel {
         id: panel
         openProp: "isOpenLauncher"
-        // opened often and by keybind (no hover to prewarm on), so it stays built longer than the other panels
-        keepMs: 600000
         AppLauncherView {
             onIsOpenLauncherChanged: panel.isOpen = isOpenLauncher
         }

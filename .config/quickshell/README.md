@@ -177,7 +177,6 @@ Owned by `Services/Capture.qml`; window- and workspace-aware.
 ## Extras
 
 - **Keybind cheat sheet** `SUPER+/`: reads the live Hyprland binds and groups them into tabs by their descriptions.
-- **Clawd**: a draggable pixel mascot that chats through `claude -p` (`SUPER+H` hides it).
 - **Health**: `qs ipc call health report` says which outside dependencies are up (Anki library, AJT, Yomitan, OCR and others).
 - **MemWatch**: a leak watch that logs memory to `~/.local/state/quickshell/memwatch.log` and notifies after each +400 MB.
 - **Font switch**: `qs ipc call font toggle` swaps Google Sans Flex (M3E weights) and classic Google Sans.
@@ -203,7 +202,6 @@ Owned by `Services/Capture.qml`; window- and workspace-aware.
 | | `SUPER+K` / `SUPER+ALT+K` | Desktop clock / clock face |
 | | `SUPER+ALT+L` / `SUPER+ALT+W` | Widgets peek / show-hide all |
 | | `SUPER+ALT+N` / `SUPER+ALT+Q` | Next word / next quote |
-| | `SUPER+H` | Toggle Clawd |
 | | `SUPER+G` | Colour picker |
 | | `SUPER+/` | Cheat sheet |
 | Windows | `SUPER+Tab` / `SUPER+SHIFT+Tab` | App switcher |
@@ -252,7 +250,7 @@ Every panel can be driven with `qs ipc call <target> <function> [args]`. These a
 | `wallpaper` | `toggle open close next previous random rotateNow keep setMode(mode) setPreference(pref)` |
 | `widgets` / `clock` | `toggle(name) toggleAll peek unpeek next(name) list …` / `toggle setFace(name) cycleFace toggleLayer` |
 | `blackboard` | `toggle open close clear paste undo text(t)` |
-| `keybinds` / `clawd` | `toggle` / `toggle toggleHide ask(text)` |
+| `keybinds` | `toggle` |
 | `powermenu` / `power` / `session` / `lockscreen` | `toggle select(i)` / `run(kind) cancel force dryrun(on)` / `snapshot restore show` / `lock` |
 | `health` / `memwatch` / `font` / `daymarks` | `report check refresh` / `report check` / `toggle select(name) get` / `set get dump` |
 
@@ -269,7 +267,7 @@ Every panel can be driven with `qs ipc call <target> <function> [args]`. These a
 | `reader/` | `qs-manga`, the Rust manga backend (`reader/install.sh`) |
 | `sddm/` | The SDDM login theme, assembled from the shell's components |
 | `Picker/` | The xdg-desktop-portal-hyprland screen-share picker |
-| `docs/` | `MAP.md` (generated file index), `features.md` (developer feature → file index), `m3e.md` (M3 Expressive rules) |
+| `docs/` | `MAP.md` (generated file index), `features.md` (developer feature → file index), `m3e/README.md` (M3 Expressive rules) |
 
 ## Running and developing
 

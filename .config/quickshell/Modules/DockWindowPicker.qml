@@ -233,7 +233,7 @@ PanelWindow {
     property var _peekCell: null
     // the peek takes the window's shape (from the first frame, else Hyprland's size, else 16:9) at about the
     // same area for every window, so a small one stays readable and an odd one doesn't become a sliver
-    readonly property real peekArea: 300 * 169
+    readonly property real peekArea: 340 * 192
     readonly property real peekAspect: {
         let a = 16 / 9
         if (peekView.hasContent && peekView.sourceSize.height > 0) {
@@ -363,8 +363,8 @@ PanelWindow {
     margins.bottom: dockRoot.dockHeight + dockRoot.bottomMargin
     // the window is sized to where the menu is going and never shrinks while it is up: resizing a layer
     // surface on every frame of the menu's spring would make the whole thing shake
-    readonly property real _targetW: mode === "peek" ? peekW + 16 : mode === "stack" ? 3 * 112 + 2 * 4 + 16 : Math.max(300, Math.min(420, col.implicitWidth + 16))
-    readonly property real _targetH: mode === "peek" ? peekH + 44 + 16 : col.implicitHeight + 16
+    readonly property real _targetW: mode === "peek" ? peekW + 16 : mode === "stack" ? 3 * 120 + 2 * 6 + 16 : Math.max(324, Math.min(440, col.implicitWidth + 16))
+    readonly property real _targetH: mode === "peek" ? peekH + 16 : col.implicitHeight + 16
     property real _winW: _targetW
     property real _winH: _targetH
     on_TargetWChanged: if (_targetW > _winW || !visible) _winW = _targetW
@@ -395,32 +395,59 @@ PanelWindow {
     Elevation {
         anchors.fill: menu
         radius: menu.radius
-        level: 2
+        level: 3
         opacity: menu.opacity
         scale: menu.scale
         transformOrigin: Item.Bottom
         transform: Translate { y: (1 - menu.openP) * 24 }
     }
 
-    // M3 Expressive menu: surface-container-low, 28px corners, 8px group padding; it springs up out of
-    // the dock icon, then its rows follow
+    // M3 Expressive floating menu: surface-container-high, 28px corners, 8px group padding; 100 Hz SpringValue
+    // springs up out of the dock icon, then its rows follow
     Rectangle {
         id: menu
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.bottom: parent.bottom
         anchors.bottomMargin: 4
-        property real _w: win._targetW
-        property real _h: win._targetH
-        // the first size (while it is hidden) is taken as it is; after that it springs
-        Behavior on _w { enabled: win.isOpen; Spring { speed: "default" } }
-        Behavior on _h { enabled: win.isOpen; Spring { speed: "default" } }
-        width: Math.max(0, _w)
-        height: Math.max(0, _h)
+        SpringValue {
+            id: wSpring
+            stiffness: 380
+            ratio: 0.8
+            Component.onCompleted: jump(win._targetW)
+        }
+        SpringValue {
+            id: hSpring
+            stiffness: 380
+            ratio: 0.8
+            Component.onCompleted: jump(win._targetH)
+        }
+        Connections {
+            target: win
+            function on_TargetWChanged() {
+                if (win.isOpen)
+                    wSpring.target = win._targetW
+                else
+                    wSpring.jump(win._targetW)
+            }
+            function on_TargetHChanged() {
+                if (win.isOpen)
+                    hSpring.target = win._targetH
+                else
+                    hSpring.jump(win._targetH)
+            }
+        }
+        width: Math.max(0, wSpring.value)
+        height: Math.max(0, hSpring.value)
         radius: Motion.shapeExtraLarge
         color: Colors.surface_container_low
         transformOrigin: Item.Bottom
-        property real openP: win.isOpen ? 1 : 0
-        Behavior on openP { Spring { speed: "default" } }
+        SpringValue {
+            id: openSpring
+            target: win.isOpen ? 1 : 0
+            stiffness: 380
+            ratio: 0.8
+        }
+        readonly property real openP: openSpring.value
         opacity: win.isOpen ? 1 : 0
         scale: 0.6 + 0.4 * openP
         transform: Translate { y: (1 - menu.openP) * 24 }
@@ -439,32 +466,61 @@ PanelWindow {
             width: parent.width - 16
             spacing: 2
 
-            // peek: the window's live picture and its title; a click goes to the window
+            // peek: edge-to-edge live window preview with flat bottom scrim title bar & 100 Hz hover zoom
             Clickable {
                 id: peek
                 visible: win.mode === "peek"
                 width: parent.width
                 // follows the menu's spring rather than the target, so picture and card reshape together
                 height: Math.max(0, menu.height - 16)
-                restRadius: Motion.shapeLarge
+                SpringValue {
+                    id: peekRadiusSpring
+                    target: peek.hovered ? Motion.shapeExtraLarge : Motion.shapeLarge
+                    stiffness: 800
+                    ratio: 0.6
+                }
+                SpringValue {
+                    id: peekZoomSpring
+                    target: peek.hovered ? 1.04 : 1.0
+                    stiffness: 800
+                    ratio: 0.6
+                }
+                SpringValue {
+                    id: peekAppearSpring
+                    target: win.stage >= 1 ? 1 : 0
+                    stiffness: 800
+                    ratio: 0.6
+                }
+                restRadius: peekRadiusSpring.value
                 pressedRadius: Motion.shapeMedium
                 color: "transparent"
                 contentColor: Colors.on_surface
-                property real appear: win.stage >= 1 ? 1 : 0
-                Behavior on appear { Spring {} }
+                readonly property real appear: peekAppearSpring.value
                 opacity: Math.max(0, Math.min(1, appear * 1.6))
                 transform: Translate { y: (1 - peek.appear) * 14 }
                 onClicked: win.selectWindow(win.windows[0])
 
+                readonly property string peekWsLabel: {
+                    const w = win.windows.length > 0 ? win.windows[0] : null
+                    if (!w || !w.workspace) return ""
+                    if (Desktop.isMinimized(w.address)) {
+                        const from = Desktop.minimizedFrom(w.address)
+                        return from > 0 ? (win.wsKanji[from - 1] || String(from)) : ""
+                    }
+                    const n = String(w.workspace.name || w.workspace.id || "")
+                    if (n.startsWith("special:")) return "S"
+                    return win.wsKanji[Number(n) - 1] || n
+                }
+
                 ClippingRectangle {
                     id: peekShot
-                    width: parent.width
-                    height: Math.max(0, parent.height - 44)
-                    radius: Motion.shapeLarge
+                    anchors.fill: parent
+                    radius: peek.radius
                     color: Colors.surface_container_highest
                     ScreencopyView {
                         id: peekView
                         anchors.fill: parent
+                        scale: peekZoomSpring.value
                         captureSource: win.isOpen && win.mode === "peek" && win.windows.length > 0 ? win.windows[0].wayland : null
                         live: win.isOpen && win.mode === "peek"
                         paintCursor: false
@@ -472,52 +528,97 @@ PanelWindow {
                     }
                     Image {
                         anchors.centerIn: parent
-                        width: 48
-                        height: 48
-                        sourceSize: Qt.size(96, 96)
+                        width: 52
+                        height: 52
+                        sourceSize: Qt.size(104, 104)
                         fillMode: Image.PreserveAspectFit
                         source: win.targetAppIcon
                         opacity: peekView.hasContent ? 0 : 1
                         visible: opacity > 0
                         Behavior on opacity { Fade {} }
                     }
-                }
-                StyledText {
-                    anchors.bottom: parent.bottom
-                    anchors.left: parent.left
-                    anchors.right: parent.right
-                    anchors.leftMargin: 8
-                    anchors.rightMargin: 8
-                    height: 40
-                    verticalAlignment: Text.AlignVCenter
-                    role: "titleSmall"
-                    emphasized: true
-                    elide: Text.ElideRight
-                    text: win.windows.length > 0 ? (win.windows[0].title || win.targetAppName) : win.targetAppName
+                    // flat bottom scrim title bar (zero gradient)
+                    Rectangle {
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.bottom: parent.bottom
+                        height: 44
+                        color: Qt.alpha(Colors.surface_container_lowest, 0.86)
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: 10
+                            anchors.rightMargin: 10
+                            spacing: 8
+                            ShapeBadge {
+                                Layout.preferredWidth: 26
+                                Layout.preferredHeight: 26
+                                shapeRest: "cookie9"
+                                color: Colors.primary_container
+                                Image {
+                                    anchors.centerIn: parent
+                                    width: 16
+                                    height: 16
+                                    sourceSize: Qt.size(32, 32)
+                                    fillMode: Image.PreserveAspectFit
+                                    source: win.targetAppIcon
+                                }
+                            }
+                            StyledText {
+                                Layout.fillWidth: true
+                                role: "titleSmall"
+                                emphasized: true
+                                color: Colors.on_surface
+                                elide: Text.ElideRight
+                                text: win.windows.length > 0 ? (win.windows[0].title || win.targetAppName) : win.targetAppName
+                            }
+                            ShapeBadge {
+                                Layout.preferredWidth: 24
+                                Layout.preferredHeight: 24
+                                visible: peek.peekWsLabel !== ""
+                                shapeRest: "sunny"
+                                color: Colors.primary
+                                StyledText {
+                                    anchors.centerIn: parent
+                                    anchors.verticalCenterOffset: -1
+                                    text: peek.peekWsLabel
+                                    jp: true
+                                    role: peek.peekWsLabel.length > 1 ? "labelSmall" : "labelMedium"
+                                    emphasized: true
+                                    color: Colors.on_primary
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
-            // header: the app in a turning shape, its name, and a rolling window count
+            // header: vivid primary_container cookie9 medallion, bold title, and solid secondary_container count pill
             RowLayout {
                 id: headerRow
                 visible: win.mode !== "peek"
                 width: parent.width
                 height: 60
                 spacing: 12
-                property real appear: win.stage >= 1 ? 1 : 0
-                Behavior on appear { Spring {} }
+                SpringValue {
+                    id: headerAppearSpring
+                    target: win.stage >= 1 ? 1 : 0
+                    stiffness: 800
+                    ratio: 0.6
+                }
+                readonly property real appear: headerAppearSpring.value
                 opacity: Math.max(0, Math.min(1, appear * 1.6))
                 transform: Translate { y: (1 - headerRow.appear) * 14 }
 
                 ShapeBadge {
                     Layout.leftMargin: 6
-                    Layout.preferredWidth: 44
-                    Layout.preferredHeight: 44
+                    Layout.preferredWidth: 46
+                    Layout.preferredHeight: 46
                     scale: 0.5 + 0.5 * headerRow.appear
                     shapeRest: "cookie9"
                     color: Colors.primary_container
                     Image {
                         anchors.centerIn: parent
+                        visible: win.mode !== "stack"
                         width: 26
                         height: 26
                         sourceSize: Qt.size(52, 52)
@@ -540,8 +641,12 @@ PanelWindow {
                     text: win.targetAppName
                 }
                 Rectangle {
+                    id: countPill
+                    readonly property int countVal: win.mode === "stack" ? Downloads.files.length : win.windows.length
+                    readonly property string countUnit: win.mode === "stack" ? (countVal === 1 ? "file" : "files") : (countVal === 1 ? "window" : "windows")
                     Layout.rightMargin: 6
-                    opacity: win.windows.length > 0 ? 1 : 0
+                    opacity: countVal > 0 ? 1 : 0
+                    visible: opacity > 0
                     Behavior on opacity { Fade {} }
                     implicitHeight: 30
                     implicitWidth: countRow.implicitWidth + 24
@@ -555,13 +660,13 @@ PanelWindow {
                             anchors.verticalCenter: parent.verticalCenter
                             role: "labelLarge"
                             color: Colors.on_secondary_container
-                            text: String(win.windows.length)
+                            text: String(countPill.countVal)
                         }
                         StyledText {
                             anchors.verticalCenter: parent.verticalCenter
                             role: "labelMedium"
                             color: Colors.on_secondary_container
-                            text: win.windows.length === 1 ? "window" : "windows"
+                            text: countPill.countUnit
                         }
                     }
                 }
@@ -591,40 +696,51 @@ PanelWindow {
                     }
 
                     width: col.width
-                    height: 64
-                    property real appear: win.stage >= index + 2 ? 1 : 0
-                    Behavior on appear { Spring {} }
+                    height: 74
+                    SpringValue {
+                        id: itemAppearSpring
+                        target: win.stage >= item.index + 2 ? 1 : 0
+                        stiffness: 800
+                        ratio: 0.6
+                    }
+                    SpringValue {
+                        id: itemSquishSpring
+                        target: item.pressed ? 0.97 : 1
+                        stiffness: 800
+                        ratio: 0.6
+                    }
+                    SpringValue {
+                        id: itemBlSpring
+                        target: item.lastItem && !item.active ? Motion.shapeLarge : item.radius
+                        stiffness: 800
+                        ratio: 0.6
+                    }
+                    readonly property real appear: itemAppearSpring.value
                     opacity: Math.max(0, Math.min(1, appear * 1.6))
-                    scale: (0.92 + 0.08 * appear) * squish
+                    scale: (0.92 + 0.08 * appear) * itemSquishSpring.value
                     transform: Translate { y: (1 - item.appear) * 14 }
-                    // segmented-menu item shape; the focused window matches the dock's focused-app highlight (secondary container)
-                    restRadius: active ? Motion.shapeMedium : Motion.shapeExtraSmall
+                    // segmented-menu item shape; focused window pops in vivid primary_container
+                    restRadius: active ? Motion.shapeLarge : Motion.shapeExtraSmall
                     pressedRadius: Motion.shapeSmall
-                    property real squish: pressed ? 0.97 : 1
-                    Behavior on squish { Spring { speed: "fast" } }
-                    property real _bl: lastItem && !active ? Motion.shapeMedium : radius
-                    Behavior on _bl { Spring {} }
-                    bottomLeftRadius: Math.max(0, _bl)
+                    bottomLeftRadius: Math.max(0, itemBlSpring.value)
                     bottomRightRadius: bottomLeftRadius
-                    color: active ? Colors.secondary_container : "transparent"
-                    contentColor: active ? Colors.on_secondary_container : Colors.on_surface
+                    color: active ? Colors.primary_container : Colors.surface_container
+                    contentColor: active ? Colors.on_primary_container : Colors.on_surface
                     acceptedButtons: Qt.LeftButton | Qt.MiddleButton
                     onClicked: mouse => mouse.button === Qt.MiddleButton ? win.closeWindow(modelData) : win.selectWindow(modelData)
 
                     RowLayout {
                         anchors.fill: parent
-                        anchors.leftMargin: 7
-                        anchors.rightMargin: 4
+                        anchors.leftMargin: 8
+                        anchors.rightMargin: 6
                         spacing: 12
 
                         // live thumbnail of the window (only captured while the popup is up); the app icon stands in
                         // until a frame arrives or when there is none (a minimized window may not render).
-                        // The slot is fixed so the titles line up; the picture box inside takes the window's shape,
-                        // no narrower than a square (a tall window shows its top) and the picture always fills it
                         Item {
                             id: slot
-                            Layout.preferredWidth: 88
-                            Layout.preferredHeight: 50
+                            Layout.preferredWidth: 104
+                            Layout.preferredHeight: 58
                             readonly property real srcAspect: {
                                 if (thumb.hasContent && thumb.sourceSize.height > 0)
                                     return thumb.sourceSize.width / thumb.sourceSize.height
@@ -634,13 +750,37 @@ PanelWindow {
                                 return 16 / 9
                             }
                             readonly property real boxAspect: Math.max(1, Math.min(width / height, srcAspect))
+                            readonly property real targetBoxW: Math.round(height * boxAspect)
+                            SpringValue {
+                                id: thumbWSpring
+                                stiffness: 800
+                                ratio: 0.6
+                                Component.onCompleted: jump(slot.targetBoxW)
+                            }
+                            onTargetBoxWChanged: {
+                                if (win.isOpen)
+                                    thumbWSpring.target = targetBoxW
+                                else
+                                    thumbWSpring.jump(targetBoxW)
+                            }
+                            SpringValue {
+                                id: thumbRSpring
+                                target: item.hovered ? Motion.shapeLarge : Motion.shapeMedium
+                                stiffness: 800
+                                ratio: 0.6
+                            }
+                            SpringValue {
+                                id: thumbZoomSpring
+                                target: item.hovered ? 1.05 : 1.0
+                                stiffness: 800
+                                ratio: 0.6
+                            }
                             ClippingRectangle {
                                 id: thumbBox
                                 anchors.centerIn: parent
                                 height: parent.height
-                                width: Math.round(height * slot.boxAspect)
-                                Behavior on width { enabled: win.isOpen; Spring {} }
-                                radius: Motion.shapeSmall
+                                width: Math.max(1, thumbWSpring.value)
+                                radius: thumbRSpring.value
                                 color: Colors.surface_container_highest
                                 opacity: item.minimized ? 0.5 : 1
                                 Behavior on opacity { Fade {} }
@@ -651,10 +791,11 @@ PanelWindow {
                                     width: taller ? parent.width : Math.round(parent.height * slot.srcAspect)
                                     height: taller ? Math.round(parent.width / slot.srcAspect) : parent.height
                                     x: Math.round((parent.width - width) / 2)
+                                    scale: thumbZoomSpring.value
                                     captureSource: win.isOpen && item.modelData ? item.modelData.wayland : null
                                     live: win.isOpen
                                     paintCursor: false
-                                    constraintSize: Qt.size(176, 320)
+                                    constraintSize: Qt.size(208, 360)
                                 }
                                 Image {
                                     anchors.centerIn: parent
@@ -668,8 +809,7 @@ PanelWindow {
                                     Behavior on opacity { Fade {} }
                                 }
                             }
-                            // workspace number, as kanji, on a badge at the thumbnail's corner: a circle until
-                            // pointed at, the focused window's goes sunny
+                            // workspace kanji medallion: solid primary sunny on focused window, cookie9 on others
                             ShapeBadge {
                                 width: 24
                                 height: 24
@@ -702,6 +842,7 @@ PanelWindow {
                         StyledText {
                             Layout.fillWidth: true
                             role: "bodyLarge"
+                            emphasized: item.active
                             color: item.contentColor
                             opacity: item.minimized ? 0.6 : 1
                             Behavior on opacity { Fade {} }
@@ -711,91 +852,112 @@ PanelWindow {
                         IconButton {
                             size: "xs"
                             icon: "close"
+                            contentColor: item.contentColor
                             opacity: item.hovered || hovered ? 1 : 0
                             Behavior on opacity { Fade {} }
                             onClicked: win.closeWindow(item.modelData)
+                            Tooltip { text: "Close window" }
                         }
                     }
                 }
             }
 
-            // stack mode: the newest downloads, three across; pictures show themselves, the rest a glyph
+            // stack mode: full-bleed 3-column thumbnail tiles with 1.06x hover zoom & vivid tertiary_container active tiles
             Grid {
                 id: stackGrid
                 visible: win.mode === "stack"
                 width: parent.width
                 columns: 3
-                spacing: 4
+                spacing: 6
                 readonly property real tileW: Math.floor((width - 2 * spacing) / 3)
-                // downloads still arriving lead the grid: glyph, bytes so far · speed, and a stepping strip
+                // downloads still arriving lead the grid: vivid tertiary_container tile with cookie9 badge & WavyProgress
                 Repeater {
                     model: win.mode === "stack" ? Downloads.active : []
                     delegate: Clickable {
                         id: busyTile
                         required property var modelData
-                        implicitWidth: 112
+                        implicitWidth: 120
                         width: stackGrid.tileW
-                        height: 108
-                        restRadius: Motion.shapeLarge
+                        height: 118
+                        SpringValue {
+                            id: busyRadiusSpring
+                            target: busyTile.hovered ? Motion.shapeExtraLarge : Motion.shapeLarge
+                            stiffness: 800
+                            ratio: 0.6
+                        }
+                        SpringValue {
+                            id: busyAppearSpring
+                            target: win.stage >= 2 ? 1 : 0
+                            stiffness: 800
+                            ratio: 0.6
+                        }
+                        SpringValue {
+                            id: busySquishSpring
+                            target: busyTile.pressed ? 0.95 : 1
+                            stiffness: 800
+                            ratio: 0.6
+                        }
+                        restRadius: busyRadiusSpring.value
                         pressedRadius: Motion.shapeMedium
-                        color: Colors.surface_container_high
-                        contentColor: Colors.on_surface
-                        property real appear: win.stage >= 2 ? 1 : 0
-                        Behavior on appear { Spring {} }
+                        color: Colors.tertiary_container
+                        contentColor: Colors.on_tertiary_container
+                        readonly property real appear: busyAppearSpring.value
                         opacity: Math.max(0, Math.min(1, appear * 1.6))
-                        scale: (0.85 + 0.15 * appear) * (pressed ? 0.95 : 1)
+                        scale: (0.85 + 0.15 * appear) * busySquishSpring.value
                         transform: Translate { y: (1 - busyTile.appear) * 14 }
                         onClicked: {
                             win.close()
                             Downloads.openFolder()
                         }
 
-                        Rectangle {
-                            id: busyBox
-                            x: 6
-                            y: 6
-                            width: parent.width - 12
-                            height: 70
-                            radius: Motion.shapeMedium
-                            color: Colors.secondary_container
+                        ShapeBadge {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            y: 12
+                            width: 34
+                            height: 34
+                            shapeRest: "cookie9"
+                            color: Colors.tertiary
                             Icon {
-                                anchors.horizontalCenter: parent.horizontalCenter
-                                y: 8
+                                anchors.centerIn: parent
                                 name: "download"
-                                size: 22
-                                color: Colors.on_secondary_container
-                            }
-                            StyledText {
-                                anchors.horizontalCenter: parent.horizontalCenter
-                                y: 34
-                                width: parent.width - 8
-                                horizontalAlignment: Text.AlignHCenter
-                                role: "labelSmall"
-                                emphasized: true
-                                elide: Text.ElideRight
-                                color: Colors.on_secondary_container
-                                text: Downloads.bytesText(busyTile.modelData.bytes) + (busyTile.modelData.speed > 0 ? " · " + Downloads.bytesText(busyTile.modelData.speed) + "/s" : "")
-                            }
-                            LinearProgress {
-                                anchors.horizontalCenter: parent.horizontalCenter
-                                anchors.bottom: parent.bottom
-                                anchors.bottomMargin: 9
-                                width: parent.width - 20
-                                stepping: true
-                                tick: Downloads.tick
-                                activeColor: Colors.on_secondary_container
-                                trackColor: Qt.alpha(Colors.on_secondary_container, 0.2)
+                                size: 18
+                                color: Colors.on_tertiary
                             }
                         }
                         StyledText {
-                            anchors.top: busyBox.bottom
-                            anchors.topMargin: 6
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            y: 52
+                            width: parent.width - 14
+                            horizontalAlignment: Text.AlignHCenter
+                            role: "labelSmall"
+                            emphasized: true
+                            elide: Text.ElideRight
+                            color: Colors.on_tertiary_container
+                            text: Downloads.bytesText(busyTile.modelData.bytes) + (busyTile.modelData.speed > 0 ? " · " + Downloads.bytesText(busyTile.modelData.speed) + "/s" : "")
+                        }
+                        WavyProgress {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            y: 72
+                            width: parent.width - 20
+                            thickness: 4
+                            amplitude: 2
+                            wavelength: 16
+                            indeterminate: true
+                            showStop: false
+                            activeColor: Colors.tertiary
+                            trackColor: Qt.alpha(Colors.on_tertiary_container, 0.22)
+                        }
+                        StyledText {
+                            anchors.bottom: parent.bottom
+                            anchors.bottomMargin: 8
                             anchors.left: parent.left
                             anchors.right: parent.right
                             anchors.leftMargin: 8
                             anchors.rightMargin: 8
                             horizontalAlignment: Text.AlignHCenter
                             role: "labelMedium"
+                            emphasized: true
+                            color: Colors.on_tertiary_container
                             elide: Text.ElideMiddle
                             text: busyTile.modelData.name
                         }
@@ -807,60 +969,106 @@ PanelWindow {
                         id: tile
                         required property var modelData
                         required property int index
-                        implicitWidth: 112
+                        implicitWidth: 120
                         width: stackGrid.tileW
-                        height: 108
-                        restRadius: looked ? Motion.shapeLargeIncreased : Motion.shapeLarge
-                        pressedRadius: Motion.shapeMedium
-                        // the tile Quick Look shows (or Space would show): secondary container, rounder
+                        height: 118
+                        // the tile Quick Look shows (or Space would show): primary_container, rounder
                         readonly property bool looked: win.lookIndex === index && (win.looking || win.keyNav)
-                        color: looked ? Colors.secondary_container : Colors.surface_container_high
-                        contentColor: looked ? Colors.on_secondary_container : Colors.on_surface
+                        readonly property bool hasPic: tilePic.status === Image.Ready
+                        SpringValue {
+                            id: tileRadiusSpring
+                            target: (tile.hovered || tile.looked) ? Motion.shapeExtraLarge : Motion.shapeLarge
+                            stiffness: 800
+                            ratio: 0.6
+                        }
+                        SpringValue {
+                            id: tileZoomSpring
+                            target: (tile.hovered || tile.looked) ? 1.06 : 1.0
+                            stiffness: 800
+                            ratio: 0.6
+                        }
+                        SpringValue {
+                            id: tileAppearSpring
+                            target: win.stage >= tile.index + 2 ? 1 : 0
+                            stiffness: 800
+                            ratio: 0.6
+                        }
+                        SpringValue {
+                            id: tileSquishSpring
+                            target: tile.pressed ? 0.95 : 1
+                            stiffness: 800
+                            ratio: 0.6
+                        }
+                        restRadius: tileRadiusSpring.value
+                        pressedRadius: Motion.shapeMedium
+                        color: looked ? Colors.primary_container : Colors.surface_container
+                        contentColor: looked ? Colors.on_primary_container : Colors.on_surface
                         onHoveredChanged: if (hovered) win.lookIndex = index
-                        property real appear: win.stage >= index + 2 ? 1 : 0
-                        Behavior on appear { Spring {} }
+                        readonly property real appear: tileAppearSpring.value
                         opacity: Math.max(0, Math.min(1, appear * 1.6))
-                        scale: (0.85 + 0.15 * appear) * (pressed ? 0.95 : 1)
+                        scale: (0.85 + 0.15 * appear) * tileSquishSpring.value
                         transform: Translate { y: (1 - tile.appear) * 14 }
                         onClicked: win.openDownload(modelData)
 
                         ClippingRectangle {
                             id: tileBox
-                            x: 6
-                            y: 6
-                            width: parent.width - 12
-                            height: 70
-                            radius: Motion.shapeMedium
-                            color: Colors.surface_container_highest
-                            Icon {
-                                anchors.centerIn: parent
-                                name: tile.modelData.isDir ? "folder" : tile.modelData.kind === "archive" ? "archive" : Launcher.fileGlyph(tile.modelData.name)
-                                size: 28
-                                color: Colors.on_surface_variant
-                                opacity: tilePic.status === Image.Ready ? 0 : 1
+                            anchors.fill: parent
+                            radius: tile.radius
+                            color: "transparent"
+                            ShapeBadge {
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                y: 20
+                                width: 44
+                                height: 44
+                                shapeRest: "cookie9"
+                                shapeActive: "sunny"
+                                active: tile.looked
+                                hovered: tile.hovered
+                                color: tile.looked ? Colors.primary : Colors.primary_container
+                                opacity: tile.hasPic ? 0 : 1
+                                visible: opacity > 0
+                                Icon {
+                                    anchors.centerIn: parent
+                                    name: tile.modelData.isDir ? "folder" : tile.modelData.kind === "archive" ? "archive" : Launcher.fileGlyph(tile.modelData.name)
+                                    size: 22
+                                    color: tile.looked ? Colors.on_primary : Colors.on_primary_container
+                                }
                             }
                             Image {
                                 id: tilePic
                                 anchors.fill: parent
+                                scale: tileZoomSpring.value
                                 source: tile.modelData.kind === "image" ? tile.modelData.url : ""
-                                sourceSize: Qt.size(224, 140)
+                                sourceSize: Qt.size(240, 236)
                                 fillMode: Image.PreserveAspectCrop
                                 asynchronous: true
                                 opacity: status === Image.Ready ? 1 : 0
                                 Behavior on opacity { Fade {} }
                             }
-                        }
-                        StyledText {
-                            anchors.top: tileBox.bottom
-                            anchors.topMargin: 6
-                            anchors.left: parent.left
-                            anchors.right: parent.right
-                            anchors.leftMargin: 8
-                            anchors.rightMargin: 8
-                            horizontalAlignment: Text.AlignHCenter
-                            role: "labelMedium"
-                            elide: Text.ElideMiddle
-                            text: tile.modelData.name
+                            // flat bottom scrim caption (solid, zero gradient)
+                            Rectangle {
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.bottom: parent.bottom
+                                height: 28
+                                color: tile.hasPic
+                                    ? Qt.alpha(Colors.surface_container_lowest, 0.84)
+                                    : (tile.looked ? Colors.primary : Colors.surface_container_highest)
+                                StyledText {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 8
+                                    anchors.rightMargin: 8
+                                    horizontalAlignment: Text.AlignHCenter
+                                    verticalAlignment: Text.AlignVCenter
+                                    role: "labelMedium"
+                                    emphasized: tile.looked || tile.hasPic
+                                    color: tile.hasPic
+                                        ? Colors.on_surface
+                                        : (tile.looked ? Colors.on_primary : Colors.on_surface)
+                                    elide: Text.ElideMiddle
+                                    text: tile.modelData.name
+                                }
+                            }
                         }
                     }
                 }
@@ -879,25 +1087,36 @@ PanelWindow {
                 width: parent.width
                 height: win.mode === "stack" ? 6 : 0
             }
-            MenuItem {
-                id: openFolderRow
+            MenuGroup {
                 visible: win.mode === "stack"
                 width: col.width
-                text: "Open in Finder"
-                icon: "folder_open"
                 position: "only"
-                property real appear: win.stage >= Downloads.files.length + 2 ? 1 : 0
-                Behavior on appear { Spring {} }
-                opacity: Math.max(0, Math.min(1, appear * 1.6))
-                scale: 0.92 + 0.08 * appear
-                transform: Translate { y: (1 - openFolderRow.appear) * 14 }
-                onClicked: {
-                    win.close()
-                    Downloads.openFolder()
+                containerColor: Colors.surface_container_high
+                MenuItem {
+                    id: openFolderRow
+                    width: col.width
+                    grouped: true
+                    text: "Open in Finder"
+                    icon: "folder_open"
+                    position: "only"
+                    SpringValue {
+                        id: openFolderAppearSpring
+                        target: win.stage >= Downloads.files.length + 2 ? 1 : 0
+                        stiffness: 800
+                        ratio: 0.6
+                    }
+                    readonly property real appear: openFolderAppearSpring.value
+                    opacity: Math.max(0, Math.min(1, appear * 1.6))
+                    scale: 0.92 + 0.08 * appear
+                    transform: Translate { y: (1 - openFolderRow.appear) * 14 }
+                    onClicked: {
+                        win.close()
+                        Downloads.openFolder()
+                    }
                 }
             }
 
-            // menu mode: the files the app opened last, a labelled connected group under the windows
+            // menu mode: the files the app opened last, a labelled MenuGroup under the windows
             Item {
                 width: parent.width
                 height: win.recents.length > 0 ? 34 : 0
@@ -910,52 +1129,122 @@ PanelWindow {
                     emphasized: true
                     color: Colors.on_surface_variant
                     text: "Recent"
-                    property real appear: win.stage >= win.windows.length + 2 ? 1 : 0
-                    Behavior on appear { Spring {} }
-                    opacity: Math.max(0, Math.min(1, appear * 1.6))
+                    SpringValue {
+                        id: recentLblAppearSpring
+                        target: win.stage >= win.windows.length + 2 ? 1 : 0
+                        stiffness: 800
+                        ratio: 0.6
+                    }
+                    opacity: Math.max(0, Math.min(1, recentLblAppearSpring.value * 1.6))
                 }
             }
-            Repeater {
-                model: win.recents
-                delegate: MenuItem {
-                    id: rec
-                    required property var modelData
-                    required property int index
-                    width: col.width
-                    text: modelData.name
-                    icon: modelData.dir ? "folder" : Launcher.fileGlyph(modelData.name)
-                    position: win.recents.length === 1 ? "only" : index === 0 ? "first" : index === win.recents.length - 1 ? "last" : "middle"
-                    property real appear: win.stage >= win.windows.length + 2 + index ? 1 : 0
-                    Behavior on appear { Spring {} }
-                    opacity: Math.max(0, Math.min(1, appear * 1.6))
-                    scale: 0.92 + 0.08 * appear
-                    transform: Translate { y: (1 - rec.appear) * 14 }
-                    onClicked: win.openRecent(modelData)
+            MenuGroup {
+                visible: win.recents.length > 0
+                width: col.width
+                position: "only"
+                containerColor: Colors.surface_container_high
+                Repeater {
+                    model: win.recents
+                    delegate: MenuItem {
+                        id: rec
+                        required property var modelData
+                        required property int index
+                        width: col.width
+                        grouped: true
+                        text: modelData.name
+                        icon: modelData.dir ? "folder" : Launcher.fileGlyph(modelData.name)
+                        position: win.recents.length === 1 ? "only" : index === 0 ? "first" : index === win.recents.length - 1 ? "last" : "middle"
+                        SpringValue {
+                            id: recAppearSpring
+                            target: win.stage >= win.windows.length + 2 + rec.index ? 1 : 0
+                            stiffness: 800
+                            ratio: 0.6
+                        }
+                        readonly property real appear: recAppearSpring.value
+                        opacity: Math.max(0, Math.min(1, appear * 1.6))
+                        scale: 0.92 + 0.08 * appear
+                        transform: Translate { y: (1 - rec.appear) * 14 }
+                        onClicked: win.openRecent(modelData)
+                    }
                 }
             }
 
-            // menu mode: the app's actions as one connected group under the windows
+            // menu mode: the app's actions split into normal + destructive MenuGroups
             Item {
                 width: parent.width
                 height: win.actions.length > 0 && (win.windows.length > 0 || win.recents.length > 0) ? 6 : 0
             }
-            Repeater {
-                model: win.actions
-                delegate: MenuItem {
-                    id: act
-                    required property var modelData
-                    required property int index
+            Column {
+                id: actGroups
+                readonly property var normalActs: win.actions.filter(a => a.tone !== "error")
+                readonly property var dangerActs: win.actions.filter(a => a.tone === "error")
+                readonly property bool hasBoth: normalActs.length > 0 && dangerActs.length > 0
+                visible: win.actions.length > 0
+                width: col.width
+                spacing: 2
+
+                MenuGroup {
+                    visible: actGroups.normalActs.length > 0
                     width: col.width
-                    text: modelData.text
-                    icon: modelData.icon
-                    tone: modelData.tone ?? "normal"
-                    position: win.actions.length === 1 ? "only" : index === 0 ? "first" : index === win.actions.length - 1 ? "last" : "middle"
-                    property real appear: win.stage >= win.windows.length + win.recents.length + 2 + index ? 1 : 0
-                    Behavior on appear { Spring {} }
-                    opacity: Math.max(0, Math.min(1, appear * 1.6))
-                    scale: 0.92 + 0.08 * appear
-                    transform: Translate { y: (1 - act.appear) * 14 }
-                    onClicked: win.runAction(modelData)
+                    position: actGroups.hasBoth ? "first" : "only"
+                    containerColor: Colors.surface_container_high
+                    Repeater {
+                        model: actGroups.normalActs
+                        delegate: MenuItem {
+                            id: act
+                            required property var modelData
+                            required property int index
+                            width: col.width
+                            grouped: true
+                            text: modelData.text
+                            icon: modelData.icon
+                            tone: modelData.tone ?? "normal"
+                            position: actGroups.normalActs.length === 1 ? "only" : index === 0 ? "first" : index === actGroups.normalActs.length - 1 ? "last" : "middle"
+                            SpringValue {
+                                id: actAppearSpring
+                                target: win.stage >= win.windows.length + win.recents.length + 2 + act.index ? 1 : 0
+                                stiffness: 800
+                                ratio: 0.6
+                            }
+                            readonly property real appear: actAppearSpring.value
+                            opacity: Math.max(0, Math.min(1, appear * 1.6))
+                            scale: 0.92 + 0.08 * appear
+                            transform: Translate { y: (1 - act.appear) * 14 }
+                            onClicked: win.runAction(modelData)
+                        }
+                    }
+                }
+
+                MenuGroup {
+                    visible: actGroups.dangerActs.length > 0
+                    width: col.width
+                    position: actGroups.hasBoth ? "last" : "only"
+                    containerColor: Colors.surface_container_high
+                    Repeater {
+                        model: actGroups.dangerActs
+                        delegate: MenuItem {
+                            id: dAct
+                            required property var modelData
+                            required property int index
+                            width: col.width
+                            grouped: true
+                            text: modelData.text
+                            icon: modelData.icon
+                            tone: "error"
+                            position: actGroups.dangerActs.length === 1 ? "only" : index === 0 ? "first" : index === actGroups.dangerActs.length - 1 ? "last" : "middle"
+                            SpringValue {
+                                id: dActAppearSpring
+                                target: win.stage >= win.windows.length + win.recents.length + actGroups.normalActs.length + 2 + dAct.index ? 1 : 0
+                                stiffness: 800
+                                ratio: 0.6
+                            }
+                            readonly property real appear: dActAppearSpring.value
+                            opacity: Math.max(0, Math.min(1, appear * 1.6))
+                            scale: 0.92 + 0.08 * appear
+                            transform: Translate { y: (1 - dAct.appear) * 14 }
+                            onClicked: win.runAction(modelData)
+                        }
+                    }
                 }
             }
         }

@@ -21,6 +21,8 @@ Item {
     required property string postId
     required property string source
     required property string page
+    required property bool aiPick
+    required property string reason
     required property int index
 
     // a fixed narrow slot in the ListView; the visible item (`body`) is drawn at its keyline instead
@@ -88,6 +90,20 @@ Item {
         height: sw.cardHeight
         visible: width > 1.5
 
+        Elevation {
+            anchors.fill: frame
+            radius: frame.radius
+            level: card.isCenterCard ? 3 : 1
+        }
+        SpringValue {
+            id: imgZoom
+            target: cardMa.containsMouse && card.isCenterCard ? 1.04 : 1.0
+            stiffness: 420
+            ratio: 0.82
+            epsilon: 0.001
+            Component.onCompleted: value = target
+        }
+
         ClippingRectangle {
             id: frame
             anchors.fill: parent
@@ -99,6 +115,7 @@ Item {
                 x: (parent.width - width) / 2
                 width: sw.cardWidth
                 height: parent.height
+                scale: imgZoom.value
                 visible: card.src !== ""
                 source: card.src
                 sourceSize: Qt.size(Math.round(sw.cardWidth * 1.25), Math.round(sw.cardHeight * 1.25))
@@ -112,6 +129,7 @@ Item {
                 x: (parent.width - width) / 2
                 width: sw.cardWidth
                 height: parent.height
+                scale: imgZoom.value
                 readonly property bool wanted: card.isOnline && (card.settled || (card.a <= 1.5 && sw.centerSettled)) && card.hires !== "" && card.hires !== card.thumb
                 visible: wanted || opacity > 0
                 source: wanted ? card.hires : ""
@@ -191,13 +209,20 @@ Item {
             id: curPill
             // narrow items keep just the check, slivers drop it
             readonly property bool wide: card.maskW > 300
-            anchors.horizontalCenter: wide ? undefined : parent.horizontalCenter
-            anchors.left: wide ? parent.left : undefined
-            anchors.top: parent.top
-            anchors.margins: 16
+            // bind x directly rather than toggling anchors.left / anchors.horizontalCenter (which can briefly
+            // overlap on a wide transition, causing QQuickAnchors to overwrite width and break the curW binding)
+            x: wide ? 16 : (parent.width - width) / 2
+            y: 16
             height: 36
-            width: wide ? 12 + 20 + 6 + curLabel.implicitWidth + 16 : 36
-            Behavior on width { Spring { speed: "fast" } }
+            SpringValue {
+                id: curW
+                target: curPill.wide ? 12 + 20 + 6 + curLabel.implicitWidth + 16 : 36
+                stiffness: 700
+                ratio: 0.85
+                epsilon: 0.5
+                Component.onCompleted: value = target
+            }
+            width: curW.value
             clip: true
             radius: Motion.shapeFull
             color: card.isTrial ? Colors.tertiary : Colors.primary
@@ -208,11 +233,18 @@ Item {
             visible: opacity > 0
             scale: curGrow.value
             transformOrigin: Item.TopLeft
-            SpringValue { id: curGrow; target: card.isCurrent ? 1 : 0.6; stiffness: 800; ratio: 0.6 }
+            SpringValue { id: curGrow; target: card.isCurrent ? 1 : 0.6; stiffness: 800; ratio: 0.6; Component.onCompleted: value = target }
 
             Icon {
-                x: curPill.wide ? 12 : 8
-                Behavior on x { Spring { speed: "fast" } }
+                SpringValue {
+                    id: curIconX
+                    target: curPill.wide ? 12 : 8
+                    stiffness: 700
+                    ratio: 0.85
+                    epsilon: 0.5
+                    Component.onCompleted: value = target
+                }
+                x: curIconX.value
                 anchors.verticalCenter: parent.verticalCenter; name: card.isTrial ? "hourglass_bottom" : "check"; size: 20; color: card.isTrial ? Colors.on_tertiary : Colors.on_primary
             }
             StyledText {
@@ -240,24 +272,33 @@ Item {
             opacity: shownT * card.wFade(400, 80)
             visible: opacity > 0
             height: 32
-            width: onlineRow.implicitWidth + 24
-            Behavior on width { Spring { speed: "fast" } }
-            radius: Motion.shapeSmall
+            SpringValue {
+                id: creditW
+                target: onlineRow.implicitWidth + 24
+                stiffness: 700
+                ratio: 0.85
+                epsilon: 0.5
+                Component.onCompleted: value = target
+            }
+            width: creditW.value
+            clip: true
+            radius: Motion.shapeFull
             color: creditHover.hovered ? Colors.secondary_container : Colors.surface_container_highest
             Behavior on color { ColorFade {} }
             HoverHandler { id: creditHover }
             Row {
                 id: onlineRow
-                anchors.centerIn: parent
+                x: 12
+                anchors.verticalCenter: parent.verticalCenter
                 spacing: 8
-                Icon { anchors.verticalCenter: parent.verticalCenter; name: "public"; size: 18; color: Colors.primary }
+                Icon { anchors.verticalCenter: parent.verticalCenter; name: "public"; size: 18; color: creditHover.hovered ? Colors.on_secondary_container : Colors.primary }
                 SwapText {
                     anchors.verticalCenter: parent.verticalCenter
                     role: "labelLarge"
-                    color: Colors.on_surface_variant
+                    color: creditHover.hovered ? Colors.on_secondary_container : Colors.on_surface_variant
                     value: card.creditText
                 }
-                Icon { anchors.verticalCenter: parent.verticalCenter; name: "open_in_new"; size: 16; color: Colors.on_surface_variant; visible: card.pageUrl !== "" }
+                Icon { anchors.verticalCenter: parent.verticalCenter; name: "open_in_new"; size: 16; color: creditHover.hovered ? Colors.on_secondary_container : Colors.on_surface_variant; visible: card.pageUrl !== "" }
             }
         }
 
@@ -275,8 +316,15 @@ Item {
             Behavior on shownT { Fade {} }
             opacity: shownT * card.wFade(100, 40)
             visible: opacity > 0
-            scale: shown ? 1 : 0.5
-            Behavior on scale { Spring {} }
+            SpringValue {
+                id: favScale
+                target: favBadge.shown ? 1 : 0.5
+                stiffness: 700
+                ratio: 0.65
+                epsilon: 0.002
+                Component.onCompleted: value = target
+            }
+            scale: favScale.value
             shapeRest: "cookie4"
             shapeActive: "sunny"
             active: card.fav
@@ -301,9 +349,16 @@ Item {
             color: Colors.error_container
             opacity: card.armed ? 1 : 0
             visible: opacity > 0
-            scale: card.armed ? 1 : 0.8
+            SpringValue {
+                id: armedScale
+                target: card.armed ? 1 : 0.8
+                stiffness: 750
+                ratio: 0.6
+                epsilon: 0.002
+                Component.onCompleted: value = target
+            }
+            scale: armedScale.value
             Behavior on opacity { Fade {} }
-            Behavior on scale { Spring {} }
             StyledText {
                 id: armedLabel
                 anchors.centerIn: parent
@@ -335,7 +390,7 @@ Item {
                 spacing: 6
                 Repeater {
                     model: sw.palRoles.length
-                    // plain round dots: abstract shapes stay off parts this small (docs/m3e.md)
+                    // plain round dots: abstract shapes stay off parts this small (docs/m3e/README.md)
                     delegate: Rectangle {
                         id: dot
                         required property int index
@@ -344,15 +399,62 @@ Item {
                         radius: Motion.shapeFull
                         color: card.pal !== undefined ? (card.pal[sw.palRoles[dot.index]] ?? Colors.surface_container_highest) : Colors.surface_container_highest
                         // the dots pop in one after another when a palette arrives
-                        property real grow: card.pal !== undefined ? 1 : 0
-                        Behavior on grow {
-                            SequentialAnimation {
-                                PauseAnimation { duration: dot.index * Motion.short1 }
-                                SpringAnimation { spring: Motion.springLanding.spring; damping: Motion.springLanding.damping; epsilon: 0.001 }
-                            }
+                        readonly property bool want: card.pal !== undefined
+                        property bool lit: want
+                        onWantChanged: litDelay.restart()
+                        Timer {
+                            id: litDelay
+                            interval: dot.index * Motion.short1
+                            onTriggered: dot.lit = dot.want
                         }
-                        scale: Math.max(0, grow)
+                        SpringValue {
+                            id: growSpring
+                            target: dot.lit ? 1 : 0
+                            stiffness: Motion.landingStiffness
+                            ratio: Motion.landingRatio
+                            epsilon: 0.001
+                        }
+                        scale: Math.max(0, growSpring.value)
                     }
+                }
+            }
+        }
+
+        // Gemini curation reason pill on the hero card
+        Rectangle {
+            id: reasonPill
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            anchors.margins: 16
+            height: 36
+            readonly property real maxW: Math.max(0, body.width - palPill.width - 48)
+            width: Math.min(12 + 16 + 6 + reasonText.implicitWidth + 12, maxW)
+            radius: Motion.shapeFull
+            color: Qt.alpha(Colors.tertiary_container, 0.94)
+            clip: true
+            property real shownT: card.isCenterCard && card.aiPick && card.reason !== "" && !card.armed ? 1 : 0
+            Behavior on shownT { Fade {} }
+            opacity: shownT * card.wFade(460, 80)
+            visible: opacity > 0 && width > 48
+            Row {
+                x: 12
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 6
+                Icon {
+                    anchors.verticalCenter: parent.verticalCenter
+                    name: "auto_awesome"
+                    size: 16
+                    color: Colors.on_tertiary_container
+                }
+                StyledText {
+                    id: reasonText
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: Math.min(implicitWidth, Math.max(0, reasonPill.maxW - 46))
+                    elide: Text.ElideRight
+                    role: "labelLarge"
+                    emphasized: true
+                    color: Colors.on_tertiary_container
+                    text: card.reason
                 }
             }
         }

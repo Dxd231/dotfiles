@@ -12,15 +12,22 @@ Wallpaper helper for the wallpaper picker. Every subcommand prints one JSON obje
   keep     --src FILE --dir DIR            -> {"done": path}   (moves a cached download into the library)
   state    --file F [--set KEY --json V] [--push KEY --json V --cap N]
            -> the whole state document as one line
-  palette  (--image P | --url U) --mode dark|light --scheme TYPE --prefer lightness|darkness --cache DIR
-           -> {"palette": {role: "#hex"}}
+  palette  (--image P | --url U) --mode dark|light --scheme TYPE[,TYPE...] --prefer lightness|darkness --cache DIR
+           -> {"palette": {role: "#hex"}}; with several schemes, {"scheme": TYPE, "palette": {...}} per scheme
   palettes --dir D --cache DIR (+ palette settings)
            -> {"path": P, "palette": {...}} per local wallpaper, cached ones first
+  ai       --prompt TEXT [--count N] [--min WxH] [--ratio W:H] [--state FILE] [--have DIR]...
+           [--block TAGS] [--cache DIR] [--env FILE] [--model MODEL]
+           -> {"status": ...} progress lines, then curated post objects (with "reason", "aiPick": true),
+              then {"meta": {"page": 1, "last_page": 1, "ai": true, ...}}
 """
 import argparse
+import base64
 import fcntl
 import hashlib
+import io
 import json
+import math
 import os
 import random
 import re
@@ -28,6 +35,7 @@ import shutil
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -41,7 +49,8 @@ WH_COLORS = ["660000", "990000", "cc0000", "cc3333", "ea4c88", "993399", "663399
              "ffcc33", "ff9900", "ff6600", "cc6633", "996633", "663300", "000000", "999999", "cccccc",
              "ffffff", "424153"]
 PIXIV_REF = "https://www.pixiv.net/"
-PALETTE_ROLES = ["primary", "secondary", "tertiary", "primary_container", "surface_container_high"]
+PALETTE_ROLES = ["primary", "on_primary", "secondary", "tertiary", "primary_container", "surface_container_high"]
+M3E_GEN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "m3e_colors", "generate.mjs")
 
 
 def out(obj):
@@ -110,34 +119,33 @@ def have_ids(dirs):
 
 # ---- search ----
 
-def search_moebooru(args):
-    base = MOEBOORU[args.source]
-    mw, mh = parse_size(args.min)
-    ratio = parse_ratio(args.ratio)
+def fetch_moebooru(source, query="", page=0, min_size="", ratio_str="", sort="score", block="", skip=None, limit=40):
+    base = MOEBOORU[source]
+    mw, mh = parse_size(min_size)
+    ratio = parse_ratio(ratio_str)
     tags = ["rating:safe"]
     if mw:
         tags.append(f"width:>={mw}")
     if mh:
         tags.append(f"height:>={mh}")
-    if args.sort == "score":
+    if sort == "score":
         tags.append("order:score")
-    elif args.sort == "random":
+    elif sort == "random":
         tags.append("order:random")
-    tags += [t for t in (args.query or "").split() if t]
-    tags += ["-" + t.lstrip("-") for t in (args.block or "").split() if t]
+    tags += [t for t in (query or "").split() if t]
+    tags += ["-" + t.lstrip("-") for t in (block or "").split() if t]
 
     # score order is deterministic: with no page asked for, a random page of the top 60 gives variety
-    page = args.page
     if page <= 0:
-        page = random.randint(1, 60) if args.sort == "score" else 1
-    url = f"{base}/post.json?tags={urllib.parse.quote(' '.join(tags))}&limit=40&page={page}"
+        page = random.randint(1, 60) if sort == "score" else 1
+    url = f"{base}/post.json?tags={urllib.parse.quote(' '.join(tags))}&limit={limit}&page={page}"
     data = get_json(url)
     if not isinstance(data, list):
         raise RuntimeError("unexpected reply")
 
-    skip = set(args.skip)
+    skip = set(skip or [])
     seen_md5 = set()
-    count = 0
+    posts = []
     for p in data:
         pid = str(p.get("id", ""))
         sample = (p.get("sample_url") or p.get("jpeg_url") or "").strip()
@@ -145,22 +153,32 @@ def search_moebooru(args):
         thumb = (p.get("preview_url") or "").strip() or sample
         full = (p.get("file_url") or "").strip()
         w, h = int(p.get("width", 0)), int(p.get("height", 0))
-        if not (pid and thumb and full) or f"{args.source}-{pid}" in skip or p.get("md5") in seen_md5:
+        if not (pid and thumb and full) or f"{source}-{pid}" in skip or p.get("md5") in seen_md5:
             continue
         if ratio and h and abs(w / h - ratio) / ratio > 0.08:
             continue
         if not ratio and w <= h:
             continue
         seen_md5.add(p.get("md5"))
-        out({
-            "source": args.source, "id": pid, "thumb": thumb, "hires": sample, "full": full, "w": w, "h": h,
+        posts.append({
+            "source": source, "id": pid, "thumb": thumb, "hires": sample, "full": full, "w": w, "h": h,
             "tags": (p.get("tags") or "").split(), "page": f"{base}/post/show/{pid}",
             "md5": p.get("md5", ""), "score": p.get("score", 0), "pageNum": page,
         })
-        count += 1
+    meta = {"page": page, "last_page": page if len(data) < limit else 100000}
+    return posts, meta
+
+
+def search_moebooru(args):
+    posts, meta = fetch_moebooru(
+        args.source, query=args.query, page=args.page, min_size=args.min, ratio_str=args.ratio,
+        sort=args.sort, block=args.block, skip=args.skip,
+    )
+    for post in posts:
+        out(post)
     # Moebooru gives no page count: a short page means the end
-    out({"meta": {"page": page, "last_page": page if len(data) < 40 else 100000}})
-    if count == 0:
+    out({"meta": meta})
+    if not posts:
         raise RuntimeError("no matches")
 
 
@@ -179,33 +197,34 @@ def nearest_wallhaven_color(spec):
     return min(WH_COLORS, key=dist)
 
 
-def search_wallhaven(args):
-    mw, mh = parse_size(args.min)
-    ratio = args.ratio.replace(":", "x") if args.ratio else ""
-    q = (args.query or "").strip()
-    for t in (args.block or "").split():
+def fetch_wallhaven(query="", page=0, min_size="", ratio_str="", sort="score", block="", colors="", seed="",
+                    skip=None, categories="010"):
+    mw, mh = parse_size(min_size)
+    ratio = ratio_str.replace(":", "x") if ratio_str else ""
+    q = (query or "").strip()
+    for t in (block or "").split():
         q += " -" + t.lstrip("-")
     params = {
-        "categories": "010", "purity": "100",
-        "sorting": {"score": "toplist", "random": "random", "new": "date_added"}.get(args.sort, "toplist"),
-        "page": args.page if args.page > 0 else (1 if args.sort == "random" else random.randint(1, 10)), "q": q.strip(),
+        "categories": categories or "010", "purity": "100",
+        "sorting": {"score": "toplist", "random": "random", "new": "date_added", "relevance": "relevance"}.get(sort, "toplist"),
+        "page": page if page > 0 else (1 if sort in ("random", "relevance") else random.randint(1, 10)), "q": q.strip(),
     }
     if mw and mh:
         params["atleast"] = f"{mw}x{mh}"
     if ratio:
         params["ratios"] = ratio
-    if args.colors:
-        c = nearest_wallhaven_color(args.colors)
+    if colors:
+        c = nearest_wallhaven_color(colors)
         if c:
             params["colors"] = c
-    if args.sort == "random" and args.seed:
-        params["seed"] = args.seed
+    if sort == "random" and seed:
+        params["seed"] = seed
     if params["sorting"] == "toplist":
         params["topRange"] = "1y"
     data = get_json(WALLHAVEN + "?" + urllib.parse.urlencode({k: v for k, v in params.items() if v != ""}))
     items = data.get("data") or []
-    skip = set(args.skip)
-    count = 0
+    skip = set(skip or [])
+    posts = []
     for p in items:
         pid = str(p.get("id", ""))
         thumbs = p.get("thumbs") or {}
@@ -213,17 +232,30 @@ def search_wallhaven(args):
         full = p.get("path") or ""
         if not (pid and thumb and full) or f"wallhaven-{pid}" in skip:
             continue
-        out({
+        posts.append({
             "source": "wallhaven", "id": pid, "thumb": thumb, "hires": full, "full": full,
             "w": p.get("dimension_x", 0), "h": p.get("dimension_y", 0), "tags": [],
             "page": p.get("url") or f"https://wallhaven.cc/w/{pid}", "md5": "",
             "score": p.get("favorites", 0), "pageNum": params["page"], "colors": p.get("colors") or [],
         })
-        count += 1
-    meta = data.get("meta") or {}
-    out({"meta": {"page": meta.get("current_page", params["page"]), "last_page": meta.get("last_page", 1),
-                  "seed": meta.get("seed") or ""}})
-    if count == 0:
+    meta_raw = data.get("meta") or {}
+    meta = {
+        "page": meta_raw.get("current_page", params["page"]),
+        "last_page": meta_raw.get("last_page", 1),
+        "seed": meta_raw.get("seed") or "",
+    }
+    return posts, meta
+
+
+def search_wallhaven(args):
+    posts, meta = fetch_wallhaven(
+        query=args.query, page=args.page, min_size=args.min, ratio_str=args.ratio,
+        sort=args.sort, block=args.block, colors=args.colors, seed=args.seed, skip=args.skip,
+    )
+    for post in posts:
+        out(post)
+    out({"meta": meta})
+    if not posts:
         raise RuntimeError("no matches")
 
 
@@ -248,16 +280,16 @@ def pixiv_post(x, cache):
     }
 
 
-def search_pixiv(args):
+def fetch_pixiv(page=0, min_size="", sort="score", cache="", skip=None, max_items=12):
     """The public ranking (no login needed): daily / weekly / rookie, landscape and all-ages pictures only."""
-    mode = {"score": "daily", "random": "weekly", "new": "rookie"}.get(args.sort, "daily")
-    page = args.page if args.page > 0 else random.randint(1, 10)
+    mode = {"score": "daily", "random": "weekly", "new": "rookie"}.get(sort, "daily")
+    page = page if page > 0 else random.randint(1, 10)
     data = get_json(f"https://www.pixiv.net/ranking.php?mode={mode}&content=illust&format=json&p={page}", PIXIV_REF)
     items = data.get("contents") or []
-    if args.sort == "random":
+    if sort == "random":
         random.shuffle(items)
-    mw, _ = parse_size(args.min)
-    skip = set(args.skip)
+    mw, _ = parse_size(min_size)
+    skip = set(skip or [])
     picks = []
     for x in items:
         w, h = x.get("width", 0), x.get("height", 0)
@@ -268,19 +300,28 @@ def search_pixiv(args):
         if f"pixiv-{x['illust_id']}" in skip:
             continue
         picks.append(x)
-    count = 0
+    posts = []
     with ThreadPoolExecutor(6) as pool:
-        jobs = [pool.submit(pixiv_post, x, args.cache) for x in picks[:12]]
+        jobs = [pool.submit(pixiv_post, x, cache) for x in picks[:max_items]]
         for job in as_completed(jobs):
             try:
                 post = job.result()
             except Exception:
                 continue
             post["pageNum"] = page
-            out(post)
-            count += 1
-    out({"meta": {"page": page, "last_page": 10 if data.get("next") else page}})
-    if count == 0:
+            posts.append(post)
+    meta = {"page": page, "last_page": 10 if data.get("next") else page}
+    return posts, meta
+
+
+def search_pixiv(args):
+    posts, meta = fetch_pixiv(
+        page=args.page, min_size=args.min, sort=args.sort, cache=args.cache, skip=args.skip,
+    )
+    for post in posts:
+        out(post)
+    out({"meta": meta})
+    if not posts:
         raise RuntimeError("no matches")
 
 
@@ -461,13 +502,26 @@ def cmd_state(args):
 
 # ---- palette ----
 
-def palette_of(src, args):
-    """The palette matugen would make of `src` with these settings, cached on disk by picture and settings.
-    Always the original: matugen's colours from the 1600 px thumbs differ visibly (a few by a whole hue).
-    Returns (palette, from_cache)."""
+def _palette_cache_path(src, args, scheme=None):
     st = os.stat(src)
-    key = hashlib.sha1(f"{src}|{st.st_mtime}|{args.mode}|{args.scheme}|{args.prefer}|{args.contrast}".encode()).hexdigest()
-    cache = os.path.join(args.cache, "palettes", key + ".json")
+    sc = scheme if scheme is not None else args.scheme
+    spec = getattr(args, "spec", "2025")
+    key = hashlib.sha1(f"m3e|{src}|{st.st_mtime}|{args.mode}|{sc}|{args.prefer}|{args.contrast}|{spec}".encode()).hexdigest()
+    return os.path.join(args.cache, "palettes", key + ".json")
+
+
+def _write_palette_cache(cache, pal):
+    os.makedirs(os.path.dirname(cache), exist_ok=True)
+    tmp = f"{cache}.{os.getpid()}.tmp"
+    with open(tmp, "w") as f:
+        json.dump(pal, f)
+    os.replace(tmp, cache)
+
+
+def palette_of(src, args):
+    """The M3E palette generate.mjs would make of `src` with these settings, cached on disk by picture and settings.
+    Returns (palette, from_cache)."""
+    cache = _palette_cache_path(src, args)
     try:
         with open(cache) as f:
             pal = json.load(f)
@@ -475,19 +529,16 @@ def palette_of(src, args):
         return pal, True
     except (OSError, ValueError):
         pass
+    spec = getattr(args, "spec", "2025")
     r = subprocess.run(
-        ["matugen", "image", src, "--dry-run", "-j", "hex", "-m", args.mode, "-t", args.scheme,
-         "--prefer", args.prefer, "--contrast", str(args.contrast)],
+        ["node", M3E_GEN, src, "--dry-run", "--mode", args.mode, "--scheme", args.scheme,
+         "--prefer", args.prefer, "--contrast", str(args.contrast), "--spec", spec],
         capture_output=True, text=True, timeout=20)
     if r.returncode != 0:
-        raise RuntimeError("matugen failed")
-    colors = json.loads(r.stdout)["colors"]
-    pal = {role: colors[role][args.mode]["color"] for role in PALETTE_ROLES if role in colors}
-    os.makedirs(os.path.dirname(cache), exist_ok=True)
-    tmp = f"{cache}.{os.getpid()}.tmp"
-    with open(tmp, "w") as f:
-        json.dump(pal, f)
-    os.replace(tmp, cache)
+        raise RuntimeError(r.stderr.strip() or "m3e_colors generator failed")
+    colors = json.loads(r.stdout)
+    pal = {role: colors[role] for role in PALETTE_ROLES if role in colors}
+    _write_palette_cache(cache, pal)
     return pal, False
 
 
@@ -504,7 +555,46 @@ def cmd_palette(args):
                 os.replace(src + ".part", src)
         if not src or not os.path.exists(src):
             raise RuntimeError("no image")
-        out({"palette": palette_of(src, args)[0]})
+        schemes = [x for x in args.scheme.split(",") if x]
+        if len(schemes) == 1:
+            out({"palette": palette_of(src, args)[0]})
+            return 0
+
+        # several schemes (the style panel's swatches): emit cached ones immediately,
+        # then compute all uncached schemes in a single generate.mjs pass (one image decode).
+        missing = []
+        for sc in schemes:
+            cache = _palette_cache_path(src, args, sc)
+            try:
+                with open(cache) as f:
+                    pal = json.load(f)
+                os.utime(cache)
+                out({"scheme": sc, "palette": pal})
+            except (OSError, ValueError):
+                missing.append((sc, cache))
+
+        if missing:
+            spec = getattr(args, "spec", "2025")
+            r = subprocess.run(
+                ["node", M3E_GEN, src, "--dry-run", "--mode", args.mode,
+                 "--scheme", ",".join(sc for sc, _ in missing),
+                 "--prefer", args.prefer, "--contrast", str(args.contrast), "--spec", spec],
+                capture_output=True, text=True, timeout=20)
+            if r.returncode != 0:
+                raise RuntimeError(r.stderr.strip() or "m3e_colors batch failed")
+            data = json.loads(r.stdout)
+            if len(missing) == 1:
+                sc, cache = missing[0]
+                pal = {role: data[role] for role in PALETTE_ROLES if role in data}
+                _write_palette_cache(cache, pal)
+                out({"scheme": sc, "palette": pal})
+            else:
+                for sc, cache in missing:
+                    colors = data.get(sc)
+                    if isinstance(colors, dict):
+                        pal = {role: colors[role] for role in PALETTE_ROLES if role in colors}
+                        _write_palette_cache(cache, pal)
+                        out({"scheme": sc, "palette": pal})
         return 0
     except Exception as e:
         out({"error": str(e) or e.__class__.__name__})
@@ -522,9 +612,7 @@ def cmd_palettes(args):
     todo = []
     for path in paths:
         try:
-            st = os.stat(path)
-            key = hashlib.sha1(f"{path}|{st.st_mtime}|{args.mode}|{args.scheme}|{args.prefer}|{args.contrast}".encode()).hexdigest()
-            cached = os.path.exists(os.path.join(args.cache, "palettes", key + ".json"))
+            cached = os.path.exists(_palette_cache_path(path, args))
         except OSError:
             continue
         if cached:
@@ -560,6 +648,482 @@ def cmd_palettes(args):
     except OSError:
         pass
     return 0
+
+
+# ---- Gemini AI curator ----
+
+DEFAULT_GEMINI_ENV = os.path.expanduser("~/Projects/llm/keys.env")
+GEMINI_MODELS = [
+    "gemini-2.5-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+    "gemini-3.8-flash",
+    "gemma-4-26b-a4b-it",
+]
+
+
+def load_gemini_key(env_path=""):
+    path = os.path.expanduser(env_path or DEFAULT_GEMINI_ENV)
+    if path and os.path.isfile(path):
+        try:
+            with open(path, encoding="utf-8") as f:
+                for line in f:
+                    line = line.strip()
+                    if not line or line.startswith("#") or "=" not in line:
+                        continue
+                    k, v = line.split("=", 1)
+                    if k.strip() == "GEMINI_API_KEY":
+                        val = v.strip().strip("\"'")
+                        if val:
+                            return val
+        except OSError:
+            pass
+    return os.environ.get("GEMINI_API_KEY", "").strip()
+
+
+def _parse_json_text(text):
+    s = (text or "").strip()
+    if s.startswith("```"):
+        s = re.sub(r"^```[a-zA-Z0-9_-]*\s*", "", s)
+        s = re.sub(r"\s*```$", "", s)
+    try:
+        return json.loads(s)
+    except ValueError:
+        m = re.search(r"\{[\s\S]*\}", s)
+        if m:
+            return json.loads(m.group(0))
+        raise
+
+
+def gemini_json(api_key, parts, models, temperature=0.4, timeout=25):
+    last_err = None
+    saw_429 = False
+    saw_503 = False
+    queue = list(models)
+    for attempt in range(2):
+        retry_503 = []
+        for model in queue:
+            gen_cfg = {"temperature": temperature}
+            if not model.startswith("gemma-"):
+                gen_cfg["responseMimeType"] = "application/json"
+            if "2.5-flash" in model:
+                gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
+            elif model.startswith(("gemini-3", "gemini-4")):
+                gen_cfg["thinkingConfig"] = {"thinkingLevel": "LOW"}
+            payload = json.dumps({
+                "contents": [{"role": "user", "parts": parts}],
+                "generationConfig": gen_cfg,
+            }).encode("utf-8")
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+            req = urllib.request.Request(
+                url,
+                data=payload,
+                headers={
+                    "Content-Type": "application/json",
+                    "x-goog-api-key": api_key,
+                    "User-Agent": UA,
+                },
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=timeout) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                cands = data.get("candidates") or []
+                if not cands:
+                    raise RuntimeError("empty Gemini response")
+                out_parts = ((cands[0].get("content") or {}).get("parts") or [])
+                text = "".join(p.get("text", "") for p in out_parts)
+                return _parse_json_text(text), model
+            except urllib.error.HTTPError as e:
+                body = ""
+                try:
+                    body = e.read().decode("utf-8", errors="ignore")[:300]
+                except Exception:
+                    pass
+                if e.code in (404, 429, 500, 503):
+                    if e.code == 429:
+                        saw_429 = True
+                    elif e.code == 503:
+                        saw_503 = True
+                        retry_503.append(model)
+                    last_err = f"HTTP {e.code} on {model}"
+                    continue
+                raise RuntimeError(f"Gemini HTTP {e.code}: {body or e.reason}")
+            except Exception as e:
+                last_err = str(e) or e.__class__.__name__
+                continue
+        if not retry_503 or attempt == 1:
+            break
+        time.sleep(1.5)
+        queue = retry_503[:2]
+    if saw_429 and saw_503:
+        raise RuntimeError("Gemini free-tier quota reached (429) & fallback busy (503)")
+    if saw_429:
+        raise RuntimeError("Gemini free-tier quota reached (429)")
+    if saw_503:
+        raise RuntimeError("Gemini is experiencing high demand (503)")
+    raise RuntimeError(last_err or "Gemini request failed")
+
+
+def _encode_ref_image(path, max_dim=512):
+    if not path or not os.path.isfile(path):
+        return ""
+    try:
+        from PIL import Image
+        with Image.open(path) as im:
+            im = im.convert("RGB")
+            im.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
+            buf = io.BytesIO()
+            im.save(buf, format="JPEG", quality=80, optimize=True)
+            return base64.b64encode(buf.getvalue()).decode("ascii")
+    except Exception:
+        return ""
+
+
+def _ai_plan_queries(api_key, prompt, models, ref_b64=""):
+    sys_prompt = (
+        "You are a desktop wallpaper search planner. Convert the user's mood/style request into 2 to 3 targeted "
+        "searches across these 4 wallpaper sources:\n"
+        "- wallhaven: best for photography, landscapes, cyberpunk, minimal, abstract, 3D, dark/neon, AND anime. "
+        "Fields: query (2-4 English keywords, no quotes), categories ('100' general/photo/3D/minimal, '010' anime, '110' both), "
+        "colors (optional 6-hex like '0066cc' or ''), sort ('relevance' or 'score').\n"
+        "- konachan: anime/illustration booru. Fields: query (1-3 lowercase_underscore booru tags like 'scenic night', "
+        "'rain cityscape', 'clouds sky', 'original'), sort ('score' or 'random'). Keep tags broad so results exist.\n"
+        "- yandere: anime/illustration booru, same tag format as konachan. Keep to 1-2 broad tags.\n"
+        "- pixiv: public Japanese illustration ranking (no query parameter; great for vibrant anime art). "
+        "Fields: sort ('score'=daily, 'random'=weekly, 'new'=rookie).\n\n"
+        "Pick the 2-3 sources that fit the user's request best (e.g. for anime/Japanese illustration use konachan/yandere/pixiv/wallhaven; "
+        "for real photography, minimalist, nature, space, or abstract use wallhaven with categories '100' or '110' and 2 varied queries).\n"
+        "Return strict JSON:\n"
+        "{\"vibe\": \"3-6 word summary\", \"searches\": [{\"source\": \"wallhaven|konachan|yandere|pixiv\", "
+        "\"query\": \"...\", \"categories\": \"110\", \"colors\": \"\", \"sort\": \"relevance|score|random\"}], "
+        "\"block\": \"optional space-separated negative tags\"}"
+    )
+    parts = []
+    if ref_b64:
+        parts.append({"inlineData": {"mimeType": "image/jpeg", "data": ref_b64}})
+        if prompt:
+            extra = (
+                "\n\nThe attached image is the user's CURRENT desktop wallpaper. "
+                "If the user's request references it (e.g. 'like this', 'similar', 'same style/vibe'), "
+                "match its art style, mood, and palette while applying their tweaks. "
+                "If the user asked for a totally different theme, follow their text request instead.\n"
+                "User request: " + prompt
+            )
+        else:
+            extra = (
+                "\n\nThe attached image is the user's CURRENT desktop wallpaper. "
+                "Analyze its art style, color palette, mood, lighting, and subject, and plan 2-3 searches to find "
+                "fresh wallpapers that feel similar in vibe and aesthetic."
+            )
+    else:
+        extra = "\n\nUser request: " + prompt
+    parts.append({"text": sys_prompt + extra})
+    plan, model = gemini_json(api_key, parts, models, temperature=0.3)
+    if not isinstance(plan, dict) or not isinstance(plan.get("searches"), list):
+        raise RuntimeError("invalid search plan from Gemini")
+    return plan, model
+
+
+def _ai_fetch_one(spec, args, skip, extra_block):
+    src = str(spec.get("source", "")).lower().strip()
+    query = str(spec.get("query", "")).strip()
+    sort = str(spec.get("sort", "score")).lower().strip()
+    page = max(1, int(getattr(args, "page", 1) or 1))
+    block = " ".join(x for x in [args.block, extra_block] if x).strip()
+    if src in MOEBOORU:
+        posts, _ = fetch_moebooru(
+            src, query=query, page=page, min_size=args.min, ratio_str=args.ratio,
+            sort=sort if sort in ("score", "random", "new") else "score",
+            block=block, skip=skip, limit=25,
+        )
+        return posts
+    if src == "wallhaven":
+        cats = str(spec.get("categories", "110")).strip()
+        if not re.match(r"^[01]{3}$", cats):
+            cats = "110"
+        col = str(spec.get("colors", "")).strip().lstrip("#")
+        if col and re.match(r"^[0-9a-fA-F]{6}$", col):
+            col = "near:" + col
+        else:
+            col = ""
+        posts, _ = fetch_wallhaven(
+            query=query, page=page, min_size=args.min, ratio_str=args.ratio,
+            sort=sort if sort in ("relevance", "score", "random", "new") else "relevance",
+            block=block, colors=col, skip=skip, categories=cats,
+        )
+        return posts
+    if src == "pixiv":
+        posts, _ = fetch_pixiv(
+            page=min(10, page), min_size=args.min,
+            sort=sort if sort in ("score", "random", "new") else "score",
+            cache=args.cache, skip=skip, max_items=10,
+        )
+        return posts
+    return []
+
+
+def _ai_fetch_candidates(plan, args, skip, max_candidates=24):
+    searches = (plan.get("searches") or [])[:3]
+    extra_block = str(plan.get("block") or "").strip()
+    buckets = []
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        futs = [pool.submit(_ai_fetch_one, spec, args, skip, extra_block) for spec in searches]
+        for fut in futs:
+            try:
+                res = fut.result()
+                if res:
+                    buckets.append(res)
+            except Exception:
+                continue
+
+    # Interleave buckets so no single source dominates the contact sheet
+    merged = []
+    seen_ids = set()
+    seen_md5 = set()
+    idx = 0
+    while len(merged) < max_candidates and buckets:
+        progressed = False
+        for b in buckets:
+            while b:
+                p = b.pop(0)
+                key = f"{p['source']}-{p['id']}"
+                md5 = p.get("md5") or ""
+                if key in seen_ids or (md5 and md5 in seen_md5):
+                    continue
+                seen_ids.add(key)
+                if md5:
+                    seen_md5.add(md5)
+                merged.append(p)
+                progressed = True
+                break
+            if len(merged) >= max_candidates:
+                break
+        if not progressed:
+            break
+        idx += 1
+
+    # Broad fallback if the planned queries were too narrow
+    if len(merged) < 6:
+        words = [w for w in re.findall(r"[A-Za-z0-9]+", args.prompt) if len(w) > 2][:3]
+        try:
+            extra, _ = fetch_wallhaven(
+                query=" ".join(words), page=1, min_size=args.min, ratio_str=args.ratio,
+                sort="relevance" if words else "score", block=args.block, skip=skip, categories="110",
+            )
+            for p in extra:
+                key = f"{p['source']}-{p['id']}"
+                if key not in seen_ids:
+                    seen_ids.add(key)
+                    merged.append(p)
+                if len(merged) >= max_candidates:
+                    break
+        except Exception:
+            pass
+    return merged
+
+
+def _load_thumb_image(post):
+    from PIL import Image
+    url = post.get("thumb") or ""
+    if url.startswith("file://"):
+        path = url[7:]
+        with Image.open(path) as im:
+            return im.convert("RGB")
+    headers = {"User-Agent": UA}
+    if post.get("source") == "pixiv":
+        headers["Referer"] = PIXIV_REF
+    req = urllib.request.Request(url, headers=headers)
+    with urllib.request.urlopen(req, timeout=12) as resp:
+        raw = resp.read()
+    with Image.open(io.BytesIO(raw)) as im:
+        return im.convert("RGB")
+
+
+def _build_contact_sheet(candidates):
+    from PIL import Image, ImageDraw, ImageFont, ImageOps
+    loaded = []
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        futs = [(i, pool.submit(_load_thumb_image, p)) for i, p in enumerate(candidates)]
+        for i, fut in futs:
+            try:
+                im = fut.result()
+                loaded.append((candidates[i], im))
+            except Exception:
+                continue
+    if not loaded:
+        raise RuntimeError("could not download any candidate thumbnails")
+
+    cols = 4
+    rows = math.ceil(len(loaded) / cols)
+    cell_w, cell_h, pad = 320, 180, 6
+    sheet = Image.new("RGB", (cols * cell_w + (cols + 1) * pad, rows * cell_h + (rows + 1) * pad), (18, 18, 22))
+    draw = ImageDraw.Draw(sheet)
+
+    font = None
+    for fp in (
+        "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/noto/NotoSans-Bold.ttf",
+        "/usr/share/fonts/Adwaita/AdwaitaSans-Bold.ttf",
+    ):
+        if os.path.exists(fp):
+            try:
+                font = ImageFont.truetype(fp, 22)
+                break
+            except Exception:
+                pass
+    if font is None:
+        font = ImageFont.load_default()
+
+    valid_posts = []
+    for idx, (post, im) in enumerate(loaded):
+        valid_posts.append(post)
+        r, c = divmod(idx, cols)
+        x0 = pad + c * (cell_w + pad)
+        y0 = pad + r * (cell_h + pad)
+        fitted = ImageOps.fit(im, (cell_w, cell_h), method=Image.Resampling.LANCZOS)
+        sheet.paste(fitted, (x0, y0))
+
+        label = f"#{idx + 1}"
+        bbox = draw.textbbox((0, 0), label, font=font)
+        tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
+        bx0, by0 = x0 + 6, y0 + 6
+        bx1, by1 = bx0 + tw + 14, by0 + th + 10
+        draw.rounded_rectangle([bx0, by0, bx1, by1], radius=8, fill=(14, 14, 18))
+        draw.text((bx0 + 7, by0 + 4 - bbox[1]), label, fill=(255, 255, 255), font=font)
+
+    buf = io.BytesIO()
+    sheet.save(buf, format="JPEG", quality=82, optimize=True)
+    return valid_posts, buf.getvalue()
+
+
+def cmd_ai(args):
+    try:
+        prompt = (args.prompt or "").strip()
+        ref_b64 = _encode_ref_image(args.current) if args.current else ""
+        if not prompt and not ref_b64:
+            raise RuntimeError("provide a prompt or current wallpaper")
+        api_key = load_gemini_key(args.env)
+        if not api_key:
+            raise RuntimeError(f"GEMINI_API_KEY not found in {args.env or DEFAULT_GEMINI_ENV}")
+
+        models = ([args.model] if args.model else []) + [m for m in GEMINI_MODELS if m != args.model]
+        skip = have_ids(args.have)
+        if args.state:
+            skip |= set(str(x) for x in load_state(args.state).get("dismissed", []))
+        if args.exclude:
+            for item in args.exclude.split(","):
+                item = item.strip()
+                if item:
+                    skip.add(item)
+
+        out({"status": "planning", "message": "Reading your wallpaper…" if (ref_b64 and not prompt) else "Planning searches…"})
+        plan, plan_model = _ai_plan_queries(api_key, prompt, models, ref_b64=ref_b64)
+        vibe = str(plan.get("vibe") or "").strip()
+
+        out({"status": "fetching", "message": "Fetching candidates…", "vibe": vibe})
+        candidates = _ai_fetch_candidates(plan, args, skip, max_candidates=24)
+        if not candidates:
+            raise RuntimeError("no online candidates matched that request")
+
+        out({"status": "curating", "message": f"Reviewing {len(candidates)} wallpapers…", "candidates": len(candidates)})
+        valid_posts, sheet_bytes = _build_contact_sheet(candidates)
+
+        target = max(5, min(10, args.count))
+        low = min(5, len(valid_posts))
+        high = min(max(target, low), len(valid_posts))
+
+        meta_lines = []
+        for i, p in enumerate(valid_posts, 1):
+            t = " ".join((p.get("tags") or [])[:8])
+            meta_lines.append(f"#{i} [{p['source']}] {p.get('w', 0)}x{p.get('h', 0)}" + (f" ({t})" if t else ""))
+
+        if ref_b64 and not prompt:
+            goal_line = (
+                f"Goal: Recommend wallpapers that match the style, palette, and mood of the FIRST image "
+                f"(the user's current wallpaper; vibe: {vibe or 'similar aesthetic'}).\n"
+                f"The SECOND image is the numbered contact sheet (#1 to #{len(valid_posts)})."
+            )
+        elif ref_b64:
+            goal_line = (
+                f"User request: {prompt}\n"
+                f"The FIRST image is the user's current wallpaper (use it as reference if the request refers to it; "
+                f"otherwise prioritize the text request). The SECOND image is the numbered contact sheet (#1 to #{len(valid_posts)})."
+            )
+        else:
+            goal_line = (
+                f"User request: {prompt}\n"
+                f"Look carefully at the numbered contact sheet (#1 to #{len(valid_posts)})."
+            )
+
+        curate_prompt = (
+            f"You are curating desktop wallpapers for the user.\n"
+            f"{goal_line}\n"
+            f"Pick the {low} to {high} wallpapers from the contact sheet that BEST match the goal. "
+            f"Reject wallpapers that are off-vibe, visually cluttered, or don't fit.\n"
+            f"Rank from best match to good match. Give a vivid, specific 4-9 word reason describing what makes "
+            f"THIS image stand out (do not repeat the user's prompt verbatim).\n"
+            f"Candidate metadata:\n" + "\n".join(meta_lines) + "\n\n"
+            f"Return strict JSON:\n"
+            f"{{\"picks\": [{{\"index\": 1, \"reason\": \"short reason\"}}]}}"
+        )
+        b64 = base64.b64encode(sheet_bytes).decode("ascii")
+        curate_parts = []
+        if ref_b64:
+            curate_parts.append({"inlineData": {"mimeType": "image/jpeg", "data": ref_b64}})
+        curate_parts.append({"inlineData": {"mimeType": "image/jpeg", "data": b64}})
+        curate_parts.append({"text": curate_prompt})
+        curate_models = ([plan_model] + [m for m in models if m != plan_model]) if plan_model else models
+        result, vision_model = gemini_json(
+            api_key,
+            curate_parts,
+            curate_models,
+            temperature=0.35,
+            timeout=35,
+        )
+
+        picks = result.get("picks") if isinstance(result, dict) else None
+        if not isinstance(picks, list):
+            raise RuntimeError("unexpected curation reply from Gemini")
+
+        emitted = 0
+        used_indices = set()
+        for item in picks:
+            if not isinstance(item, dict):
+                continue
+            try:
+                idx = int(item.get("index", 0))
+            except (TypeError, ValueError):
+                continue
+            if idx < 1 or idx > len(valid_posts) or idx in used_indices:
+                continue
+            used_indices.add(idx)
+            post = dict(valid_posts[idx - 1])
+            post["reason"] = str(item.get("reason") or "").strip()
+            post["aiPick"] = True
+            out(post)
+            emitted += 1
+            if emitted >= high:
+                break
+
+        if emitted == 0:
+            raise RuntimeError("Gemini found no matching wallpapers in this batch")
+
+        out({
+            "meta": {
+                "page": 1,
+                "last_page": 1,
+                "ai": True,
+                "vibe": vibe,
+                "candidates": len(valid_posts),
+                "picked": emitted,
+                "model": vision_model or plan_model,
+            }
+        })
+        return 0
+    except Exception as e:
+        out({"error": str(e) or e.__class__.__name__})
+        return 1
 
 
 def main():
@@ -617,21 +1181,42 @@ def main():
     p.add_argument("--url", default="")
     p.add_argument("--mode", default="dark")
     p.add_argument("--scheme", default="scheme-content")
-    p.add_argument("--prefer", default="lightness")
+    p.add_argument("--prefer", default="score")
     p.add_argument("--contrast", type=float, default=0.0)
+    p.add_argument("--spec", default="2025")
     p.add_argument("--cache", required=True)
 
     ps = sub.add_parser("palettes")
     ps.add_argument("--dir", required=True)
     ps.add_argument("--mode", default="dark")
     ps.add_argument("--scheme", default="scheme-content")
-    ps.add_argument("--prefer", default="lightness")
+    ps.add_argument("--prefer", default="score")
     ps.add_argument("--contrast", type=float, default=0.0)
+    ps.add_argument("--spec", default="2025")
     ps.add_argument("--cache", required=True)
     ps.add_argument("--jobs", type=int, default=3)
 
+    ai = sub.add_parser("ai")
+    ai.add_argument("--prompt", default="")
+    ai.add_argument("--current", default="")
+    ai.add_argument("--count", type=int, default=8)
+    ai.add_argument("--page", type=int, default=1)
+    ai.add_argument("--exclude", default="")
+    ai.add_argument("--min", default="")
+    ai.add_argument("--ratio", default="")
+    ai.add_argument("--state", default="")
+    ai.add_argument("--have", action="append", default=[])
+    ai.add_argument("--block", default="")
+    ai.add_argument("--cache", default="")
+    ai.add_argument("--env", default=DEFAULT_GEMINI_ENV)
+    ai.add_argument("--model", default="")
+
     args = ap.parse_args()
-    fn = {"search": cmd_search, "tags": cmd_tags, "thumbs": cmd_thumbs, "download": cmd_download, "keep": cmd_keep, "state": cmd_state, "palette": cmd_palette, "palettes": cmd_palettes}[args.cmd]
+    fn = {
+        "search": cmd_search, "tags": cmd_tags, "thumbs": cmd_thumbs, "download": cmd_download,
+        "keep": cmd_keep, "state": cmd_state, "palette": cmd_palette, "palettes": cmd_palettes,
+        "ai": cmd_ai,
+    }[args.cmd]
     sys.exit(fn(args))
 
 

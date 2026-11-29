@@ -5,7 +5,8 @@ import Quickshell.Io
 
 // One place that says which of the shell's outside dependencies are up: the mpv socket, AnkiConnect,
 // the Yomitan API, the lexicon worker, the OCR engines, the Texthooker relay, AniList and the Jimaku
-// key. Nothing is probed here; every check reads a status the owning service already keeps. `idle`
+// key. Nearly nothing is probed here; checks read a status the owning service already keeps (the Finder helper
+// and the polkit agent, which live in other instances, are asked directly). `idle`
 // marks something that is simply not in use (no mpv open, an OCR engine unloaded), which is not a
 // problem. There is no UI: `qs ipc call health report` prints a readable list, `check` the same as JSON.
 Singleton {
@@ -37,11 +38,16 @@ Singleton {
           detail: !Weather.ready ? (Weather.error !== "" ? Weather.error : "No forecast yet")
                 : Weather.accuracyLabel + (Weather.placeName ? " · " + Weather.placeName : "") + " · updated " + Weather.ageMin + " min ago"
                   + (Weather.error !== "" ? " · " + Weather.error : "") },
+        { id: "calendar", label: "Calendar feeds", ok: Calendar.status === "ok", idle: Calendar.status === "idle",
+          detail: Calendar.statusDetail + (Calendar.fetching ? " · fetching" : "") },
         { id: "localsend", label: "LocalSend", ok: LocalSend.listening, idle: !LocalSend.enabled,
           detail: !LocalSend.enabled ? "Off (QS_LOCALSEND=0)" : LocalSend.listening ? "Receiving as “" + LocalSend.alias + "” · " + LocalSend.devices.length + " nearby"
                 : LocalSend.error === "busy" ? "Port " + LocalSend.port + " is taken (the LocalSend app is running?)" : LocalSend.running ? "Starting" : "Worker stopped" },
         { id: "files", label: "Finder helper", ok: health.filesHelper, idle: false,
           detail: health.filesHelper ? "qs-files is installed" : "Not installed: run files/install.sh" },
+        { id: "polkit", label: "Polkit agent", ok: health.polkit === "ok", idle: health.polkit === "",
+          detail: health.polkit === "ok" ? "Registered (polkit/agent.py)" : health.polkit === "mate" ? "Fell back to mate-polkit: agent.py could not start or register"
+                : health.polkit === "starting" ? "Instance up, agent not registered" : health.polkit === "down" ? "Not running: start polkit/run.sh" : "Not checked yet" },
         { id: "jimaku", label: "Jimaku key", ok: Jimaku.hasKey && Jimaku.keyError === "", idle: false,
           detail: !Jimaku.hasKey ? "No key saved" : Jimaku.keyError !== "" ? Jimaku.keyError : "Key saved" }
     ]
@@ -56,11 +62,39 @@ Singleton {
         onExited: code => health.filesHelper = code === 0
     }
 
+    // the polkit agent's own instance (polkit/shell.qml): asked over IPC; mate-polkit running means run.sh fell back.
+    // "" until the first probe (at start the agent may still be coming up), then every 5 min and on refresh
+    property string polkit: ""
+    Process {
+        id: polkitProbe
+        command: ["sh", "-c", "pgrep -x polkit-mate-aut >/dev/null && echo mate; qs ipc -p \"$HOME/.config/quickshell/polkit/shell.qml\" call polkit state 2>/dev/null"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                if (/^mate/.test(text)) {
+                    health.polkit = "mate";
+                    return;
+                }
+                try {
+                    health.polkit = JSON.parse(text).registered ? "ok" : "starting";
+                } catch (e) {
+                    health.polkit = "down";
+                }
+            }
+        }
+    }
+    Timer {
+        interval: health.polkit === "" ? 15000 : 300000
+        running: true
+        repeat: true
+        onTriggered: polkitProbe.running = true
+    }
+
     // checks that are neither fine nor merely unused
     readonly property int problems: checks.filter(c => !c.ok && !c.idle).length
 
     function refresh() {
         filesProbe.running = true;
+        polkitProbe.running = true;
         Lexicon.request({ op: "status" }, r => { Lexicon.yomitanUp = r.yomitan === true; Lexicon.knownWords = r.words || 0; });
         Anki.refresh();
     }

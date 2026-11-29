@@ -78,7 +78,7 @@ Singleton {
         return shownBuiltins.some(b => b.path === path) || shownPins.some(p => p.path === path);
     }
     function canPin(path) {
-        return !!path && path !== recents && path !== trash && !path.startsWith(trash + "/");
+        return !!path && path !== recents && path !== trash && !path.startsWith(trash + "/") && !Nearby.isDevicePath(path);
     }
     // a pin that was just added (its row folds in), for a moment
     property string arrived: ""

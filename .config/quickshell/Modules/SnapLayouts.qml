@@ -115,6 +115,8 @@ Variants {
                             bottomRightRadius: corner(atB && atR)
                             color: hit ? Colors.primary : Colors.surface_container_highest
                             Behavior on color { ColorFade {} }
+                            scale: 1 + 0.04 * round.value
+                            z: hit ? 1 : 0
                         }
                     }
                 }

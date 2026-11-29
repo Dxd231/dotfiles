@@ -11,7 +11,7 @@ import qs.Services
 // Screenshot and recording picker. The focused monitor is frozen and dimmed; what is going to be
 // captured stays bright in a rounded window of it. The toolbar chooses photo or video and what to
 // capture: a region, a window (any window of any workspace, from the strip), a whole workspace (every
-// window of it at its layout position) or the screen. The shutter morphs between the two modes.
+// window of it at its layout position) or the screen. The shutter is a FAB beside the toolbar.
 PanelWindow {
     id: win
 
@@ -21,7 +21,7 @@ PanelWindow {
     readonly property real sw: win.screen ? win.screen.width : win.width
     readonly property real sh: win.screen ? win.screen.height : win.height
     readonly property string target: Capture.target
-    readonly property bool video: Capture.mode === "video" && !Capture.shareMode && !Capture.photoOnly
+    readonly property bool video: Capture.mode === "video" && !Capture.shareMode
 
     // region, in logical pixels (targets; the shown box springs after them)
     property real selX: 0
@@ -67,17 +67,25 @@ PanelWindow {
     readonly property rect boxTarget: target === "region" ? Qt.rect(selX, selY, selW, selH)
         : target === "window" && winOnScreen ? clampWin(winSel) : Qt.rect(0, 0, sw, sh)
     readonly property bool boxOn: active && (target === "region" ? hasSel : target === "screen" || (target === "window" && winOnScreen))
-    property real dx: boxTarget.x
-    property real dy: boxTarget.y
-    property real dw: boxTarget.width
-    property real dh: boxTarget.height
+    SpringValue { id: dxS; target: win.boxTarget.x; stiffness: 700; ratio: 0.85 }
+    SpringValue { id: dyS; target: win.boxTarget.y; stiffness: 700; ratio: 0.85 }
+    SpringValue { id: dwS; target: win.boxTarget.width; stiffness: 700; ratio: 0.85 }
+    SpringValue { id: dhS; target: win.boxTarget.height; stiffness: 700; ratio: 0.85 }
+    SpringValue { id: boxRadiusS; target: win.target === "screen" ? 0 : Motion.shapeLargeIncreased; stiffness: 700; ratio: 0.85 }
+    onDraggingChanged: {
+        if (!dragging) {
+            dxS.value = boxTarget.x;
+            dyS.value = boxTarget.y;
+            dwS.value = boxTarget.width;
+            dhS.value = boxTarget.height;
+        }
+    }
+    readonly property real dx: win.dragging ? boxTarget.x : dxS.value
+    readonly property real dy: win.dragging ? boxTarget.y : dyS.value
+    readonly property real dw: win.dragging ? boxTarget.width : dwS.value
+    readonly property real dh: win.dragging ? boxTarget.height : dhS.value
     // the corner radius springs too (square for the whole screen); a spring can undershoot zero
-    property real boxRadius: target === "screen" ? 0 : 18
-    Behavior on boxRadius { Spring { speed: "fast" } }
-    Behavior on dx { enabled: !win.dragging; Spring { speed: "fast" } }
-    Behavior on dy { enabled: !win.dragging; Spring { speed: "fast" } }
-    Behavior on dw { enabled: !win.dragging; Spring { speed: "fast" } }
-    Behavior on dh { enabled: !win.dragging; Spring { speed: "fast" } }
+    readonly property real boxRadius: boxRadiusS.value
 
     function setRect(x, y, w, h) {
         w = Math.max(24, Math.min(win.sw, w));
@@ -196,8 +204,8 @@ PanelWindow {
                 radius: Motion.shapeLargeIncreased
                 color: Qt.alpha(Colors.primary, lit ? 0.3 : 0.12)
                 Behavior on color { ColorFade {} }
-                scale: lit ? 1.012 : 1
-                Behavior on scale { Spring { speed: "fast" } }
+                SpringValue { id: tintS; target: tint.lit ? 1.012 : 1; stiffness: 700; ratio: 0.8; Component.onCompleted: value = 1 }
+                scale: tintS.value
                 Rectangle {
                     opacity: tint.lit ? 1 : 0
                     visible: opacity > 0
@@ -260,8 +268,8 @@ PanelWindow {
                 Behavior on opacity { Fade {} }
                 x: win.dx + (index % 2) * win.dw - 8
                 y: win.dy + Math.floor(index / 2) * win.dh - 8
-                scale: win.target === "region" && win.hasSel ? (win.dragging ? 1.25 : 1) : 0
-                Behavior on scale { Spring { speed: "fast" } }
+                SpringValue { id: cornerS; target: win.target === "region" && win.hasSel ? (win.dragging ? 1.25 : 1) : 0; stiffness: 700; ratio: 0.75 }
+                scale: Math.max(0, cornerS.value)
             }
         }
         // what the box holds
@@ -274,10 +282,11 @@ PanelWindow {
             height: 26
             width: sizeText.implicitWidth + 24
             radius: Motion.shapeMedium
-            color: Colors.surface_container_high
+            color: Colors.inverse_surface
             StyledText {
                 id: sizeText
                 anchors.centerIn: parent
+                color: Colors.inverse_on_surface
                 role: "labelMedium"
                 emphasized: true
                 text: {
@@ -305,10 +314,10 @@ PanelWindow {
             radius: Motion.shapeExtraLarge
             color: Colors.surface_container_high
             opacity: on ? 1 : 0
-            scale: on ? 1 : 0.86
+            SpringValue { id: winPeekS; target: windowPeek.on ? 1 : 0.86; stiffness: 380; ratio: 0.8 }
+            scale: winPeekS.value
             visible: opacity > 0.02
             Behavior on opacity { Fade {} }
-            Behavior on scale { Spring { speed: "default" } }
             ClippingRectangle {
                 x: (parent.width - width) / 2
                 y: 12
@@ -376,10 +385,10 @@ PanelWindow {
             radius: Motion.shapeExtraLarge
             color: Colors.surface_container_high
             opacity: on ? 1 : 0
-            scale: on ? 1 : 0.86
+            SpringValue { id: wsPeekS; target: wsPeek.on ? 1 : 0.86; stiffness: 380; ratio: 0.8 }
+            scale: wsPeekS.value
             visible: opacity > 0.02
             Behavior on opacity { Fade {} }
-            Behavior on scale { Spring { speed: "default" } }
             CaptureMap {
                 x: (parent.width - width) / 2
                 y: 20
@@ -602,8 +611,8 @@ PanelWindow {
     Item {
         id: stripBox
         readonly property real appear: win.active && win.strip ? 1 : 0
-        property real shown: appear
-        Behavior on shown { Spring { speed: "default" } }
+        SpringValue { id: stripS; target: stripBox.appear; stiffness: 380; ratio: 0.8 }
+        readonly property real shown: stripS.value
         width: Math.min(win.sw - 48, Math.max(200, flick.contentWidth + 24))
         height: 140
         x: (win.sw - width) / 2
@@ -631,16 +640,32 @@ PanelWindow {
             clip: true
             boundsBehavior: Flickable.StopAtBounds
             flickableDirection: Flickable.HorizontalFlick
-            Behavior on contentX { enabled: !flick.dragging && !flick.flicking; Spring { speed: "default" } }
+            property real targetX: 0
+            SpringValue {
+                id: scrollX
+                target: flick.targetX
+                stiffness: 380
+                ratio: 0.85
+                onValueChanged: {
+                    if (!flick.dragging && !flick.flicking)
+                        flick.contentX = value;
+                }
+            }
+            onMovementEnded: {
+                targetX = contentX;
+                scrollX.value = contentX;
+            }
             WheelHandler {
-                onWheel: e => flick.contentX = Math.max(0, Math.min(flick.contentWidth - flick.width, flick.contentX - (e.angleDelta.y + e.angleDelta.x)))
+                onWheel: e => {
+                    flick.targetX = Math.max(0, Math.min(Math.max(0, flick.contentWidth - flick.width), flick.targetX - (e.angleDelta.y + e.angleDelta.x)));
+                }
             }
             // keep the chosen card in view
             function reveal(x, w) {
-                if (x < contentX)
-                    contentX = Math.max(0, x - 8);
-                else if (x + w > contentX + width)
-                    contentX = Math.min(contentWidth - width, x + w - width + 8);
+                if (x < targetX)
+                    targetX = Math.max(0, x - 8);
+                else if (x + w > targetX + width)
+                    targetX = Math.max(0, Math.min(contentWidth - width, x + w - width + 8));
             }
 
             // a little room around the cards, for the selected one to swell into
@@ -657,14 +682,14 @@ PanelWindow {
                         readonly property bool sel: win.selWin === modelData.addr
                         width: 176
                         height: 116
-                        scale: sel ? 1.04 : cardHover.hovered ? 1.02 : 1
-                        Behavior on scale { Spring { speed: "fast" } }
+                        SpringValue { id: wcardS; target: wcard.sel ? 1.04 : cardHover.hovered ? 1.02 : 1; stiffness: 650; ratio: 0.78; Component.onCompleted: value = 1 }
+                        scale: wcardS.value
                         onSelChanged: if (sel) flick.reveal(x + 4, width)
                         HoverHandler { id: cardHover }
                         Rectangle {
                             anchors.fill: parent
                             radius: Motion.shapeLarge
-                            color: wcard.sel ? Colors.primary_container : cardHover.hovered ? Colors.surface_container_highest : Colors.surface_container_high
+                            color: wcard.sel ? Colors.primary_container : cardHover.hovered ? Qt.tint(Colors.surface_container_highest, Qt.alpha(Colors.on_surface, 0.08)) : Colors.surface_container_highest
                             Behavior on color { ColorFade {} }
                         }
                         ClippingRectangle {
@@ -731,14 +756,14 @@ PanelWindow {
                         readonly property bool sel: win.selWs === modelData.id
                         width: 188
                         height: 116
-                        scale: sel ? 1.04 : sHover.hovered ? 1.02 : 1
-                        Behavior on scale { Spring { speed: "fast" } }
+                        SpringValue { id: scardS; target: scard.sel ? 1.04 : sHover.hovered ? 1.02 : 1; stiffness: 650; ratio: 0.78; Component.onCompleted: value = 1 }
+                        scale: scardS.value
                         onSelChanged: if (sel) flick.reveal(x + 4, width)
                         HoverHandler { id: sHover }
                         Rectangle {
                             anchors.fill: parent
                             radius: Motion.shapeLarge
-                            color: scard.sel ? Colors.primary_container : sHover.hovered ? Colors.surface_container_highest : Colors.surface_container_high
+                            color: scard.sel ? Colors.primary_container : sHover.hovered ? Qt.tint(Colors.surface_container_highest, Qt.alpha(Colors.on_surface, 0.08)) : Colors.surface_container_highest
                             Behavior on color { ColorFade {} }
                         }
                         CaptureMap {
@@ -777,242 +802,115 @@ PanelWindow {
                 }
             }
         }
-
-        // more cards than fit: the edges fade out instead of cutting a card in half
-        Rectangle {
-            x: 8
-            y: 8
-            width: 44
-            height: parent.height - 16
-            opacity: flick.contentX > 2 ? 1 : 0
-            Behavior on opacity { Fade {} }
-            gradient: Gradient {
-                orientation: Gradient.Horizontal
-                GradientStop { position: 0; color: Colors.surface_container }
-                GradientStop { position: 1; color: Qt.alpha(Colors.surface_container, 0) }
-            }
-        }
-        Rectangle {
-            x: parent.width - 8 - width
-            y: 8
-            width: 44
-            height: parent.height - 16
-            opacity: flick.contentX < flick.contentWidth - flick.width - 2 ? 1 : 0
-            Behavior on opacity { Fade {} }
-            gradient: Gradient {
-                orientation: Gradient.Horizontal
-                GradientStop { position: 0; color: Qt.alpha(Colors.surface_container, 0) }
-                GradientStop { position: 1; color: Colors.surface_container }
-            }
-        }
     }
 
-    // ---- the toolbar ----
-    Elevation {
-        x: toolbar.x
-        y: toolbar.y
-        width: toolbar.width
-        height: toolbar.height
-        radius: toolbar.radius
-        level: 3
-        opacity: toolbar.opacity
-        scale: toolbar.scale
-    }
-    Rectangle {
+    // ---- the toolbar (Android 16 layout, docs/m3e/layout.md "Toolbar + FAB") ----
+    // a labelled Photo | Video mode switch on top; under it an icon-only floating toolbar (what to capture |
+    // pointer, delay, recording settings, help) with the shutter as a rounded-square FAB beside it.
+    // Every icon has a tooltip with its key; Esc cancels.
+    Item {
         id: toolbar
-        height: 72
-        // exactly as wide as its content: the parts whose width changes (the audio slot, the labels of the
-        // delay and audio buttons) ease on their own, and the pill follows them frame by frame
-        width: toolRow.implicitWidth + 32
-        radius: height / 2
-        color: Colors.surface_container_high
+        // the mode switch is left out of the height when it never shows, so nothing jumps as the pills leave
+        readonly property bool modesOn: !Capture.shareMode
+        width: Math.max(modesBar.width, toolsRow.width)
+        height: (modesOn ? 64 + 12 : 0) + 64
         x: (win.sw - width) / 2
-        readonly property real appear: win.active ? 1 : 0
-        property real shown: appear
-        Behavior on shown { Spring { speed: "default" } }
-        y: win.sh - height - 28 + (1 - shown) * 50
-        opacity: Math.max(0, Math.min(1, shown * 1.6))
-        scale: 0.94 + 0.06 * shown
-        transformOrigin: Item.Bottom
+        y: win.sh - height - 28
 
-        RowLayout {
-            id: toolRow
-            anchors.centerIn: parent
-            spacing: 14
-
-            // photo | video (neither when only choosing what to share, or a photo for Clawd)
-            Collapse {
-                horizontal: true
-                open: !Capture.shareMode && !Capture.photoOnly
-                Row {
-                    spacing: 2
-                    ConnectedButton {
-                        height: 44
-                        position: "first"
-                        icon: "photo_camera"
-                        text: "Photo"
-                        selected: !win.video
-                        onClicked: Capture.setMode("photo")
-                    }
-                    ConnectedButton {
-                        height: 44
-                        position: "last"
-                        icon: "videocam"
-                        text: "Video"
-                        selected: win.video
-                        onClicked: Capture.setMode("video")
-                    }
-                }
+        Toolbar {
+            id: modesBar
+            anchors.horizontalCenter: parent.horizontalCenter
+            // not when only choosing what to share
+            shown: win.active && toolbar.modesOn
+            ToolbarModes {
+                anchors.verticalCenter: parent.verticalCenter
+                current: win.video ? "video" : "photo"
+                modes: [{ key: "photo", text: "Photo", icon: "photo_camera" }, { key: "video", text: "Video", icon: "videocam" }]
+                onPicked: k => Capture.setMode(k)
             }
+        }
 
-            // what to capture: a pill slides between the four
-            Rectangle {
-                id: seg
-                Layout.preferredWidth: segRow.width + 8
-                Layout.preferredHeight: 48
-                radius: Motion.shapeFull
-                color: Colors.surface_container_highest
+        Row {
+            id: toolsRow
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.bottom: parent.bottom
+            spacing: 8
+            Toolbar {
+                anchors.verticalCenter: parent.verticalCenter
+                withFab: true
+                shown: win.active
                 // the portal cannot share a workspace
-                readonly property var items: [
-                    { k: "region", t: "Region", i: "crop_free", w: 112 },
-                    { k: "window", t: "Window", i: "web_asset", w: 114 },
-                    { k: "workspace", t: "Workspace", i: "view_carousel", w: 138 },
-                    { k: "screen", t: "Screen", i: "desktop_windows", w: 108 }
-                ].filter(x => !(Capture.shareMode && x.k === "workspace"))
-                readonly property int idx: Math.max(0, items.findIndex(x => x.k === win.target))
-                Rectangle {
-                    y: 4
-                    height: 40
-                    width: seg.items[seg.idx].w
-                    x: 4 + seg.items.slice(0, seg.idx).reduce((a, b) => a + b.w, 0)
-                    radius: Motion.shapeFull
-                    color: Colors.secondary_container
-                    Behavior on x { Spring { speed: "default" } }
-                    Behavior on width { Spring { speed: "default" } }
-                }
-                Row {
-                    id: segRow
-                    x: 4
-                    y: 4
-                    Repeater {
-                        model: seg.items
-                        delegate: Clickable {
-                            id: segBtn
-                            required property var modelData
-                            width: modelData.w
-                            height: 40
-                            restRadius: 20
-                            pressedRadius: 14
-                            onClicked: Capture.setTarget(modelData.k)
-                            Row {
-                                anchors.centerIn: parent
-                                spacing: 6
-                                Icon {
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    size: 20
-                                    name: segBtn.modelData.i
-                                    color: win.target === segBtn.modelData.k ? Colors.on_secondary_container : Colors.on_surface_variant
-                                }
-                                StyledText {
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    role: "labelLarge"
-                                    emphasized: true
-                                    color: win.target === segBtn.modelData.k ? Colors.on_secondary_container : Colors.on_surface_variant
-                                    text: segBtn.modelData.t
-                                }
-                            }
-                        }
+                Repeater {
+                    model: [["region", "crop_free", "Region", "1"], ["window", "select_window", "Window", "2"],
+                        ["workspace", "view_quilt", "Workspace", "3"], ["screen", "desktop_windows", "Screen", "4"]]
+                        .filter(x => !(Capture.shareMode && x[0] === "workspace"))
+                    IconButton {
+                        required property var modelData
+                        anchors.verticalCenter: parent ? parent.verticalCenter : undefined
+                        icon: modelData[1]
+                        checkable: true
+                        checked: win.target === modelData[0]
+                        style: checked ? "tonal" : "standard"
+                        checkedRadius: height / 2
+                        onClicked: Capture.setTarget(modelData[0])
+                        Tooltip { text: parent.modelData[2]; keys: parent.modelData[3] }
                     }
                 }
-            }
-
-            // pointer, delay, audio (not for a share: the portal takes none of them)
-            Collapse {
-              horizontal: true
-              open: !Capture.shareMode
-              Row {
-                spacing: 0
+                // pointer, delay, settings: not for a share (the portal takes none of them)
+                Item { visible: !Capture.shareMode; width: 8; height: 1 }
                 IconButton {
-                    anchors.verticalCenter: parent.verticalCenter
-                    icon: "mouse"
-                    style: "tonal"
-                    size: "xs"
+                    anchors.verticalCenter: parent ? parent.verticalCenter : undefined
+                    visible: !Capture.shareMode
+                    icon: "arrow_selector_tool"
                     checkable: true
                     checked: Capture.pointer
+                    style: checked ? "tonal" : "standard"
+                    checkedRadius: height / 2
                     onClicked: Capture.setPointer(!Capture.pointer)
+                    Tooltip { text: Capture.pointer ? "Pointer shown" : "Pointer hidden"; keys: "C" }
                 }
-                Item { width: 6; height: 1 }
-                // the label changes with the delay, so the button eases to its new width
-                Button {
-                    id: delayBtn
-                    anchors.verticalCenter: parent.verticalCenter
-                    size: "xs"
-                    style: "tonal"
-                    icon: "timer"
-                    text: Capture.delay === 0 ? "No delay" : Capture.delay + " s"
-                    property real eased: implicitWidth
-                    Behavior on eased { Spring { speed: "default" } }
-                    width: Math.max(0, eased)
+                IconButton {
+                    anchors.verticalCenter: parent ? parent.verticalCenter : undefined
+                    visible: !Capture.shareMode
+                    // the camera app's timer icons: off, 3, 5, 10
+                    icon: Capture.delay === 0 ? "timer_off" : Capture.delay === 3 ? "timer_3" : Capture.delay === 5 ? "timer_5" : Capture.delay === 10 ? "timer_10" : "timer"
+                    checkable: true
+                    checked: Capture.delay > 0
+                    style: checked ? "tonal" : "standard"
+                    checkedRadius: height / 2
                     onClicked: Capture.cycleDelay()
+                    Tooltip { text: Capture.delay ? "Delay " + Capture.delay + " s" : "No delay"; keys: "D" }
                 }
-                // only a recording has settings (size, sound, quality...). It is an icon button, like the pointer
-                // one, so the toolbar hardly grows (38 px, not 100): the slot widens a little and the button pops
-                // into it, nothing is wiped in by a clip and the Photo / Video buttons stay under the pointer
-                Item {
-                    id: audioSlot
-                    anchors.verticalCenter: parent.verticalCenter
-                    height: 32
-                    property real shown: win.video ? 38 : 0
-                    Behavior on shown { Spring { speed: "default" } }
-                    width: Math.max(0, shown)
-                    IconButton {
-                        id: audioBtn
-                        x: 6
-                        anchors.verticalCenter: parent.verticalCenter
-                        icon: "tune"
-                        style: "tonal"
-                        size: "xs"
-                        checkable: true
-                        checked: win.settingsOpen
-                        opacity: win.video ? 1 : 0
-                        Behavior on opacity { Fade {} }
-                        scale: win.video ? 1 : 0.3
-                        Behavior on scale { Spring { speed: "fast" } }
-                        onClicked: win.settingsOpen = !win.settingsOpen
-                    }
+                // only a recording has settings (size, sound, quality...); the pill springs to make room
+                IconButton {
+                    anchors.verticalCenter: parent ? parent.verticalCenter : undefined
+                    visible: win.video
+                    icon: "tune"
+                    checkable: true
+                    checked: win.settingsOpen
+                    style: checked ? "tonal" : "standard"
+                    checkedRadius: height / 2
+                    onClicked: win.settingsOpen = !win.settingsOpen
+                    Tooltip { text: "Recording settings"; keys: "S" }
                 }
-              }
-            }
-
-            // the shutter: always turning. A cookie for a photo, a boom (recording) for a video; it turns
-            // faster under the pointer and squeezes when pressed
-            ShapeBadge {
-                id: shutter
-                Layout.preferredWidth: 60
-                Layout.preferredHeight: 60
-                shapeRest: "cookie4"
-                shapeActive: "boom"
-                active: win.video
-                spinning: win.active
-                spinSpeed: shutterArea.containsMouse ? 70 : 22
-                color: win.video ? Colors.error : Colors.primary
-                badgeScale: shutterArea.pressed ? 0.88 : shutterArea.containsMouse ? 1.1 : 1
-                Icon {
-                    anchors.centerIn: parent
-                    size: 28
-                    name: Capture.shareMode ? "screen_share" : win.video ? "videocam" : "photo_camera"
-                    color: win.video ? Colors.on_error : Colors.on_primary
-                }
-                MouseArea {
-                    id: shutterArea
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: win.shoot()
+                IconButton {
+                    anchors.verticalCenter: parent ? parent.verticalCenter : undefined
+                    icon: "help"
+                    checkable: true
+                    checked: win.helpOpen
+                    style: checked ? "tonal" : "standard"
+                    checkedRadius: height / 2
+                    onClicked: win.helpOpen = !win.helpOpen
+                    Tooltip { text: "Keys"; keys: "H" }
                 }
             }
-            IconButton { icon: "close"; style: "tonal"; size: "xs"; onClicked: Capture.cancel() }
-            IconButton { icon: "help"; size: "xs"; checkable: true; checked: win.helpOpen; onClicked: win.helpOpen = !win.helpOpen }
+            Fab {
+                anchors.verticalCenter: parent.verticalCenter
+                shown: win.active
+                icon: Capture.shareMode ? "screen_share" : win.video ? "videocam" : "photo_camera"
+                onClicked: win.shoot()
+                Tooltip { text: Capture.shareMode ? "Share" : win.video ? "Record" : "Capture"; keys: "Enter" }
+            }
         }
     }
 
@@ -1052,10 +950,10 @@ PanelWindow {
         y: Math.max(12, toolbar.y - 12 - stripBox.shown * (stripBox.height + 12) - height)
         transformOrigin: Item.BottomRight
         opacity: win.helpOpen && win.active ? 1 : 0
-        scale: win.helpOpen && win.active ? 1 : 0.6
+        SpringValue { id: helpS; target: win.helpOpen && win.active ? 1 : 0.6; stiffness: 700; ratio: 0.78 }
+        scale: helpS.value
         visible: opacity > 0.02
         Behavior on opacity { Fade {} }
-        Behavior on scale { Spring { speed: "fast" } }
 
         ColumnLayout {
             id: helpCol

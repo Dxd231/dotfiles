@@ -3,12 +3,13 @@
 //! parts, no escaping; an empty list removes the attribute). So a tag name never holds a comma.
 //!
 //! "All files with this tag" comes from an index, not a search: the paths Files tagged itself plus one walk of
-//! $HOME (no dot folders, one disk, links not followed) each time the helper starts, kept in
+//! $HOME and the folders its top-level links point to (no dot folders, one disk per walk, deeper links not
+//! followed) each time the helper starts, kept in
 //! `<state>/files-tags.json`. Renames, moves, copies and the trash keep it in step (`moved`, `copied`); every
 //! read checks the file again, so a stale line only costs a lookup. The tag colours and names are Files' prefs
 //! (QML); this file only knows names.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::CString;
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
@@ -205,7 +206,7 @@ pub fn init(state: &Path, home: &Path, out: Out) -> Value {
             // a background chore: the lowest CPU priority for this thread only
             unsafe { libc::setpriority(libc::PRIO_PROCESS, libc::gettid() as libc::id_t, 19) };
             let found = scan(&home);
-            if merge_scan(&home, found) {
+            if merge_scan(found) {
                 out.send(json!({ "event": "tags" }));
             }
         });
@@ -213,12 +214,41 @@ pub fn init(state: &Path, home: &Path, out: Out) -> Value {
     counts()
 }
 
-/// Every tagged thing under `root`: no dot folders, one disk, links not followed.
+/// Every tagged thing under `root` and under the folders its top-level links point to (~/Documents on another
+/// disk), named by the link path as Files shows it: no dot names, one disk per walk, deeper links not followed,
+/// a folder reached twice walked once.
 pub fn scan(root: &Path) -> HashMap<String, Vec<String>> {
-    use std::os::unix::fs::MetadataExt;
+    let real_root = fs::canonicalize(root).ok();
+    let mut links: Vec<(PathBuf, PathBuf)> = fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_name().as_bytes().first() != Some(&b'.') && e.file_type().map(|t| t.is_symlink()).unwrap_or(false))
+        .filter_map(|e| {
+            let real = fs::canonicalize(e.path()).ok()?;
+            // a link into $HOME is walked there already; one above it (/) would walk the world
+            let near = real_root.as_ref().is_some_and(|r| real.starts_with(r) || r.starts_with(&real));
+            (real.is_dir() && !near).then(|| (e.path(), real))
+        })
+        .collect();
+    // the most specific target first, so ~/Documents names its files rather than ~/GAME_DISK/Documents
+    links.sort_by_key(|(_, real)| std::cmp::Reverse(real.components().count()));
+    let mut seen = HashSet::new();
     let mut found = HashMap::new();
-    let Ok(m) = fs::metadata(root) else { return found };
+    walk(root, &mut seen, &mut found);
+    for (link, _) in &links {
+        walk(link, &mut seen, &mut found);
+    }
+    found
+}
+
+fn walk(root: &Path, seen: &mut HashSet<(u64, u64)>, found: &mut HashMap<String, Vec<String>>) {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(m) = fs::metadata(root) else { return };
     let dev = m.dev();
+    if !seen.insert((dev, m.ino())) {
+        return;
+    }
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
         let Ok(rd) = fs::read_dir(&dir) else { continue };
@@ -235,22 +265,24 @@ pub fn scan(root: &Path) -> HashMap<String, Vec<String>> {
             if !t.is_empty() {
                 found.insert(p.to_string_lossy().into_owned(), t);
             }
-            if ft.is_dir() && e.metadata().map(|m| m.dev() == dev).unwrap_or(false) {
-                stack.push(p);
+            if ft.is_dir() {
+                if let Ok(m) = e.metadata() {
+                    if m.dev() == dev && seen.insert((dev, m.ino())) {
+                        stack.push(p);
+                    }
+                }
             }
         }
     }
-    found
 }
 
-/// What the walk saw replaces what the index had in the part it walked; true when that changed anything.
-fn merge_scan(root: &Path, found: HashMap<String, Vec<String>>) -> bool {
-    let prefix = format!("{}/", root.to_string_lossy());
-    let walked = |p: &str| p.strip_prefix(&prefix).map(|rest| !rest.split('/').any(|s| s.starts_with('.'))).unwrap_or(false);
+/// What the walk saw joins the index; a line the walk didn't see stays while its file still carries tags (it may
+/// sit where the walk doesn't go). True when that changed anything.
+fn merge_scan(found: HashMap<String, Vec<String>>) -> bool {
     with(|i| {
         let before = i.files.len();
         let mut changed = false;
-        i.files.retain(|p, _| !walked(p) || found.contains_key(p));
+        i.files.retain(|p, _| found.contains_key(p) || !read(Path::new(p)).is_empty());
         changed |= i.files.len() != before;
         for (p, t) in found {
             changed |= i.put(&p, &t);
@@ -464,7 +496,7 @@ mod tests {
         init(&state, &d.join("home"), Out::new());
         let found = scan(&d.join("home"));
         assert_eq!(found.len(), 1);
-        merge_scan(&d.join("home"), found);
+        merge_scan(found);
         assert_eq!(tagged("Work"), [b.clone()]);
 
         let r = add_remove(&[a.clone(), b.clone()], &["Red".into()], &["Work".into()]);
@@ -490,6 +522,23 @@ mod tests {
         let mut got = tagged("Red");
         got.sort();
         assert_eq!(got, [c.clone(), cp.clone(), b.clone()].iter().cloned().collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>());
+
+        // folders linked from the top of home are walked under the link's name, once
+        fs::create_dir_all(d.join("disk/Docs/deep")).unwrap();
+        let far = d.join("disk/Docs/deep/f.txt");
+        fs::write(&far, "x").unwrap();
+        write(&far, &["Far".into()]).unwrap();
+        std::os::unix::fs::symlink(d.join("disk/Docs"), d.join("home/Docs")).unwrap();
+        std::os::unix::fs::symlink(d.join("disk"), d.join("home/Disk")).unwrap();
+        std::os::unix::fs::symlink(&d, d.join("home/Up")).unwrap();
+        let found = scan(&d.join("home"));
+        let far_keys: Vec<&String> = found.iter().filter(|(_, t)| t.contains(&"Far".to_string())).map(|(p, _)| p).collect();
+        assert_eq!(far_keys, [&d.join("home/Docs/deep/f.txt").to_string_lossy().into_owned()]);
+        merge_scan(found);
+        assert_eq!(tagged("Far"), [d.join("home/Docs/deep/f.txt")]);
+        // a line the walk can't reach stays while its file still has the tag
+        assert!(!merge_scan(HashMap::new()));
+        assert_eq!(tagged("Far"), [d.join("home/Docs/deep/f.txt")]);
 
         // a file tagged behind our back loses the tag: the next read drops it from the index
         write(&b, &[]).unwrap();

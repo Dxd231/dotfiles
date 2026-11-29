@@ -57,10 +57,10 @@ Variants {
                 return;
             // a fresh card appears where it is; a chained one (next empty cell) springs over from the last
             if (card.opacity < 0.01) {
-                sx.jump(Desktop.assistRect.x - (modelData.x ?? 0));
-                sy.jump(Desktop.assistRect.y - (modelData.y ?? 0));
-                sw.jump(Desktop.assistRect.w);
-                sh.jump(Desktop.assistRect.h);
+                sx.instant = true; sx.instant = false;
+                sy.instant = true; sy.instant = false;
+                sw.instant = true; sw.instant = false;
+                sh.instant = true; sh.instant = false;
             }
             _read();
         }
@@ -154,6 +154,7 @@ Variants {
         }
         Rectangle {
             id: card
+            property int hoveredIndex: -1
             x: sx.value
             y: sy.value
             width: sw.value
@@ -193,6 +194,9 @@ Variants {
                     y: slot.y
                     width: slot.w
                     height: slot.h + win.labelH
+                    z: hover.containsMouse ? 1 : 0
+                    opacity: card.hoveredIndex >= 0 && card.hoveredIndex !== thumb.index ? 0.84 : 1
+                    Behavior on opacity { Fade {} }
 
                     Appear {
                         shown: win.shown
@@ -217,9 +221,9 @@ Variants {
                         id: frame
                         width: parent.width
                         height: thumb.slot.h
-                        radius: Motion.shapeLarge
+                        radius: Motion.shapeLarge + (Motion.shapeExtraLarge - Motion.shapeLarge) * lift.value
                         color: Colors.surface_container_highest
-                        scale: 1 + 0.03 * lift.value
+                        scale: 1 + 0.04 * lift.value
 
                         ScreencopyView {
                             id: view
@@ -279,7 +283,11 @@ Variants {
                         anchors.fill: parent
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
-                        onEntered: Desktop.assistPoke()
+                        onEntered: {
+                            card.hoveredIndex = thumb.index;
+                            Desktop.assistPoke();
+                        }
+                        onExited: if (card.hoveredIndex === thumb.index) card.hoveredIndex = -1
                         onClicked: Desktop.assistPick(thumb.modelData.addr)
                     }
                 }

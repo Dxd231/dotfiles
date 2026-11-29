@@ -1,7 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
-import QtQuick.Effects
 import qs
 import qs.Components
 import qs.Services
@@ -107,6 +106,7 @@ Item {
 
         // input chip showing the current offset; trailing ✕ resets it
         Chip {
+            id: offsetChip
             readonly property bool hasOffset: Math.abs(Lyrics.timingOffset) >= 0.05
             kind: "input"
             selected: true
@@ -116,10 +116,16 @@ Item {
             trailingIcon: "close"
             text: (Lyrics.timingOffset > 0 ? "+" : "") + Lyrics.timingOffset.toFixed(1) + "s"
             opacity: hasOffset ? 1 : 0
-            scale: hasOffset ? 1 : 0.8
+            SpringValue {
+                id: offsetScaleSv
+                target: offsetChip.hasOffset ? 1 : 0.8
+                stiffness: 450
+                ratio: 0.78
+                epsilon: 0.002
+            }
+            scale: offsetScaleSv.value
             visible: opacity > 0
             Behavior on opacity { Fade {} }
-            Behavior on scale { Spring {} }
             onClicked: Lyrics.nudgeOffset(0)
             onTrailingClicked: Lyrics.nudgeOffset(0)
         }
@@ -154,28 +160,6 @@ Item {
         visible: opacity > 0.01
         Behavior on opacity { Fade { speed: "default" } }
 
-        layer.enabled: true
-        layer.effect: MultiEffect {
-            maskEnabled: true
-            maskSpreadAtMin: 1.0
-            maskThresholdMin: 0.5
-            maskSource: fadeMask
-        }
-
-        Rectangle {
-            id: fadeMask
-            layer.enabled: true
-            visible: false
-            width: Math.max(1, listWrapper.width)
-            height: Math.max(1, listWrapper.height)
-            gradient: Gradient {
-                GradientStop { position: 0.0; color: "transparent" }
-                GradientStop { position: listWrapper.fadeAmount; color: "black" }
-                GradientStop { position: 1.0 - listWrapper.fadeAmount; color: "black" }
-                GradientStop { position: 1.0; color: "transparent" }
-            }
-        }
-
         ListView {
             id: lyricListView
             anchors.fill: parent
@@ -206,23 +190,69 @@ Item {
 
                 width: lyricListView.width
                 // a break only takes room while it is the current line
-                property real gapH: isCurrent ? 64 : 6
-                Behavior on gapH { Spring { speed: "default" } }
-                height: isGap ? gapH : lyricText.implicitHeight + 16
+                SpringValue {
+                    id: gapSpring
+                    target: lineDelegate.isCurrent ? 64 : 6
+                    stiffness: 380
+                    ratio: 0.85
+                    epsilon: 0.2
+                    instant: !lineDelegate.isGap
+                }
+                height: isGap ? Math.max(0, gapSpring.value) : lyricText.implicitHeight + 16
 
                 // lines rise into place one after another when a song's lyrics first appear
-                property real appear: 1
+                SpringValue {
+                    id: appearSpring
+                    target: 1
+                    stiffness: 380
+                    ratio: 0.8
+                    epsilon: 0.002
+                }
+                readonly property real appear: appearSpring.value
                 transform: Translate { y: (1 - lineDelegate.appear) * 26 }
-                SequentialAnimation {
-                    id: enterAnim
-                    PauseAnimation { duration: Math.min(Math.abs(lineDelegate.index - Math.max(0, Lyrics.activeIndex)), 7) * 55 }
-                    Spring { target: lineDelegate; property: "appear"; to: 1; speed: "default" }
+                Timer {
+                    id: enterDelay
+                    interval: Math.max(1, Math.min(Math.abs(lineDelegate.index - Math.max(0, Lyrics.activeIndex)), 7) * 50)
+                    onTriggered: appearSpring.target = 1
                 }
                 Component.onCompleted: {
                     if (root.entering) {
-                        appear = 0;
-                        enterAnim.start();
+                        appearSpring.jump(0);
+                        enterDelay.restart();
+                    } else {
+                        appearSpring.jump(1);
                     }
+                }
+
+                // Shader-free, gradient-free edge falloff: lines near top/bottom 16% gently recede
+                readonly property real edgeFade: {
+                    const vh = lyricListView.height;
+                    if (vh <= 0)
+                        return 1;
+                    const vy = y - lyricListView.contentY + height / 2;
+                    const band = vh * 0.16;
+                    const d = Math.min(vy, vh - vy);
+                    return Math.max(0.16, Math.min(1, d / band));
+                }
+
+                // 4 px pill accent bar beside the active lyric line
+                Rectangle {
+                    visible: !lineDelegate.isGap && activeBarSv.value > 0.02
+                    anchors.left: parent.left
+                    anchors.leftMargin: 2
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 4
+                    radius: 2
+                    color: root.accent
+                    SpringValue {
+                        id: activeBarSv
+                        target: lineDelegate.isCurrent ? 1 : 0
+                        stiffness: 520
+                        ratio: 0.76
+                        epsilon: 0.005
+                    }
+                    height: Math.max(4, Math.min(lyricText.implicitHeight, 44) * activeBarSv.value)
+                    opacity: activeBarSv.value * lineDelegate.edgeFade
                 }
 
                 // every line in one bold size; the current one at full strength, upcoming dimmed, past dimmer
@@ -231,20 +261,28 @@ Item {
                     visible: !lineDelegate.isGap
                     anchors.left: parent.left
                     anchors.right: parent.right
-                    anchors.leftMargin: 8
+                    anchors.leftMargin: 14
                     anchors.rightMargin: 8
                     anchors.verticalCenter: parent.verticalCenter
                     transformOrigin: Item.Left
-                    // landing on a line gives it a small pop (the fast spring overshoots)
-                    scale: lineDelegate.isCurrent ? 1 : 0.96
-                    Behavior on scale { Spring { speed: lineDelegate.isCurrent ? "fast" : "default" } }
+                    // landing on a line gives it a small pop (100 Hz SpringValue)
+                    SpringValue {
+                        id: lineScaleSpring
+                        target: lineDelegate.isCurrent ? 1 : 0.96
+                        stiffness: lineDelegate.isCurrent ? 800 : 380
+                        ratio: lineDelegate.isCurrent ? 0.65 : 0.85
+                        epsilon: 0.001
+                    }
+                    scale: lineScaleSpring.value
                     role: root.lineRole
                     emphasized: true
                     jp: true
                     wrapMode: Text.WordWrap
                     text: lineDelegate.isGap ? "" : lineDelegate.modelData.text
                     color: root.textColor
-                    opacity: (lineDelegate.isCurrent ? 1 : lineMouse.containsMouse ? 0.8 : lineDelegate.isPast ? 0.28 : 0.45) * Math.max(0, Math.min(1, lineDelegate.appear * 1.6))
+                    opacity: (lineDelegate.isCurrent ? 1 : lineMouse.containsMouse ? 0.84 : lineDelegate.isPast ? 0.30 : 0.48)
+                        * Math.max(0, Math.min(1, lineDelegate.appear * 1.6))
+                        * lineDelegate.edgeFade
                     Behavior on opacity { Fade { speed: "default" } }
                 }
 
@@ -252,7 +290,7 @@ Item {
                 WavyRing {
                     visible: lineDelegate.isGap && opacity > 0.01
                     anchors.left: parent.left
-                    anchors.leftMargin: 8
+                    anchors.leftMargin: 14
                     anchors.verticalCenter: parent.verticalCenter
                     width: 44
                     height: 44
@@ -264,9 +302,15 @@ Item {
                     activeColor: root.accent
                     trackColor: root.track
                     opacity: lineDelegate.isCurrent ? 1 : 0
-                    scale: lineDelegate.isCurrent ? 1 : 0.6
+                    SpringValue {
+                        id: ringScaleSpring
+                        target: lineDelegate.isCurrent ? 1 : 0.6
+                        stiffness: 380
+                        ratio: 0.8
+                        epsilon: 0.002
+                    }
+                    scale: ringScaleSpring.value
                     Behavior on opacity { Fade { speed: "default" } }
-                    Behavior on scale { Spring { speed: "default" } }
                 }
 
                 MouseArea {
@@ -287,6 +331,7 @@ Item {
 
     // ---- "back to current line" button, shown after manual scrolling ----
     Item {
+        id: syncWrap
         readonly property bool shouldShow: root.userScrolling && Lyrics.activeIndex >= 0
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.bottom: parent.bottom
@@ -295,10 +340,16 @@ Item {
         height: syncButton.height
         z: 20
         opacity: shouldShow ? 1 : 0
-        scale: shouldShow ? 1 : 0.85
+        SpringValue {
+            id: syncScaleSv
+            target: syncWrap.shouldShow ? 1 : 0.85
+            stiffness: 450
+            ratio: 0.78
+            epsilon: 0.002
+        }
+        scale: syncScaleSv.value
         visible: opacity > 0.01
         Behavior on opacity { Fade {} }
-        Behavior on scale { Spring {} }
 
         Elevation { anchors.fill: syncButton; radius: syncButton.radius; level: 3 }
         Button {

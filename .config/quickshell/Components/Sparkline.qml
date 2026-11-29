@@ -65,7 +65,7 @@ Item {
         Behavior on opacity { Fade {} }
         width: 12
         height: 12
-        radius: 6
+        radius: Motion.shapeFull
         color: root.color
         Behavior on color { ColorFade {} }
         x: root._p1.length ? root._p1[root._p1.length - 1].x - width / 2 : 0

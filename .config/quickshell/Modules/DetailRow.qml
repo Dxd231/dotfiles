@@ -66,7 +66,7 @@ Clickable {
     topRightRadius: topLeftRadius
     bottomLeftRadius: Math.max(0, _bottom)
     bottomRightRadius: bottomLeftRadius
-    color: highlighted ? Colors.secondary_container : Colors.surface_container_highest
+    color: highlighted ? Colors.secondary_container : Colors.surface
     contentColor: _fg
 
     ColumnLayout {

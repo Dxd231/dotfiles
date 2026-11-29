@@ -19,19 +19,17 @@ Item {
     property bool animate: true
     default property alias content: holder.data
 
-    // true: the reveal follows a frame-time spring (SpringValue) instead of SpringAnimation's fixed 16 ms steps,
-    // which judder on a 100 Hz screen. Same standard default spring (700 / 0.9).
-    property bool frameSpring: false
+    // kept for backwards compatibility; Collapse always uses the frame-time SpringValue (700 / 0.9)
+    property bool frameSpring: true
 
-    property real reveal: frameSpring ? fs.value : open ? 1 : 0
-    Behavior on reveal { enabled: c.animate && !c.frameSpring; Spring { speed: "default"; expressive: false } }
+    readonly property real reveal: fs.value
     SpringValue {
         id: fs
         target: c.open ? 1 : 0
         stiffness: 700
         ratio: 0.9
         epsilon: 0.002
-        instant: !c.frameSpring || !c.animate
+        instant: !c.animate
     }
     readonly property real _r: Math.max(0, Math.min(1, reveal))
     readonly property Item _child: holder.children.length > 0 ? holder.children[0] : null

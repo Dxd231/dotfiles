@@ -645,7 +645,7 @@ Scope {
         const g = dockMouseArea.mapFromItem(null, scenePos.x, scenePos.y)
         dockRoot.ghostX = g.x
         // the ghost stays inside the layer window (toolbar + margin + headroom)
-        dockRoot.ghostY = Math.max(-dockMouseArea.y + 24, Math.min(dockMouseArea.height - 28, g.y))
+        dockRoot.ghostY = Math.max(-dockMouseArea.y + 24, Math.min(dockMouseArea._visibleH - 28, g.y))
         const p = list.contentItem.mapFromItem(null, scenePos.x, scenePos.y)
         const t = toolbar.mapFromItem(null, scenePos.x, scenePos.y)
         const others = dockRoot.visiblePins().filter(q => q.id !== dockRoot.dragId).length
@@ -660,14 +660,22 @@ Scope {
         dockRoot.dragIndex = inPins ? slot : -1
     }
 
-    function dragEnd() {
-        console.log("DOCKDBG dragEnd", dockRoot.dragKey, dockRoot.dragIndex, dockRoot.dragOut)
+    // abort: the grab was canceled (the button may still be down), so nothing is committed
+    function dragEnd(abort) {
         if (dockRoot.dragKey === "") return
-        const kind = dockRoot.dragKind, id = dockRoot.dragId, raw = dockRoot.dragRaw
-        const idx = dockRoot.dragIndex, out = dockRoot.dragOut
+        // the order changes before the drag state clears, so the cells' offsets drop to 0 in the same frame as the
+        // rows jump to their new places, with the view transitions off
+        dockRoot.committing = true
+        commitDone.restart()
+        if (!abort)
+            dockRoot.dragCommit()
         dockRoot.dragKey = ""
         dockRoot.dragOut = false
         dockRoot.dragIndex = -1
+    }
+    function dragCommit() {
+        const kind = dockRoot.dragKind, id = dockRoot.dragId, raw = dockRoot.dragRaw
+        const idx = dockRoot.dragIndex, out = dockRoot.dragOut
         if (kind === "pin" && (out || idx < 0)) {
             dockRoot.unpin(id)
             return
@@ -735,13 +743,15 @@ Scope {
         return out
     }
 
-    function buildItems() {
+    // preview: the order the dock would have if the held item were dropped now (only for dragShifts; the model
+    // itself never changes during a drag)
+    function buildItems(preview) {
         dockRoot.itemsTick
         dockRoot.wsTick
         dockRoot.desktopEntriesTick
         // a running pin dragged among the open apps is laid out as unpinned (its own item, keyed as a pin, takes
-        // the app's place so the dragged delegate survives)
-        const unpinKey = dockRoot.dragKey !== "" && dockRoot.dragKind === "pin" && dockRoot.dragIndex < 0
+        // the app's place)
+        const unpinKey = preview && dockRoot.dragKey !== "" && dockRoot.dragKind === "pin" && dockRoot.dragIndex < 0
             && !dockRoot.dragOut ? dockRoot.dragKey : ""
         const pins = dockRoot.pinned.filter(p => "pin:" + p.id !== unpinKey)
         const pinIds = new Set(pins.map(p => p.id))
@@ -799,7 +809,7 @@ Scope {
         }
 
         // drag preview: move the dragged item to where it would land
-        if (dockRoot.dragKey !== "") {
+        if (preview && dockRoot.dragKey !== "") {
             const dk = dockRoot.dragKey
             const li = left.findIndex(x => x.key === dk)
             if (li !== -1 && dockRoot.dragIndex >= 0) {
@@ -837,7 +847,39 @@ Scope {
             out.push({ key: "stack", kind: "stack" })
         }
 
-        return dockRoot.keepItems(out)
+        return preview ? out : dockRoot.keepItems(out)
+    }
+
+    // ---- drag preview without touching the model: reordering ListView rows on every slot change stacked
+    // interrupted move/displaced transitions (cells stranded on top of each other, Qt docs "Handling Interrupted
+    // Animations") and made ScriptModel rewrite rows in place. Each cell slides by its offset to the previewed
+    // slot instead; the drop commits the order once with the view transitions off (`committing`).
+    property bool committing: false
+    Timer {
+        id: commitDone
+        interval: 120
+        onTriggered: dockRoot.committing = false
+    }
+    function itemWidth(it) {
+        return it.kind === "sep" ? 8 : dockRoot.dragOut && it.key === dockRoot.dragKey ? 0 : 56
+    }
+    function slotXs(arr) {
+        const m = {}
+        let x = 0
+        for (const it of arr) {
+            m[it.key] = x
+            x += dockRoot.itemWidth(it) + 4
+        }
+        return m
+    }
+    readonly property var dragShifts: {
+        if (dockRoot.dragKey === "")
+            return ({})
+        const now = dockRoot.slotXs(dockRoot.items), then = dockRoot.slotXs(dockRoot.buildItems(true))
+        const out = {}
+        for (const k in now)
+            out[k] = k in then ? then[k] - now[k] : 0
+        return out
     }
 
     // Quickshell 0.3.2's ScriptModel only matches rows by `key` while the objects are identical; a fresh object
@@ -1147,6 +1189,8 @@ Scope {
         id: realDock
         WlrLayershell.layer: WlrLayer.Top
         WlrLayershell.namespace: "quickshell:dock"
+        // away on a TV game's workspace (Modules/TvGameUnderlay)
+        visible: !Tv.gameWs
         WlrLayershell.keyboardFocus: WlrKeyboardFocus.OnDemand
         implicitHeight: dockRoot.dockHeight + dockRoot.bottomMargin + dockRoot.hoverHeadroom
         // no exclusive zone: one would also push every other layer surface (the desktop widgets) out of the
@@ -1194,14 +1238,22 @@ Scope {
 
         MouseArea {
             id: dockMouseArea
-            // Only as tall as the toolbar plus its margin: this item is the window's input
-            // mask, so anything taller would block clicks on the windows above the dock.
-            height: dockRoot.dockHeight + dockRoot.bottomMargin
+            // Extra bottom skirt so expressive upward overshoot never lifts the input mask off the bottom
+            // screen edge (which would otherwise drop containsMouse and bounce the dock in a loop).
+            readonly property real _skirt: 16
+            readonly property real _visibleH: dockRoot.dockHeight + dockRoot.bottomMargin
+            height: _visibleH + _skirt
             width: Math.max(toolbar.width + 48, 360)
             anchors.horizontalCenter: parent.horizontalCenter
-            // slides down out of the window when hidden, leaving a thin hover strip
-            y: realDock.implicitHeight - height + (dockRoot.shouldReveal ? 0 : dockRoot.hoverToReveal ? height - dockRoot.hoverRegionHeight : height + 1)
-            Behavior on y { Spring { speed: "default"; expressive: dockRoot.shouldReveal } }
+            // slides down out of the window when hidden, leaving a thin hover strip (100 Hz SpringValue)
+            readonly property real targetY: realDock.implicitHeight - _visibleH + (dockRoot.shouldReveal ? 0 : dockRoot.hoverToReveal ? _visibleH - dockRoot.hoverRegionHeight : _visibleH + 1)
+            SpringValue {
+                id: dockYSpring
+                target: dockMouseArea.targetY
+                stiffness: dockRoot.shouldReveal ? 380 : 700
+                ratio: dockRoot.shouldReveal ? 0.8 : 0.9
+            }
+            y: dockYSpring.value
             hoverEnabled: true
             onPressed: mouse => {
                 dockKeyHandler.forceActiveFocus();
@@ -1233,9 +1285,14 @@ Scope {
                 readonly property bool shown: dockRoot.dragKey !== ""
                 opacity: shown ? (dockRoot.dragOut ? 0.7 : 1) : 0
                 visible: opacity > 0
-                scale: !shown ? 0.8 : dockRoot.dragOut ? 0.7 : 1.15
+                SpringValue {
+                    id: ghostScaleSpring
+                    target: !dragGhost.shown ? 0.8 : dockRoot.dragOut ? 0.7 : 1.15
+                    stiffness: 800
+                    ratio: 0.6
+                }
+                scale: ghostScaleSpring.value
                 Behavior on opacity { Fade {} }
-                Behavior on scale { Spring { speed: "fast" } }
                 Image {
                     anchors.fill: parent
                     sourceSize: Qt.size(96, 96)
@@ -1249,8 +1306,13 @@ Scope {
                     height: 20
                     radius: Motion.shapeFull
                     color: Colors.error
-                    scale: dockRoot.dragOut ? 1 : 0
-                    Behavior on scale { Spring { speed: "fast" } }
+                    SpringValue {
+                        id: ghostRmSpring
+                        target: dockRoot.dragOut ? 1 : 0
+                        stiffness: 800
+                        ratio: 0.6
+                    }
+                    scale: ghostRmSpring.value
                     Icon {
                         anchors.centerIn: parent
                         name: "remove"
@@ -1275,12 +1337,26 @@ Scope {
                 Behavior on opacity { Fade {} }
                 anchors.horizontalCenter: parent.horizontalCenter
                 anchors.bottom: parent.bottom
-                anchors.bottomMargin: dockRoot.bottomMargin
-                width: Math.min(list.contentWidth + 16, 1880)
+                anchors.bottomMargin: dockRoot.bottomMargin + dockMouseArea._skirt
+                readonly property real targetW: Math.min(list.contentWidth + 16, 1880)
+                property bool _wSeeded: false
+                SpringValue {
+                    id: toolbarWSpring
+                    stiffness: 380
+                    ratio: 0.8
+                }
+                onTargetWChanged: {
+                    if (!_wSeeded && targetW > 16) {
+                        _wSeeded = true
+                        toolbarWSpring.jump(targetW)
+                    } else {
+                        toolbarWSpring.target = targetW
+                    }
+                }
+                width: Math.max(0, toolbarWSpring.value)
                 height: dockRoot.dockHeight
                 radius: height / 2
-                color: Colors.surface_container_high
-                Behavior on width { Spring { speed: "default" } }
+                color: Colors.surface_container
 
                 HoverHandler { id: dockHover }
 
@@ -1366,16 +1442,28 @@ Scope {
                         y: list.dotLine - height / 2
                         radius: height / 2
                         color: Colors.primary
-                        scale: list.focusShown ? 1 : 0
+                        SpringValue {
+                            id: blobScaleSpring
+                            target: list.focusShown ? 1 : 0
+                            stiffness: 380
+                            ratio: 0.8
+                        }
+                        scale: blobScaleSpring.value
                         opacity: list.focusShown ? 1 : 0
-                        Behavior on scale { Spring { speed: "default" } }
                         Behavior on opacity { Fade {} }
                     }
 
-                    move: Transition { Spring { properties: "x"; speed: "default" } }
-                    displaced: Transition { Spring { properties: "x"; speed: "default" } }
+                    // off for a drop: the cells already sit where the drop puts them (dragShifts)
+                    move: Transition {
+                        enabled: !dockRoot.committing
+                        NumberAnimation { properties: "x"; duration: Motion.expressiveDefaultSpatialDuration; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.expressiveDefaultSpatial }
+                    }
+                    displaced: Transition {
+                        enabled: !dockRoot.committing
+                        NumberAnimation { properties: "x"; duration: Motion.expressiveDefaultSpatialDuration; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.expressiveDefaultSpatial }
+                    }
                     add: Transition {
-                        Spring { property: "scale"; from: 0.5; to: 1; speed: "default" }
+                        NumberAnimation { property: "scale"; from: 0.5; to: 1; duration: Motion.expressiveDefaultSpatialDuration; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.expressiveDefaultSpatial }
                         Fade { property: "opacity"; from: 0; to: 1 }
                     }
 
@@ -1467,14 +1555,41 @@ Scope {
                                 AppBadges.clearNotes(badgeKeys);
                         }
                         onXChanged: if (activated) publish()
-                        Component.onDestruction: if (dockRoot.dragKey !== "") console.log("DOCKDBG destroyed", modelData.key, "while dragging", dockRoot.dragKey)
                         Component.onCompleted: if (activated) publish()
 
-                        // groups sit 16 px apart (4 + 8 + 4), no divider (m3e.md toolbar rule)
+                        // drag preview: slide to the slot this item would take if the held one were dropped now;
+                        // a drop snaps it back to 0 in the frame the rows take their new places (dragEnd)
+                        readonly property real dragShift: dockRoot.dragShifts[modelData.key] ?? 0
+                        onDragShiftChanged: {
+                            if (dockRoot.dragKey === "")
+                                shiftSpring.jump(0);
+                            else
+                                shiftSpring.target = dragShift;
+                        }
+                        SpringValue {
+                            id: shiftSpring
+                            stiffness: 700
+                            ratio: 0.85
+                        }
+                        transform: Translate { x: shiftSpring.value }
+
+                        // groups sit 16 px apart (4 + 8 + 4), no divider (m3e/layout.md toolbar rule)
                         readonly property bool dragged: dockRoot.dragKey !== "" && dockRoot.dragKey === String(modelData.key)
                         // a pin dragged up off the dock gives its slot back while it is held there
-                        width: isSep ? 8 : !visible || (dragged && dockRoot.dragOut) ? 0 : 56
-                        Behavior on width { enabled: cell.dragged; Spring { speed: "fast" } }
+                        readonly property real targetCellW: isSep ? 8 : !visible || (dragged && dockRoot.dragOut) ? 0 : 56
+                        SpringValue {
+                            id: cellWSpring
+                            stiffness: 800
+                            ratio: 0.6
+                            Component.onCompleted: jump(cell.targetCellW)
+                        }
+                        onTargetCellWChanged: {
+                            if (cell.dragged)
+                                cellWSpring.target = targetCellW
+                            else
+                                cellWSpring.jump(targetCellW)
+                        }
+                        width: Math.max(0, cellWSpring.value)
                         height: list.height
                         visible: isLauncher || isSep || isStack || (hasIcon && (isPin || isApp || dockRoot.isGenuineWindow(tl)))
 
@@ -1511,6 +1626,7 @@ Scope {
                                     dockRoot.toggleLauncher();
                                 }
                             }
+                            Tooltip { text: "App launcher"; keys: "Super" }
                         }
 
                         // app: focused app sits in a secondary-container (selected) shape
@@ -1531,6 +1647,7 @@ Scope {
                             // during a drag the icons slide under the held one and Qt still hovers them: no feedback
                             // on any of them, the ghost is the only thing that reacts
                             tactile: dockRoot.dragKey === ""
+                            hoverPlate: !cell.isStack
                             onClicked: mouse => {
                                 if (appButton.dragMoved)
                                     return;
@@ -1571,8 +1688,7 @@ Scope {
                                 function onPositionChanged(mouse) {
                                     if (!appButton.dragArmed)
                                         return;
-                                    const scene = appButton.mouseArea.mapToItem(null, mouse.x, mouse.y);
-                                    if (!appButton.dragMoved) {
+                                    const scene = appButton.mouseArea.mapToItem(null, mouse.x, mouse.y);                                    if (!appButton.dragMoved) {
                                         if (Math.hypot(mouse.x - appButton.pressPos.x, mouse.y - appButton.pressPos.y) < Qt.styleHints.startDragDistance)
                                             return;
                                         appButton.dragMoved = true;
@@ -1582,21 +1698,23 @@ Scope {
                                     dockRoot.dragMove(scene);
                                 }
                                 function onReleased(mouse) {
-                                    console.log("DOCKDBG released", cell.modelData.key, appButton.dragMoved);
                                     appButton.dragArmed = false;
                                     appButton.mouseArea.preventStealing = false;
                                     if (appButton.dragMoved)
-                                        dockRoot.dragEnd();
+                                        dockRoot.dragEnd(false);
                                 }
+                                // a stolen grab is not a drop: put everything back
                                 function onCanceled() {
-                                    console.log("DOCKDBG canceled", cell.modelData.key, appButton.dragMoved, dockRoot.dragIndex);
                                     appButton.dragArmed = false;
                                     appButton.mouseArea.preventStealing = false;
                                     if (appButton.dragMoved)
-                                        dockRoot.dragEnd();
+                                        dockRoot.dragEnd(true);
                                     appButton.dragMoved = false;
                                 }
                             }
+                            // the held icon stays hovered through the drag while the others' leaves clear
+                            // hoverIndex, so after a drop the icon under the pointer would get no wave until it moved
+                            onTactileChanged: if (tactile && hovered) list.hoverIndex = cell.index
 
                             // hover: a wave through the neighbours; the hovered icon grows and lifts most, and press
                             // squishes it flat before the overshooting spring throws it back
@@ -1613,15 +1731,25 @@ Scope {
                             }
                             onPressedChanged: if (pressed) dockWindowPicker.cancelPeek()
                             readonly property int hoverDist: list.hoverIndex < 0 || !tactile ? 99 : Math.abs(cell.index - list.hoverIndex)
-                            property real iconScale: (pressed && tactile ? 0.8 : hoverDist === 0 ? 1.25 : hoverDist === 1 ? 1.1 : hoverDist === 2 ? 1.03 : 1) * (cell.launching ? 0.75 : 1)
-                            property real lift: pressed && tactile ? 0 : hoverDist === 0 ? -8 : hoverDist === 1 ? -3 : 0
-                            Behavior on iconScale { Spring { speed: "fast" } }
-                            Behavior on lift { Spring { speed: "fast" } }
+                            SpringValue {
+                                id: iconScaleSpring
+                                target: (appButton.pressed && appButton.tactile ? 0.8 : appButton.hoverDist === 0 ? 1.25 : appButton.hoverDist === 1 ? 1.1 : appButton.hoverDist === 2 ? 1.03 : 1) * (cell.launching ? 0.75 : 1)
+                                stiffness: 800
+                                ratio: 0.6
+                            }
+                            SpringValue {
+                                id: liftSpring
+                                target: appButton.pressed && appButton.tactile ? 0 : appButton.hoverDist === 0 ? -8 : appButton.hoverDist === 1 ? -3 : 0
+                                stiffness: 800
+                                ratio: 0.6
+                            }
+                            readonly property real iconScale: iconScaleSpring.value
+                            readonly property real lift: liftSpring.value
 
-                            // urgent: gentle spring bounce + error badge
+                            // urgent: gentle spring bounce + error badge (CPU-gated on visible window)
                             property real bounce: 0
                             SequentialAnimation on bounce {
-                                running: cell.urgent
+                                running: cell.urgent && realDock.visible
                                 loops: Animation.Infinite
                                 onRunningChanged: if (!running) appButton.bounce = 0
                                 NumberAnimation { to: -6; duration: Motion.expressiveFastSpatialDuration; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.expressiveFastSpatial }
@@ -1652,9 +1780,14 @@ Scope {
                                 color: Colors.primary_container
                                 opacity: cell.launching ? 1 : 0
                                 visible: opacity > 0
-                                scale: cell.launching ? 1 : 0.5
+                                SpringValue {
+                                    id: launchScaleSpring
+                                    target: cell.launching ? 1 : 0.5
+                                    stiffness: 380
+                                    ratio: 0.8
+                                }
+                                scale: launchScaleSpring.value
                                 Behavior on opacity { Fade {} }
-                                Behavior on scale { Spring { speed: "default" } }
                             }
 
                             Image {
@@ -1669,18 +1802,25 @@ Scope {
                                 fillMode: Image.PreserveAspectFit
                                 source: cell.iconSource
 
-                                // Downloads stack: a tonal tile with the download glyph; the newest file shows through when
-                                // it is a picture, cross-fading as new ones land
-                                ClippingRectangle {
+                                // Downloads stack: a tonal circle with the download glyph; the newest file shows through when it
+                                // is a picture, cross-fading as new ones land
+                                ShapeIcon {
+                                    id: stackFan
                                     visible: cell.isStack
                                     anchors.fill: parent
-                                    radius: Motion.shapeMedium
-                                    color: Colors.secondary_container
+                                    // shape = state, never hover (docs/m3e/components.md, cards): open = a fan whose square corner
+                                    // (bottom-right at -90) is where the grid grows from; unseen arrivals = a still soft burst
+                                    shape: dockWindowPicker.isOpen && dockWindowPicker.mode === "stack" ? "fan" : Downloads.unseen ? "softBurst" : "circle"
+                                    turn: -90
+                                    color: Downloads.unseen ? Colors.primary_container : Colors.secondary_container
+                                    Behavior on color { ColorFade {} }
                                     Icon {
-                                        anchors.centerIn: parent
+                                        x: stackFan.middle.x - size / 2
+                                        y: stackFan.middle.y - size / 2
                                         name: "download"
                                         size: 24
-                                        color: Colors.on_secondary_container
+                                        color: Downloads.unseen ? Colors.on_primary_container : Colors.on_secondary_container
+                                        Behavior on color { ColorFade {} }
                                     }
                                     Image {
                                         id: stackPic
@@ -1693,17 +1833,11 @@ Scope {
                                         opacity: status === Image.Ready ? 1 : 0
                                         Behavior on opacity { Fade {} }
                                     }
-                                }
-                                // something arrived since the stack was last opened
-                                Badge {
-                                    opacity: cell.isStack && Downloads.unseen ? 1 : 0
-                                    visible: opacity > 0
-                                    scale: cell.isStack && Downloads.unseen ? 1 : 0.5
-                                    Behavior on opacity { Fade {} }
-                                    Behavior on scale { Spring { speed: "fast" } }
-                                    color: Colors.primary
-                                    x: appIcon.width - 6
-                                    y: -2
+                                    // hover: the plain state layer, cropped to the shape (the cell's own plate is off)
+                                    StateLayer {
+                                        tint: Downloads.unseen ? Colors.on_primary_container : Colors.on_secondary_container
+                                        hovered: appButton.hovered && appButton.tactile
+                                    }
                                 }
                                 // child of the icon so it grows and lifts with it
                                 Badge {
@@ -1715,6 +1849,7 @@ Scope {
                                 }
                                 // unread count: springs in from half size, the pill widens as the digits grow
                                 Badge {
+                                    id: unreadBadge
                                     readonly property int n: cell.badge.count
                                     property int shown: 0
                                     onNChanged: if (n > 0) shown = n
@@ -1722,15 +1857,21 @@ Scope {
                                     text: shown > 99 ? "99+" : String(shown)
                                     opacity: n > 0 ? 1 : 0
                                     visible: opacity > 0
-                                    scale: n > 0 ? 1 : 0.5
+                                    SpringValue {
+                                        id: unreadScaleSpring
+                                        target: unreadBadge.n > 0 ? 1 : 0.5
+                                        stiffness: 800
+                                        ratio: 0.6
+                                    }
+                                    scale: unreadScaleSpring.value
                                     Behavior on opacity { Fade {} }
-                                    Behavior on scale { Spring { speed: "fast" } }
                                     x: appIcon.width - width / 2 - 4
                                     y: -5
                                 }
                                 // progress the app reports (a download, a transfer), on a small pill across the icon's foot;
                                 // on the Downloads stack, a stepping strip while a download arrives (browsers report no total)
                                 Rectangle {
+                                    id: progressPill
                                     readonly property bool arriving: cell.isStack && Downloads.receiving
                                     readonly property real p: arriving ? 0 : cell.badge.progress
                                     property real shownP: 0
@@ -1743,9 +1884,14 @@ Scope {
                                     color: Colors.surface_container_high
                                     opacity: p >= 0 ? 1 : 0
                                     visible: opacity > 0
-                                    scale: p >= 0 ? 1 : 0.6
+                                    SpringValue {
+                                        id: progressScaleSpring
+                                        target: progressPill.p >= 0 ? 1 : 0.6
+                                        stiffness: 800
+                                        ratio: 0.6
+                                    }
+                                    scale: progressScaleSpring.value
                                     Behavior on opacity { Fade {} }
-                                    Behavior on scale { Spring { speed: "fast" } }
                                     LinearProgress {
                                         anchors.centerIn: parent
                                         width: parent.width - 6
@@ -1769,9 +1915,14 @@ Scope {
                                 color: Colors.on_surface_variant
                                 readonly property bool allMinimized: cell.running && cell.wins.every(w => Desktop.isMinimized(w?.address))
                                 opacity: !cell.running || cell.activated ? 0 : allMinimized ? 0.38 : 1
-                                scale: cell.running && !cell.activated ? 1 : 0
+                                SpringValue {
+                                    id: runDotSpring
+                                    target: cell.running && !cell.activated ? 1 : 0
+                                    stiffness: 800
+                                    ratio: 0.6
+                                }
+                                scale: runDotSpring.value
                                 Behavior on opacity { Fade {} }
-                                Behavior on scale { Spring { speed: "fast" } }
                             }
 
                             // M3 plain tooltip; single-window icons peek instead (the peek card carries the title)

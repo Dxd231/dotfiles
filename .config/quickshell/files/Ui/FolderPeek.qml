@@ -66,6 +66,7 @@ Item {
                     StyledText {
                         anchors.centerIn: parent
                         role: "titleMedium"
+                        preset: "clock"
                         emphasized: true
                         color: Colors.on_surface_variant
                         text: "+" + (peek.count - peek._cells + 1)

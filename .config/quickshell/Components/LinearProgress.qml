@@ -66,7 +66,7 @@ Item {
             anchors.verticalCenter: parent.verticalCenter
             width: 4
             height: 4
-            radius: 2
+            radius: Motion.shapeFull
             anchors.rightMargin: (progress.thickness - 4) / 2
             color: progress.activeColor
         }

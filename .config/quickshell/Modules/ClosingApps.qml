@@ -7,28 +7,58 @@ import qs
 import qs.Components
 import qs.Services
 
-// The shutdown screen. While Power waits for windows to close: a card on the Top layer (the apps' own save
-// prompts stay usable around it) over a wallpaper tint on the Bottom layer, which lies under every window.
-// Once they are all gone: a full-screen goodbye, then the command runs.
+// The shutdown screen. While Power waits for windows to close: a role-tinted cinema card on the Top layer
+// (the apps' own save prompts stay usable around it) over a flat tonal tint on the Bottom layer, which lies
+// under every window. Once they are all gone: a full-screen role-tinted goodbye veil, then the command runs.
 Scope {
     id: root
 
     readonly property int maxRows: 6
     readonly property var info: Power.labels[Power.kind] || Power.labels.poweroff
-    readonly property string role: Power.kind === "poweroff" ? "error" : Power.kind === "logout" ? "tertiary" : "primary"
-    readonly property color heroColor: role === "error" ? Colors.error_container : role === "tertiary" ? Colors.tertiary_container : Colors.primary_container
-    readonly property color onHero: role === "error" ? Colors.on_error_container : role === "tertiary" ? Colors.on_tertiary_container : Colors.on_primary_container
-    readonly property color fullColor: role === "error" ? Colors.error : role === "tertiary" ? Colors.tertiary : Colors.primary
-    readonly property color onFull: role === "error" ? Colors.on_error : role === "tertiary" ? Colors.on_tertiary : Colors.on_primary
-    // the same shapes the power menu gives these actions
-    readonly property var heroShape: Power.kind === "poweroff" ? "softBurst" : Power.kind === "logout" ? "sunny" : "cookie9"
+    // exact role & shape parity with PowerMenu.qml so the handoff is seamless
+    readonly property string role: Power.kind === "poweroff"
+        ? "error"
+        : Power.kind === "reboot" && Power.rebootPending
+            ? "attention"
+            : "tertiary"
+    readonly property color heroColor: role === "error"
+        ? Colors.error_container
+        : role === "attention"
+            ? Colors.primary_container
+            : Colors.tertiary_container
+    readonly property color onHero: role === "error"
+        ? Colors.on_error_container
+        : role === "attention"
+            ? Colors.on_primary_container
+            : Colors.on_tertiary_container
+    readonly property color fullColor: role === "error"
+        ? Colors.error
+        : role === "attention"
+            ? Colors.primary
+            : Colors.tertiary
+    readonly property color onFull: role === "error"
+        ? Colors.on_error
+        : role === "attention"
+            ? Colors.on_primary
+            : Colors.on_tertiary
+    readonly property var heroShape: Power.kind === "poweroff"
+        ? "boom"
+        : Power.kind === "logout"
+            ? "clover4"
+            : "sunny"
+    readonly property string eyebrow: Power.kind === "poweroff"
+        ? "POWER OFF"
+        : Power.kind === "logout"
+            ? "SESSION"
+            : Power.rebootPending ? "UPDATES READY" : "SYSTEM"
+
     readonly property bool closing: Power.phase === "closing"
     readonly property bool leaving: Power.phase === "leaving"
 
     property real spin: 0
     FrameAnimation {
         running: Power.closing
-        onTriggered: root.spin = (root.spin + frameTime * (root.leaving ? 40 : 14)) % 360
+        onTriggered: root.spin = (root.spin + frameTime * (root.leaving ? 48 : 16)) % 360
     }
 
     // rows: the windows being closed, kept a moment after they vanish so each can tick off and collapse
@@ -77,14 +107,17 @@ Scope {
     }
 
     // the hero gives a short jolt when a window starts waiting for the user
-    property real wob: 1
-    SequentialAnimation {
+    readonly property real wob: wobble.value
+    SpringValue {
         id: wobble
-        NumberAnimation { target: root; property: "wob"; to: 1.14; duration: 100; easing.type: Easing.OutQuad }
-        NumberAnimation { target: root; property: "wob"; to: 1; duration: 600; easing.type: Easing.OutElastic }
+        target: 1
+        stiffness: 600
+        ratio: 0.3
+        // a push that peaks about 14% over rest
+        function restart() { fling(1, 0.16 * Math.sqrt(stiffness)); }
     }
 
-    // ---- wallpaper tint, under all windows ----
+    // ---- flat tonal scrim, under all windows ----
     Variants {
         model: Quickshell.screens
         PanelWindow {
@@ -100,14 +133,14 @@ Scope {
             Rectangle {
                 id: tint
                 anchors.fill: parent
-                color: Qt.alpha(Colors.scrim, 0.55)
+                color: Qt.alpha(Colors.surface_container_lowest, 0.72)
                 opacity: root.closing ? 1 : 0
                 Behavior on opacity { Fade { speed: "slow" } }
             }
         }
     }
 
-    // ---- the card ----
+    // ---- cinema closing card (Top layer so save prompts remain usable around it) ----
     PanelWindow {
         id: cardWindow
         WlrLayershell.namespace: "quickshell:closing_apps"
@@ -116,8 +149,8 @@ Scope {
         exclusiveZone: 0
         visible: root.closing || card.opacity > 0
         // fixed size: the card's height springs, and resizing the layer surface every frame is what jerks
-        implicitWidth: card.width + 48
-        implicitHeight: 780
+        implicitWidth: card.width + 64
+        implicitHeight: 820
         mask: Region { item: card }
         color: "transparent"
 
@@ -125,6 +158,28 @@ Scope {
             anchors.fill: parent
             focus: root.closing
             Keys.onEscapePressed: Power.cancel()
+        }
+
+        SpringValue {
+            id: cardScale
+            target: root.closing ? 1 : root.leaving ? 1.06 : 0.92
+            stiffness: 380
+            ratio: 0.78
+            epsilon: 0.001
+        }
+        SpringValue {
+            id: cardHeight
+            target: col.implicitHeight + 64
+            stiffness: 420
+            ratio: 0.82
+            epsilon: 0.5
+        }
+        SpringValue {
+            id: heroScale
+            target: root.closing ? 1 : 1.08
+            stiffness: 380
+            ratio: 0.78
+            epsilon: 0.001
         }
 
         Elevation {
@@ -138,33 +193,32 @@ Scope {
         Rectangle {
             id: card
             anchors.centerIn: parent
-            width: 440
-            height: col.implicitHeight + 48
-            radius: Motion.shapeExtraLarge
+            width: 520
+            height: Math.max(240, cardHeight.value)
+            radius: Motion.shapeExtraExtraLarge
             color: Colors.surface_container_high
+            Behavior on color { ColorFade {} }
             opacity: root.closing ? 1 : 0
-            // under the goodbye bloom it swells a little instead of shrinking away
-            scale: root.closing ? 1 : root.leaving ? 1.06 : 0.9
+            scale: cardScale.value
             Behavior on opacity { Fade { speed: "default" } }
-            Behavior on scale { Spring { speed: "default" } }
-            Behavior on height { Spring { speed: "default" } }
+
+            MouseArea { anchors.fill: parent }
 
             ColumnLayout {
                 id: col
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.top: parent.top
-                anchors.margins: 24
-                spacing: 6
+                anchors.margins: 32
+                spacing: 8
 
-                // hero: the action's own shape, turning, holding its icon
+                // Spinning MorphShape in the action's paired container role (matches PowerMenu handoff)
                 Item {
                     Layout.alignment: Qt.AlignHCenter
-                    implicitWidth: 132
-                    implicitHeight: 132
-                    // the power menu's hero hands over at this size, so it only settles a touch
-                    scale: (root.closing ? 1 : 1.08) * root.wob
-                    Behavior on scale { Spring { speed: "default" } }
+                    implicitWidth: 152
+                    implicitHeight: 152
+                    scale: heroScale.value * root.wob
+
                     MorphShape {
                         anchors.fill: parent
                         shape: root.heroShape
@@ -176,20 +230,44 @@ Scope {
                     Icon {
                         anchors.centerIn: parent
                         name: root.info.icon
-                        size: 52
+                        size: Math.min(58, Math.round(Shapes.glyphMax(root.heroShape, 152)))
                         color: root.onHero
+                        Behavior on color { ColorFade {} }
+                    }
+                }
+
+                // Category eyebrow pill
+                Rectangle {
+                    Layout.alignment: Qt.AlignHCenter
+                    Layout.topMargin: 8
+                    implicitWidth: eyeLabel.implicitWidth + 24
+                    implicitHeight: 28
+                    radius: Motion.shapeFull
+                    color: root.heroColor
+                    Behavior on color { ColorFade {} }
+                    Appear { shown: root.closing; delay: 40; lift: 6 }
+
+                    StyledText {
+                        id: eyeLabel
+                        anchors.centerIn: parent
+                        role: "labelMedium"
+                        emphasized: true
+                        preset: "eyebrow"
+                        color: root.onHero
+                        text: root.eyebrow
                     }
                 }
 
                 StyledText {
                     Layout.alignment: Qt.AlignHCenter
-                    Layout.topMargin: 10
-                    role: "displaySmall"
+                    role: "displayMedium"
                     emphasized: true
+                    preset: "hero"
                     color: Colors.on_surface
                     text: root.info.title
-                    Appear { shown: root.closing; delay: 60 }
+                    Appear { shown: root.closing; delay: 70; lift: 8 }
                 }
+
                 // the line cross-fades (and lifts a little) when its words change
                 StyledText {
                     id: reasonText
@@ -197,7 +275,7 @@ Scope {
                     Layout.fillWidth: true
                     horizontalAlignment: Text.AlignHCenter
                     wrapMode: Text.Wrap
-                    role: "bodyLarge"
+                    role: "titleMedium"
                     color: Colors.on_surface_variant
                     text: wanted
                     transform: Translate { y: (1 - reasonText.opacity) * 6 }
@@ -209,16 +287,17 @@ Scope {
                     }
                     SequentialAnimation {
                         id: swap
-                        NumberAnimation { target: reasonText; property: "opacity"; to: 0; duration: 100; easing.type: Easing.InQuad }
+                        Fade { target: reasonText; property: "opacity"; to: 0 }
                         ScriptAction { script: reasonText.text = reasonText.wanted }
-                        NumberAnimation { target: reasonText; property: "opacity"; to: 1; duration: 240; easing.type: Easing.OutQuad }
+                        Fade { target: reasonText; property: "opacity"; to: 1; speed: "default" }
                     }
                 }
 
                 WavyProgress {
                     Layout.fillWidth: true
-                    Layout.topMargin: 14
-                    Layout.bottomMargin: 6
+                    Layout.topMargin: 12
+                    Layout.bottomMargin: 8
+                    thickness: 7
                     value: Power.progress
                     waving: root.closing
                     activeColor: root.fullColor
@@ -226,131 +305,226 @@ Scope {
                     Appear { shown: root.closing; delay: 110; lift: 6 }
                 }
 
-                // the windows still being asked
-                ColumnLayout {
+                // Sculpted tonal well for the windows still being asked
+                Rectangle {
+                    visible: root.rows.length > 0
                     Layout.fillWidth: true
-                    spacing: 0
-                    Appear { visible: false; shown: root.closing; delay: 150; lift: 10 }
-                    Repeater {
-                        model: ScriptModel { values: root.rows.slice(0, root.maxRows); objectProp: "t" }
-                        delegate: Item {
-                            id: row
-                            required property var modelData
-                            Layout.fillWidth: true
-                            // 1 -> 0 once the window is gone: the row ticks off, then collapses
-                            property real alive: modelData.gone ? 0 : 1
-                            Behavior on alive { Spring { speed: "default" } }
-                            implicitHeight: Math.max(0, 44 * alive)
-                            opacity: Math.max(0, Math.min(1, alive * 2 - 0.3))
-                            clip: true
+                    implicitHeight: rowsCol.implicitHeight + 20
+                    radius: Motion.shapeExtraLarge
+                    color: Colors.surface_container
+                    clip: true
+                    Appear { shown: root.closing; delay: 140; lift: 10 }
 
-                            RowLayout {
-                                anchors.left: parent.left
-                                anchors.right: parent.right
-                                anchors.verticalCenter: parent.verticalCenter
-                                height: 44
-                                spacing: 12
-                                Item {
-                                    Layout.preferredWidth: 28
-                                    Layout.preferredHeight: 28
-                                    Image {
-                                        anchors.fill: parent
-                                        opacity: row.modelData.icon !== "" && !row.modelData.gone ? 1 : 0
-                                        visible: opacity > 0
-                                        Behavior on opacity { Fade {} }
-                                        source: row.modelData.icon
-                                        sourceSize: Qt.size(56, 56)
-                                        fillMode: Image.PreserveAspectFit
-                                        asynchronous: true
-                                    }
-                                    Icon {
-                                        anchors.centerIn: parent
-                                        opacity: row.modelData.icon === "" || row.modelData.gone ? 1 : 0
-                                        scale: row.modelData.gone ? 1 : 0.9
-                                        visible: opacity > 0
-                                        Behavior on opacity { Fade {} }
-                                        Behavior on scale { Spring { speed: "fast" } }
-                                        name: row.modelData.gone ? "check_circle" : "web_asset"
-                                        size: 24
-                                        color: row.modelData.gone ? root.fullColor : Colors.on_surface_variant
-                                    }
+                    ColumnLayout {
+                        id: rowsCol
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.top: parent.top
+                        anchors.leftMargin: 16
+                        anchors.rightMargin: 16
+                        anchors.topMargin: 10
+                        spacing: 0
+
+                        Repeater {
+                            model: ScriptModel { values: root.rows.slice(0, root.maxRows); objectProp: "t" }
+                            delegate: Item {
+                                id: row
+                                required property var modelData
+                                Layout.fillWidth: true
+                                // 1 -> 0 once the window is gone: the row ticks off, then collapses
+                                SpringValue {
+                                    id: aliveSpring
+                                    target: row.modelData.gone ? 0 : 1
+                                    stiffness: 420
+                                    ratio: 0.82
+                                    epsilon: 0.005
                                 }
-                                ColumnLayout {
-                                    Layout.fillWidth: true
-                                    spacing: 0
-                                    StyledText {
-                                        Layout.fillWidth: true
-                                        role: "bodyLarge"
-                                        color: Colors.on_surface
-                                        elide: Text.ElideRight
-                                        text: row.modelData.name
+                                readonly property real alive: aliveSpring.value
+                                implicitHeight: Math.max(0, 48 * alive)
+                                opacity: Math.max(0, Math.min(1, alive * 2 - 0.3))
+                                clip: true
+
+                                RowLayout {
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    height: 48
+                                    spacing: 12
+
+                                    Item {
+                                        Layout.preferredWidth: 32
+                                        Layout.preferredHeight: 32
+                                        Image {
+                                            anchors.fill: parent
+                                            opacity: row.modelData.icon !== "" && !row.modelData.gone ? 1 : 0
+                                            visible: opacity > 0
+                                            Behavior on opacity { Fade {} }
+                                            source: row.modelData.icon
+                                            sourceSize: Qt.size(64, 64)
+                                            fillMode: Image.PreserveAspectFit
+                                            asynchronous: true
+                                        }
+                                        Icon {
+                                            anchors.centerIn: parent
+                                            opacity: row.modelData.icon === "" || row.modelData.gone ? 1 : 0
+                                            scale: row.modelData.gone ? 1 : 0.9
+                                            visible: opacity > 0
+                                            Behavior on opacity { Fade {} }
+                                            Behavior on scale { Spring { speed: "fast" } }
+                                            name: row.modelData.gone ? "check_circle" : "web_asset"
+                                            size: 24
+                                            color: row.modelData.gone ? root.fullColor : Colors.on_surface_variant
+                                        }
                                     }
-                                    StyledText {
+
+                                    ColumnLayout {
                                         Layout.fillWidth: true
-                                        visible: row.modelData.title !== "" && row.modelData.title !== row.modelData.name
-                                        role: "bodySmall"
-                                        color: Colors.on_surface_variant
-                                        elide: Text.ElideRight
-                                        text: row.modelData.title
+                                        spacing: 0
+                                        StyledText {
+                                            Layout.fillWidth: true
+                                            role: "titleSmall"
+                                            emphasized: true
+                                            color: Colors.on_surface
+                                            elide: Text.ElideRight
+                                            text: row.modelData.name
+                                        }
+                                        StyledText {
+                                            Layout.fillWidth: true
+                                            visible: row.modelData.title !== "" && row.modelData.title !== row.modelData.name
+                                            role: "bodySmall"
+                                            color: Colors.on_surface_variant
+                                            elide: Text.ElideRight
+                                            text: row.modelData.title
+                                        }
                                     }
-                                }
-                                // still open well after being asked: it is waiting on its user
-                                Rectangle {
-                                    readonly property bool on: Power.stuck && !row.modelData.gone
-                                    visible: opacity > 0
-                                    opacity: on ? 1 : 0
-                                    scale: on ? 1 : 0.6
-                                    Behavior on opacity { Fade { speed: "default" } }
-                                    Behavior on scale { Spring { speed: "default" } }
-                                    implicitWidth: waitLabel.implicitWidth + 20
-                                    implicitHeight: 26
-                                    radius: Motion.shapeMedium
-                                    color: Colors.secondary_container
-                                    StyledText {
-                                        id: waitLabel
-                                        anchors.centerIn: parent
-                                        role: "labelMedium"
-                                        color: Colors.on_secondary_container
-                                        text: "Waiting for you"
+
+                                    // still open well after being asked: it is waiting on its user
+                                    Rectangle {
+                                        readonly property bool on: Power.stuck && !row.modelData.gone
+                                        visible: opacity > 0
+                                        opacity: on ? 1 : 0
+                                        scale: on ? 1 : 0.6
+                                        Behavior on opacity { Fade { speed: "default" } }
+                                        Behavior on scale { Spring { speed: "default" } }
+                                        implicitWidth: waitLabel.implicitWidth + 22
+                                        implicitHeight: 28
+                                        radius: Motion.shapeFull
+                                        color: root.heroColor
+                                        StyledText {
+                                            id: waitLabel
+                                            anchors.centerIn: parent
+                                            role: "labelMedium"
+                                            emphasized: true
+                                            color: root.onHero
+                                            text: "Waiting for you"
+                                        }
                                     }
                                 }
                             }
                         }
-                    }
-                    Collapse {
-                        open: root.rows.length > root.maxRows
-                        Layout.topMargin: 4
-                        StyledText {
-                            role: "bodySmall"
-                            color: Colors.on_surface_variant
-                            text: "+" + Math.max(0, root.rows.length - root.maxRows) + " more"
+
+                        Collapse {
+                            open: root.rows.length > root.maxRows
+                            Layout.topMargin: 4
+                            StyledText {
+                                role: "labelMedium"
+                                color: Colors.on_surface_variant
+                                text: "+" + Math.max(0, root.rows.length - root.maxRows) + " more"
+                            }
                         }
                     }
                 }
 
+                // Footer action pills (Cancel tonal + Force role container CTA)
                 RowLayout {
                     Layout.fillWidth: true
-                    Layout.topMargin: 14
-                    spacing: 8
-                    Appear { visible: false; shown: root.closing; delay: 190; lift: 8 }
+                    Layout.topMargin: 12
+                    spacing: 12
+                    Appear { visible: false; shown: root.closing; delay: 180; lift: 8 }
+
                     Item { Layout.fillWidth: true }
-                    Button {
-                        style: "text"
-                        text: "Cancel"
-                        onClicked: Power.cancel()
+
+                    // Cancel tonal pill
+                    Rectangle {
+                        implicitWidth: cancelLabel.implicitWidth + 36
+                        implicitHeight: 46
+                        radius: cancelMouse.pressed ? Motion.shapeLarge : height / 2
+                        Behavior on radius { Spring { speed: "fast" } }
+                        color: Colors.surface_container_highest
+                        Behavior on color { ColorFade {} }
+                        clip: true
+
+                        StateLayer {
+                            tint: Colors.on_surface
+                            hovered: cancelMouse.containsMouse
+                            pressed: cancelMouse.pressed
+                        }
+                        MouseArea {
+                            id: cancelMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: Power.cancel()
+                        }
+                        StyledText {
+                            id: cancelLabel
+                            anchors.centerIn: parent
+                            role: "titleMedium"
+                            emphasized: true
+                            color: Colors.on_surface
+                            text: "Cancel"
+                        }
                     }
-                    Button {
-                        text: root.info.word + " now"
-                        color: root.fullColor
-                        contentColor: root.onFull
-                        onClicked: Power.force()
+
+                    // Primary force CTA pill
+                    Rectangle {
+                        implicitWidth: forceRow.implicitWidth + 36
+                        implicitHeight: 46
+                        radius: forceMouse.pressed ? Motion.shapeLarge : height / 2
+                        Behavior on radius { Spring { speed: "fast" } }
+                        color: root.heroColor
+                        Behavior on color { ColorFade {} }
+                        clip: true
+
+                        StateLayer {
+                            tint: root.onHero
+                            hovered: forceMouse.containsMouse
+                            pressed: forceMouse.pressed
+                        }
+                        MouseArea {
+                            id: forceMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: Power.force()
+                        }
+                        Row {
+                            id: forceRow
+                            anchors.centerIn: parent
+                            spacing: 8
+                            StyledText {
+                                anchors.verticalCenter: parent.verticalCenter
+                                role: "titleMedium"
+                                emphasized: true
+                                color: root.onHero
+                                Behavior on color { ColorFade {} }
+                                text: root.info.word + " now"
+                            }
+                            Icon {
+                                anchors.verticalCenter: parent.verticalCenter
+                                name: "arrow_forward"
+                                size: 20
+                                color: root.onHero
+                                Behavior on color { ColorFade {} }
+                            }
+                        }
                     }
                 }
             }
         }
     }
 
-    // ---- goodbye: nothing is open any more, so this may cover everything ----
+    // ---- full-screen cinema goodbye veil: nothing is open any more, so this covers everything ----
     Variants {
         model: Quickshell.screens
         PanelWindow {
@@ -364,8 +538,7 @@ Scope {
             visible: root.leaving || reveal > 0
             color: "transparent"
 
-            // the goodbye blooms out of the screen centre, where the card's hero was, in the hero's colour
-            // and settles to the surface colour
+            // the goodbye blooms out of the screen centre into a calm dark flat surface
             property real reveal: root.leaving ? 1 : 0
             Behavior on reveal {
                 NumberAnimation {
@@ -373,6 +546,14 @@ Scope {
                     easing.type: Easing.BezierSpline
                     easing.bezierCurve: Motion.emphasizedDecelerate
                 }
+            }
+
+            SpringValue {
+                id: byeHeroScale
+                target: root.leaving ? 1 : 0.72
+                stiffness: 340
+                ratio: 0.76
+                epsilon: 0.001
             }
 
             Item {
@@ -385,7 +566,7 @@ Scope {
                     width: bye.reveal * Math.hypot(veil.width, veil.height)
                     height: width
                     radius: width / 2
-                    color: root.leaving ? Colors.surface : root.heroColor
+                    color: Colors.surface_container_lowest
                     Behavior on color { ColorFade {} }
                 }
 
@@ -397,15 +578,17 @@ Scope {
 
                 ColumnLayout {
                     anchors.centerIn: parent
-                    spacing: 18
+                    spacing: 20
                     opacity: root.leaving ? 1 : 0
                     Behavior on opacity { Fade { speed: "default" } }
+
+                    // Giant spinning MorphShape sculpture in paired container role
                     Item {
                         Layout.alignment: Qt.AlignHCenter
-                        implicitWidth: 120
-                        implicitHeight: 120
-                        scale: root.leaving ? 1 : 1.1
-                        Behavior on scale { Spring { speed: "default" } }
+                        implicitWidth: 232
+                        implicitHeight: 232
+                        scale: byeHeroScale.value
+
                         MorphShape {
                             anchors.fill: parent
                             shape: root.heroShape
@@ -417,17 +600,59 @@ Scope {
                         Icon {
                             anchors.centerIn: parent
                             name: root.info.icon
-                            size: 48
+                            size: Math.min(84, Math.round(Shapes.glyphMax(root.heroShape, 232)))
                             color: root.onHero
+                            Behavior on color { ColorFade {} }
                         }
                     }
+
+                    // Category eyebrow pill
+                    Rectangle {
+                        Layout.alignment: Qt.AlignHCenter
+                        implicitWidth: byeEye.implicitWidth + 24
+                        implicitHeight: 28
+                        radius: Motion.shapeFull
+                        color: root.heroColor
+                        Appear { shown: root.leaving; delay: 120; lift: 8 }
+
+                        StyledText {
+                            id: byeEye
+                            anchors.centerIn: parent
+                            role: "labelMedium"
+                            emphasized: true
+                            preset: "eyebrow"
+                            color: root.onHero
+                            text: root.eyebrow
+                        }
+                    }
+
                     StyledText {
                         Layout.alignment: Qt.AlignHCenter
-                        role: "headlineMedium"
+                        role: "displayLarge"
                         emphasized: true
+                        preset: "hero"
                         color: Colors.on_surface
                         text: root.info.title + "…"
-                        Appear { shown: root.leaving; delay: 180; lift: 12 }
+                        Appear { shown: root.leaving; delay: 160; lift: 14 }
+                    }
+
+                    // Subtle cancel hint pill
+                    Rectangle {
+                        Layout.alignment: Qt.AlignHCenter
+                        Layout.topMargin: 8
+                        implicitWidth: byeHint.implicitWidth + 28
+                        implicitHeight: 34
+                        radius: Motion.shapeFull
+                        color: Colors.surface_container_high
+                        Appear { shown: root.leaving; delay: 220; lift: 10 }
+
+                        StyledText {
+                            id: byeHint
+                            anchors.centerIn: parent
+                            role: "labelLarge"
+                            color: Colors.on_surface_variant
+                            text: "Click anywhere to cancel"
+                        }
                     }
                 }
             }

@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Shapes
 import qs
 
 // A small turning M3 Expressive shape that holds an icon (or any content). It morphs from
@@ -47,8 +48,7 @@ Item {
     // on screen: an item's own `visible` stays true after its window unmaps, which kept these ticking in closed popups
     readonly property bool _onScreen: visible && !!Window.window && Window.window.visible
     property var _to: shapeRest
-    property real _morph: 1
-    property bool _spring: true
+    readonly property real _morph: morphSpring.value
     property int _turns: 0
     property real _spin: 0
 
@@ -63,14 +63,14 @@ Item {
         _from = _to;
         _to = shape;
         _turns += 1;
-        _spring = false;
-        _morph = 0;
-        _spring = true;
-        _morph = 1;
+        morphSpring.jump(0);
+        morphSpring.target = 1;
     }
     onActiveChanged: _go(_target())
     on_LitChanged: if (!busy && landed === "") _go(_target())
     onSpinningChanged: if (!busy && landed === "") _go(_target())
+    // calm rest toggling (the media badge: paused ⇄ playing) moves between the circle and the rest shape
+    onCalmRestChanged: if (!active && !busy && landed === "") _go(_target())
     // the active shape changing while active (an alarm starting to ring) morphs there too
     onShapeActiveChanged: if (active) _go(shapeActive)
     // and the rest shape changing while at rest (a mode switch) morphs as well
@@ -85,9 +85,12 @@ Item {
             badge._go(badge.cycle[badge._cycleAt]);
         }
     }
-    Behavior on _morph {
-        enabled: badge._spring
-        SpringAnimation { spring: 3.4; damping: 0.17; epsilon: 0.001 }
+    SpringValue {
+        id: morphSpring
+        target: 1
+        stiffness: Motion.landingStiffness
+        ratio: Motion.landingRatio
+        epsilon: 0.001
     }
     FrameAnimation {
         running: (badge.spinning || badge.busy) && badge._onScreen
@@ -130,10 +133,20 @@ Item {
         }
     }
 
-    HoverHandler { id: pointer; enabled: badge.calmRest }
+    // a HoverHandler blinds the items below it, so a badge inside a chip's MouseArea sets ownHover false and
+    // takes `hovered` from the chip (otherwise the chip only sees hover on the rim around the badge)
+    property bool ownHover: true
+    HoverHandler { id: pointer; enabled: badge.calmRest && badge.ownHover }
 
     MorphShape {
         anchors.fill: parent
+        rendererType: Shape.GeometryRenderer
+        // the Icon.qml recipe: 4x-size layer + 4x MSAA + mipmap (plain 4x MSAA stair-stepped 80 px circles)
+        layer.enabled: true
+        layer.samples: 4
+        layer.textureSize: Qt.size(Math.ceil(width * 4), Math.ceil(height * 4))
+        layer.mipmap: true
+        layer.smooth: true
         shape: badge._to
         fromShape: badge._from
         morph: badge._morph

@@ -8,6 +8,7 @@ import qs
 import qs.Services
 import qs.Components
 import "./Modules"
+import "./Modules/TopBar"
 
 ShellRoot {
     id: shell
@@ -19,41 +20,70 @@ ShellRoot {
         Desktop.toast = copyToast;
         Launcher.toast = copyToast;
         Clipboard.toast = copyToast;
+        Ocr.toast = copyToast;
         Health.refresh();   // singletons load on first use; this one only serves `qs ipc call health ...`
         MemWatch.sample();   // first sample, which also starts the leak watch
         Manga.request({ op: "ping" });   // wakes the manga helper: it scans the library and writes manga.json for the shelf and heatmap
     }
 
-    // Preferred player first, otherwise any playing/paused one.
+    // Preferred player first (Spotify MPRIS or Soloist), otherwise any playing/paused MPRIS player.
     property string preferredPlayer: "spotify"
-    readonly property var activePlayer: {
-        let found = null;
+    property var pinnedPlayer: null
+    readonly property var availablePlayers: {
+        const list = [];
+        let hasSpotify = false;
         for (const p of Mpris.players.values) {
-            if (p.identity.toLowerCase() === preferredPlayer)
-                return p;
-            if (p.playbackState === MprisPlaybackState.Playing || p.playbackState === MprisPlaybackState.Paused)
-                found = p;
+            if (!p)
+                continue;
+            const id = (p.identity || "").toLowerCase();
+            if (id === preferredPlayer) {
+                list.unshift(p);
+                hasSpotify = true;
+            } else if (p.playbackState === MprisPlaybackState.Playing || p.playbackState === MprisPlaybackState.Paused) {
+                list.push(p);
+            }
         }
-        // no MPRIS player: Soloist (labelled Spotify) stands in
-        return found ?? (Soloist.usable ? Soloist.player : null);
+        if (!hasSpotify && Soloist.usable)
+            list.unshift(Soloist.player);
+        return list;
+    }
+    readonly property var activePlayer: {
+        const list = availablePlayers;
+        if (pinnedPlayer && list.indexOf(pinnedPlayer) >= 0)
+            return pinnedPlayer;
+        return list.length > 0 ? list[0] : null;
+    }
+    function selectPlayer(p) {
+        if (!p || availablePlayers.indexOf(p) < 0)
+            return;
+        pinnedPlayer = (p === availablePlayers[0]) ? null : p;
+    }
+    function cyclePlayer(dir) {
+        const list = availablePlayers;
+        if (list.length <= 1)
+            return;
+        const cur = list.indexOf(activePlayer);
+        const next = (cur + (dir || 1) + list.length) % list.length;
+        selectPlayer(list[next]);
     }
 
-    Bar {
+    TopBar {
         id: bar
         player: shell.activePlayer
         notifications: notifications
+        controlCenter: controlCenter
         calendarPopup: calendarPopup
         focusPopup: focusPopup
         alarmPopup: alarmPopup
+        volumePopup: volumePopup
+        albumPopup: albumPopup
         tasksPopup: taskPopup
         tasksQuickMenu: taskQuickMenu
         immersionPopup: immersionPopup
         ankiPopup: ankiPopup
-        wellbeingPopup: wellbeingPopup
         systemStatusPopup: systemStatusPopup
-        volumePopup: volumePopup
-        albumPopup: albumPopup
         powerMenu: powerMenu
+        quickActions: quickActions
     }
 
     CalendarPopup {
@@ -86,6 +116,7 @@ ShellRoot {
         id: immersionPopup
         anchorItem: bar.immersionChip
         copyToast: copyToast
+        shelf: shelf
     }
 
     // opened from mpv (Alt+j), not from a bar item
@@ -97,13 +128,6 @@ ShellRoot {
         id: ankiPopup
         anchorItem: bar.ankiChip
     }
-
-    WellbeingPopup {
-        id: wellbeingPopup
-        anchorItem: bar.wellbeingChip
-    }
-
-    BreakCard {}
 
     SystemStatusPopup {
         id: systemStatusPopup
@@ -119,7 +143,9 @@ ShellRoot {
         id: albumPopup
         anchorItem: bar.mediaChip
         player: shell.activePlayer
+        players: shell.availablePlayers
         hasPlayer: !!shell.activePlayer
+        onSelectPlayer: target => shell.selectPlayer(target)
     }
 
     Notifications {
@@ -133,22 +159,24 @@ ShellRoot {
         powerMenu: powerMenu
         activePlayer: shell.activePlayer
         inhibitModule: IdleInhibit
+        wallpaper: wallpaperSwitcher
+    }
+
+    // combined left shade: Quick Settings card on top, Notifications card below (bell / SUPER+C / SUPER+SHIFT+C / top-left hot corner)
+    QuickSettingsPanel {
+        controlCenter: controlCenter
+        notifications: notifications
     }
 
     LockScreen {
         id: lockScreen
+        notifications: notifications
     }
     Binding {
         target: Session
         property: "blocked"
         value: lockScreen.locked
     }
-    Binding {
-        target: Wellbeing
-        property: "locked"
-        value: lockScreen.locked
-    }
-
     SnapPreview {}
     SnapLayouts {}
     SnapAssist {
@@ -195,7 +223,7 @@ ShellRoot {
         function close(): void { missionControl.close(); }
     }
 
-    // top-left: notification center, top-right: Mission Control, bottom-left: show desktop, bottom-right: shelf
+    // top-left: notification center, top-right: shelf, bottom-left: show desktop, bottom-right: Mission Control
     HotCorners {
         notifications: notifications
         missionControl: missionControl
@@ -211,11 +239,20 @@ ShellRoot {
         lockScreen: lockScreen
     }
 
+    QuickActionsMenu {
+        id: quickActions
+        copyToast: copyToast
+        taskPopup: taskPopup
+        alarmPopup: alarmPopup
+        calendarPopup: calendarPopup
+        blackboard: blackboard
+    }
+
     SessionRestoreCard {}
 
     ClosingApps {}
 
-    WallpaperSwitcher { toast: copyToast; lockScreen: lockScreen }
+    WallpaperSwitcher { id: wallpaperSwitcher; toast: copyToast; lockScreen: lockScreen }
 
     ShelfPanel {
         id: shelf
@@ -223,12 +260,17 @@ ShellRoot {
 
     KeybindsPanel {}
 
-    Blackboard {}
+    Blackboard {
+        id: blackboard
+    }
 
 
     DesktopWidgets {}
 
-    // rarely-open views are built while wanted and freed 2 min after they close (Components/Lazy.qml)
+    // black under a TV game, over the bar/dock/widgets (after them: above them in the Top layer)
+    TvGameUnderlay {}
+
+    // rarely-open views are built on first use and then kept (Components/Lazy.qml; keepMs > 0 frees them after close)
     Lazy {
         id: mangaLazy
         want: Manga.open
@@ -258,13 +300,18 @@ ShellRoot {
         SpotifyView { armed: spotifyLazy.live }
     }
 
-    ClawdFloat { player: shell.activePlayer }
     // one lyrics fetch for the popup's viewer and the now-playing widget; the Spotify player shows Soloist's
+    Binding { target: Tv; property: "player"; value: shell.activePlayer }
     Binding { target: Lyrics; property: "player"; value: Spotify.open && Soloist.usable ? Soloist.player : shell.activePlayer }
+    Binding { target: MediaPalette; property: "useSpotify"; value: Soloist.usable && shell.activePlayer === Soloist.player }
+    Binding { target: MediaPalette; property: "sourceUrl"; value: shell.activePlayer ? (shell.activePlayer.trackArtUrl ?? "") : "" }
 
     OnScreenDisplay {
         volumePopup: volumePopup
+        controlCenter: controlCenter
     }
+
+    LyricPill {}
 
     CopyToast {
         id: copyToast
@@ -310,7 +357,7 @@ ShellRoot {
         function set(mode: string): void { Desktop.set(mode); }
         // the focused workspace's mode
         function mode(): string { return Desktop.mode; }
-        // every workspace's mode, as JSON
+        // workspace mode overrides ("tiling"), as JSON
         function modes(): string { return JSON.stringify(Desktop.modes); }
         function minimize(): void { Desktop.minimize(""); }
         function fill(): void { Desktop.fill(""); }
@@ -330,16 +377,16 @@ ShellRoot {
 
     IpcHandler {
         target: "ocr"
-        function snip(): void { Ocr.toast = copyToast; Ocr.snip(); }
-        function again(): void { Ocr.toast = copyToast; Ocr.again(); }
-        function clipboard(): void { Ocr.toast = copyToast; Ocr.clipboard(); }
+        function snip(): void { Ocr.snip(); }
+        function again(): void { Ocr.again(); }
+        function clipboard(): void { Ocr.clipboard(); }
         function dismiss(): void { Ocr.cancel(); Ocr.dismiss(); }
         function warm(engine: string): void { Ocr.warm(engine); }
         function region(x: int, y: int, w: int, h: int): void { Ocr.setRegion(x, y, w, h); }
         function rerun(engine: string): void { Ocr.rerun(engine); }
         function clear(): void { Ocr.clearHistory(); }
-        function dialogue(): void { Ocr.toast = copyToast; Ocr.dialogue(); }
-        function forget(): void { Ocr.toast = copyToast; Ocr.forget(); }
+        function dialogue(): void { Ocr.dialogue(); }
+        function forget(): void { Ocr.forget(); }
         function demo(text: string): void { Ocr.demo(text); }
         function demoError(text: string): void { Ocr.demoError(text); }
         function history(): void { Ocr.historyOpen = !Ocr.historyOpen; }
@@ -365,31 +412,32 @@ ShellRoot {
     }
     RecordingToast {}
     CaptureGrabber {}
+    DeskGlow {}
     // screenshots and recordings: the picker, direct shots, and the recorder
     IpcHandler {
         target: "capture"
-        function open(): void { Capture.toast = copyToast; Capture.open(null, null); }
-        function photo(): void { Capture.toast = copyToast; Capture.open("photo", null); }
-        function video(): void { Capture.toast = copyToast; Capture.open("video", null); }
-        function region(): void { Capture.toast = copyToast; Capture.open(null, "region"); }
-        function pick(mode: string, target: string): void { Capture.toast = copyToast; Capture.open(mode, target); }
-        function screen(): void { Capture.toast = copyToast; Capture.quick("photo", "screen"); }
-        function window(): void { Capture.toast = copyToast; Capture.quick("photo", "window"); }
-        function workspace(): void { Capture.toast = copyToast; Capture.quick("photo", "workspace"); }
-        function workspaceOf(id: int): void { Capture.toast = copyToast; Capture.quick("photo", "workspace", id); }
-        function windowOf(address: string): void { Capture.toast = copyToast; Capture.quick("photo", "window", address); }
-        function record(): void { Capture.toast = copyToast; Capture.toggleRecording(); }
-        function recordScreen(): void { Capture.toast = copyToast; Capture.quick("video", "screen"); }
-        function recordWindow(): void { Capture.toast = copyToast; Capture.quick("video", "window"); }
+        function open(): void { Capture.open(null, null); }
+        function photo(): void { Capture.open("photo", null); }
+        function video(): void { Capture.open("video", null); }
+        function region(): void { Capture.open(null, "region"); }
+        function pick(mode: string, target: string): void { Capture.open(mode, target); }
+        function screen(): void { Capture.quick("photo", "screen"); }
+        function window(): void { Capture.quick("photo", "window"); }
+        function workspace(): void { Capture.quick("photo", "workspace"); }
+        function workspaceOf(id: int): void { Capture.quick("photo", "workspace", id); }
+        function windowOf(address: string): void { Capture.quick("photo", "window", address); }
+        function record(): void { Capture.toggleRecording(); }
+        function recordScreen(): void { Capture.quick("video", "screen"); }
+        function recordWindow(): void { Capture.quick("video", "window"); }
         function stop(): void { Capture.stopRecording(); }
         // shows the "recording started" toast without recording (kind: rec | replay)
         function toast(kind: string): void { if (kind === "replay") Capture.replayBegan(); else Capture.recordingBegan(); }
-        function replay(): void { Capture.toast = copyToast; Capture.toggleReplay(); }
-        function saveReplay(): void { Capture.toast = copyToast; Capture.saveReplay(); }
+        function replay(): void { Capture.toggleReplay(); }
+        function saveReplay(): void { Capture.saveReplay(); }
         function pause(): void { Capture.pauseRecording(); }
         function cancel(): void { Capture.cancel(); Capture.dismissCard(); }
         // the screen-share picker for xdg-desktop-portal-hyprland (Picker/run.sh); the choice is written to `out`
-        function share(out: string): void { Capture.toast = copyToast; Capture.share(out); }
+        function share(out: string): void { Capture.share(out); }
         function state(): string {
             return JSON.stringify({ phase: Capture.phase, mode: Capture.mode, target: Capture.target, recording: Capture.recording, paused: Capture.recPaused,
                                     elapsed: Capture.elapsed, file: Capture.recFile, windows: Capture.windows.length, workspaces: Capture.workspaces.length,

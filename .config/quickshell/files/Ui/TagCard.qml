@@ -77,7 +77,7 @@ Item {
     Rectangle {
         id: box
         width: 320
-        height: Math.min(card.height - 16, content.implicitHeight + 16)
+        height: Math.min(card.height - 16, content.implicitHeight + 24)
         x: Math.max(8, Math.min(card.width - width - 8, card.up ? card.at.x - width / 2 : card._left ? card.at.x - width : card.at.x))
         y: Math.max(8, Math.min(card.height - height - 8, card._above ? card.at.y - height : card.at.y))
         radius: Motion.shapeExtraLarge
@@ -103,17 +103,57 @@ Item {
 
         Column {
             id: content
-            x: 8
-            y: 8
-            width: parent.width - 16
-            spacing: 8
+            x: 12
+            y: 12
+            width: parent.width - 24
+            spacing: 10
+
+            // expressive header strip
+            Item {
+                width: parent.width
+                height: 36
+                ShapeBadge {
+                    id: headBadge
+                    anchors.left: parent.left
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 36
+                    height: 36
+                    shapeRest: "cookie9"
+                    shapeActive: "cookie9"
+                    calmRest: false
+                    ownHover: false
+                    color: Colors.primary_container
+                    Icon {
+                        anchors.centerIn: parent
+                        name: "label"
+                        size: 18
+                        color: Colors.on_primary_container
+                    }
+                }
+                StyledText {
+                    anchors.left: headBadge.right
+                    anchors.leftMargin: 10
+                    anchors.verticalCenter: parent.verticalCenter
+                    role: "titleMedium"
+                    preset: "editorial"
+                    color: Colors.on_surface
+                    text: "Tags"
+                }
+                InfoPill {
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: card.paths.length === 1 ? "1 item" : card.paths.length + " items"
+                    container: Colors.secondary_container
+                    content: Colors.on_secondary_container
+                }
+            }
 
             // the shared tags as input chips, then the field, wrapping
             Rectangle {
                 width: parent.width
                 height: flow.implicitHeight + 16
                 radius: Motion.shapeLarge
-                color: Colors.surface_container_high
+                color: Colors.surface_container_highest
                 Flow {
                     id: flow
                     x: 8
@@ -177,14 +217,21 @@ Item {
             }
 
             // every tag, as a connected list
+            SpringValue {
+                id: flickH
+                target: Math.min(list.implicitHeight, 44 * 7 + 12)
+                stiffness: 700
+                ratio: 0.85
+                epsilon: 0.5
+                instant: !card.open
+            }
             Flickable {
                 id: listFlick
                 width: parent.width
-                height: Math.min(contentHeight, 44 * 7 + 12)
+                height: Math.round(flickH.value)
                 contentHeight: list.implicitHeight
                 clip: true
                 boundsBehavior: Flickable.StopAtBounds
-                Behavior on height { Spring { speed: "fast" } }
                 Column {
                     id: list
                     width: parent.width
@@ -199,16 +246,22 @@ Item {
                             readonly property bool first: index === 0
                             readonly property bool last: index === card.rows.length - 1
                             readonly property bool lit: card.hi === index
-                            readonly property real inner: pressed ? Motion.shapeSmall : hovered || lit ? Motion.shapeMedium : Motion.shapeExtraSmall
+                            SpringValue {
+                                id: innerR
+                                target: tr.pressed ? Motion.shapeSmall : tr.hovered || tr.lit ? Motion.shapeMedium : Motion.shapeExtraSmall
+                                stiffness: 800
+                                ratio: 0.8
+                                epsilon: 0.2
+                            }
                             width: list.width
                             height: 44
                             restRadius: Motion.shapeMedium
                             pressedRadius: Motion.shapeMedium
-                            topLeftRadius: first ? Motion.shapeMedium : inner
+                            topLeftRadius: first ? Motion.shapeMedium : innerR.value
                             topRightRadius: topLeftRadius
-                            bottomLeftRadius: last ? Motion.shapeMedium : inner
+                            bottomLeftRadius: last ? Motion.shapeMedium : innerR.value
                             bottomRightRadius: bottomLeftRadius
-                            color: lit ? Colors.secondary_container : Colors.surface_container_high
+                            color: lit ? Colors.secondary_container : Colors.surface
                             contentColor: lit ? Colors.on_secondary_container : Colors.on_surface
                             Behavior on color { ColorFade {} }
                             onClicked: {
@@ -223,23 +276,21 @@ Item {
                                 width: 20
                                 height: 20
                                 anchors.verticalCenter: parent.verticalCenter
+                                readonly property color tint: tr.modelData.create ? "transparent" : Tags.colorOf(tr.modelData.name)
                                 Icon {
                                     anchors.centerIn: parent
-                                    visible: tr.modelData.create
-                                    name: "new_label"
-                                    size: 20
+                                    visible: tr.modelData.create || lead.tint.a === 0
+                                    name: tr.modelData.create ? "new_label" : "label"
+                                    size: 18
                                     color: tr.contentColor
                                 }
                                 Rectangle {
-                                    visible: !tr.modelData.create
+                                    visible: !tr.modelData.create && lead.tint.a > 0
                                     anchors.centerIn: parent
-                                    readonly property color tint: Tags.colorOf(tr.modelData.name)
                                     width: 12
                                     height: 12
-                                    radius: 6
-                                    color: tint.a === 0 ? "transparent" : tint
-                                    border.width: tint.a === 0 ? 1.5 : 0
-                                    border.color: tr.contentColor
+                                    radius: Motion.shapeFull
+                                    color: lead.tint
                                 }
                             }
                             StyledText {
@@ -253,6 +304,13 @@ Item {
                                 text: tr.modelData.create ? "Create “" + tr.modelData.name + "”" : tr.modelData.name
                                 color: tr.contentColor
                             }
+                            SpringValue {
+                                id: markS
+                                target: tr.st === "off" ? 0.4 : 1
+                                stiffness: 800
+                                ratio: 0.65
+                                epsilon: 0.002
+                            }
                             Icon {
                                 id: mark
                                 anchors.right: parent.right
@@ -262,9 +320,8 @@ Item {
                                 size: 20
                                 color: tr.contentColor
                                 opacity: tr.st === "off" ? 0 : 1
-                                scale: tr.st === "off" ? 0.4 : 1
+                                scale: markS.value
                                 Behavior on opacity { Fade {} }
-                                Behavior on scale { Spring { speed: "fast" } }
                             }
                         }
                     }
@@ -272,12 +329,31 @@ Item {
             }
             StyledText {
                 visible: card.rows.length === 0
-                x: 16
+                x: 8
                 height: 36
                 verticalAlignment: Text.AlignVCenter
                 role: "bodyMedium"
                 text: "A tag name can't hold a comma"
                 color: Colors.on_surface_variant
+            }
+            Row {
+                width: parent.width
+                spacing: 8
+                leftPadding: 4
+                KeyCap { text: "↵" }
+                StyledText {
+                    anchors.verticalCenter: parent.verticalCenter
+                    role: "labelSmall"
+                    color: Colors.on_surface_variant
+                    text: "Toggle"
+                }
+                KeyCap { text: "Esc" }
+                StyledText {
+                    anchors.verticalCenter: parent.verticalCenter
+                    role: "labelSmall"
+                    color: Colors.on_surface_variant
+                    text: "Close"
+                }
             }
         }
     }

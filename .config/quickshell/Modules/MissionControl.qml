@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import QtQuick.Effects
 import Quickshell
 import Quickshell.Hyprland
 import Quickshell.Io
@@ -16,6 +17,9 @@ import qs.Services
 // App Exposé (the dock menu's "Show all windows", `mission app <class>`): one app's windows from every
 // workspace, each marked with its workspace; the strip gives way to a pill naming the app. Windows from
 // other workspaces fade in at their slots, since they have no spot on this screen to fly from.
+// Look: the wallpaper, blurred under a surface tint; the strip is one floating card whose fill glides to the
+// current workspace (and to a drop target); each card lifts on a `secondary` back plate that fades in when chosen,
+// wears its app icon on its bottom edge and its title under it, and offers a close button on hover.
 PanelWindow {
     id: win
 
@@ -147,6 +151,17 @@ PanelWindow {
         pending = "hl.dsp.focus({ workspace = " + id + " })";
         fading = true;
         close();
+    }
+    // the card shrinks away first; the app closes once it's gone, so the reflow and teardown don't land mid-animation
+    function closeCard(i) {
+        const w = wins[i];
+        if (!w || !w.handle || sent[w.addr] !== undefined)
+            return;
+        sent = Object.assign({}, sent, { [w.addr]: -1 });
+        if (selected === i)
+            selected = -1;
+        layout();
+        closeLater(w.handle);
     }
     property var doomed: []
     function closeLater(handle) {
@@ -295,15 +310,16 @@ PanelWindow {
     }
 
     // ---- the grid: rows of equal height, picked to show the windows as large as possible (never above 1:1) ----
-    readonly property real stripH: topInset + (appMode ? 88 : 160)
+    readonly property real stripH: topInset + (appMode ? 96 : 180)
     readonly property int margin: 48
     readonly property int gap: 32
+    readonly property int rowGap: 80   // the app icon and the title sit under every card
     function layout() {
         const items = wins.filter(w => sent[w.addr] !== undefined ? false : true);
         const out = {};
         const n = items.length;
         const W = width - 2 * margin;
-        const H = height - stripH - 120;   // room for the title pill under the bottom row and the key hints
+        const H = height - stripH - 150;   // room for the icon and title under the bottom row, and the key hints
         if (n === 0 || W <= 0 || H <= 0) {
             slots = out;
             return;
@@ -326,7 +342,7 @@ PanelWindow {
                 acc += asp[i];
             }
             rows.push(cur);
-            let h = (H - gap * (rows.length - 1)) / rows.length;
+            let h = (H - rowGap * (rows.length - 1)) / rows.length;
             for (const row of rows) {
                 const sum = row.reduce((a, i) => a + asp[i], 0);
                 h = Math.min(h, (W - gap * (row.length - 1)) / sum);
@@ -340,7 +356,7 @@ PanelWindow {
                 best = { rows: rows, h: h, score: score };
         }
         const h = best.h;
-        const blockH = best.rows.length * h + (best.rows.length - 1) * gap;
+        const blockH = best.rows.length * h + (best.rows.length - 1) * rowGap;
         let y = stripH + (H - blockH) / 2;
         for (const row of best.rows) {
             const rowW = row.reduce((a, i) => a + asp[i] * h, 0) + gap * (row.length - 1);
@@ -353,7 +369,7 @@ PanelWindow {
                 out[items[i].addr] = { x: x + (sw - w) / 2, y: y + (h - hh) / 2, w: w, h: hh };
                 x += sw + gap;
             }
-            y += h + gap;
+            y += h + rowGap;
         }
         slots = out;
     }
@@ -411,6 +427,32 @@ PanelWindow {
         }
     }
 
+    // the back plate waits until the cards have mostly landed, then follows the selection
+    property bool plateOk: false
+    Timer {
+        id: plateWait
+        interval: 220
+        onTriggered: win.plateOk = true
+    }
+    onSpreadChanged: {
+        if (spread) {
+            plateWait.restart();
+        } else {
+            plateWait.stop();
+            plateOk = false;
+        }
+    }
+
+    // the wallpaper path the wallpaper picker keeps in the state dir (the lock screen reads the same file)
+    property string wallpaper: ""
+    FileView {
+        path: Paths.state + "/current-wallpaper"
+        watchChanges: true
+        printErrors: false
+        onFileChanged: reload()
+        onLoaded: win.wallpaper = text().trim()
+    }
+
     // ---- window ----
     property var targetScreen: Quickshell.screens[0]
     screen: targetScreen
@@ -451,163 +493,313 @@ PanelWindow {
             event.accepted = true;
         }
 
-        // the scrim; a click on it puts everything back
-        Rectangle {
+        // ---- the backdrop: the wallpaper, blurred under a surface tint; a click on it puts everything back ----
+        Item {
             anchors.fill: parent
-            color: Qt.alpha(Colors.scrim, 0.7)
             opacity: win.spread ? 1 : 0
             Behavior on opacity { Fade { speed: "default" } }
+            visible: opacity > 0.01
+            clip: true
+
+            // with no wallpaper (or while it loads) a plain scrim
+            Rectangle {
+                anchors.fill: parent
+                color: Qt.alpha(Colors.scrim, 0.7)
+            }
+            // the blur runs on a small picture scaled up to the screen, which keeps it cheap; it is drawn once
+            Image {
+                id: wallImg
+                anchors.centerIn: parent
+                width: 480
+                height: 270
+                scale: Math.max(parent.width / width, parent.height / height) * 1.08
+                source: win.wallpaper !== "" ? "file://" + win.wallpaper : ""
+                sourceSize: Qt.size(480, 270)
+                fillMode: Image.PreserveAspectCrop
+                asynchronous: true
+                opacity: status === Image.Ready ? 1 : 0
+                Behavior on opacity { Fade {} }
+                visible: opacity > 0.01
+                layer.enabled: visible
+                layer.effect: MultiEffect {
+                    blurEnabled: true
+                    blur: 1.0
+                    blurMax: 48
+                    saturation: 0.4
+                }
+            }
+            Rectangle {
+                anchors.fill: parent
+                visible: wallImg.visible
+                color: Qt.alpha(Colors.surface, 0.55)
+            }
         }
         MouseArea {
             anchors.fill: parent
             onClicked: win.close()
         }
 
-        // ---- the workspace strip ----
-        Row {
-            id: strip
+        // ---- the workspace strip: one floating card; a fill glides to the current workspace ----
+        Item {
+            id: stripCard
             anchors.horizontalCenter: parent.horizontalCenter
-            y: win.spread && !win.appMode ? win.topInset + 16 : -height - 16
-            Behavior on y { Spring { speed: "default"; expressive: win.spread } }
-            spacing: 12
+            width: strip.width + 24
+            height: strip.height + 24
+            readonly property bool on: win.spread && !win.appMode
+            SpringValue {
+                id: stripY
+                target: stripCard.on ? win.topInset + 16 : -stripCard.height - 24
+                stiffness: stripCard.on ? 380 : 700
+                ratio: stripCard.on ? 0.8 : 0.9
+            }
+            y: stripY.value
+            visible: !win.appMode
 
-            readonly property real pillH: 88
-            readonly property real pillW: pillH * win.width / Math.max(1, win.height)
+            Elevation {
+                anchors.fill: parent
+                radius: Motion.shapeExtraLargeIncreased
+                level: 2
+            }
+            Rectangle {
+                anchors.fill: parent
+                radius: Motion.shapeExtraLargeIncreased
+                color: Colors.surface_container
+            }
+            // swallows clicks between the tiles, so they don't close everything
+            MouseArea { anchors.fill: parent }
 
-            function wsAt(p) {
-                for (let i = 0; i < pills.count; i++) {
-                    const it = pills.itemAt(i);
-                    if (!it)
-                        continue;
-                    const q = it.mapFromItem(stage, p.x, p.y);
-                    if (q.x >= -6 && q.y >= -6 && q.x <= it.width + 6 && q.y <= it.height + 6)
-                        return it.modelData.id;
+            // on the current workspace; while a window is dragged it goes to the workspace under it and turns
+            // primary. Each edge has its own spring, the leading one stiffer, so it stretches toward where it goes.
+            Rectangle {
+                id: spaceFill
+                readonly property int idx: {
+                    const want = win.dropWs >= 1 ? win.dropWs : win.activeWs;
+                    return win.spaces.findIndex(s => s.id === want);
                 }
-                return -1;
+                readonly property bool drop: win.dropWs >= 1 && win.dropWs !== win.activeWs
+                property real goalL: 0
+                property real goalR: 0
+                property bool snap: true
+                function aim() {
+                    const it = idx >= 0 ? pills.itemAt(idx) : null;
+                    if (!it)
+                        return;
+                    const l = strip.x + it.x;
+                    const r = l + it.width;
+                    fillR.stiffness = r > goalR ? 900 : 420;
+                    fillL.stiffness = l < goalL ? 900 : 420;
+                    goalL = l;
+                    goalR = r;
+                }
+                onIdxChanged: aim()
+                Connections {
+                    target: win
+                    function onSpreadChanged() {
+                        if (win.spread) {
+                            spaceFill.snap = true;
+                            spaceFill.aim();
+                            Qt.callLater(() => spaceFill.snap = false);
+                        }
+                    }
+                }
+                x: fillL.value
+                width: Math.max(0, fillR.value - fillL.value)
+                y: strip.y
+                height: strip.height
+                radius: Motion.shapeLargeIncreased
+                color: drop ? Colors.primary : Colors.primary_container
+                Behavior on color { ColorFade {} }
+                opacity: idx >= 0 ? 1 : 0
+                Behavior on opacity { Fade {} }
+                SpringValue { id: fillL; ratio: 0.8; instant: spaceFill.snap; target: spaceFill.goalL }
+                SpringValue { id: fillR; ratio: 0.8; instant: spaceFill.snap; target: spaceFill.goalR }
             }
 
-            Repeater {
-                id: pills
-                model: win.spaces
-                delegate: Column {
-                    id: space
-                    required property var modelData
-                    required property int index
-                    readonly property bool current: modelData.id === win.activeWs
-                    readonly property bool target: win.dropWs === modelData.id && !current
-                    spacing: 6
+            Row {
+                id: strip
+                x: 12
+                y: 12
+                spacing: 4
+                onPositioningComplete: spaceFill.aim()
 
-                    Appear { shown: win.spread; delay: 40 + space.index * 24; lift: -8; from: 0.85 }
+                readonly property real tileH: 80
+                readonly property real tileW: tileH * win.width / Math.max(1, win.height)
 
-                    ClippingRectangle {
-                        id: pill
-                        width: strip.pillW
-                        height: strip.pillH
-                        // the current space is rounder and tonal; a drop target swells and turns primary
-                        radius: space.current ? Motion.shapeExtraLarge : Motion.shapeLarge
-                        Behavior on radius { Spring {} }
-                        color: space.target ? Colors.primary_container : space.current ? Colors.secondary_container : Colors.surface_container_high
-                        Behavior on color { ColorFade {} }
-                        scale: space.target ? 1.08 : pillHover.hovered && !win.dragging ? 1.04 : 1
-                        Behavior on scale { Spring {} }
+                function wsAt(p) {
+                    for (let i = 0; i < pills.count; i++) {
+                        const it = pills.itemAt(i);
+                        if (!it)
+                            continue;
+                        const q = it.mapFromItem(stage, p.x, p.y);
+                        if (q.x >= -6 && q.y >= -6 && q.x <= it.width + 6 && q.y <= it.height + 6)
+                            return it.modelData.id;
+                    }
+                    return -1;
+                }
 
-                        Repeater {
-                            model: win.minis[space.modelData.id] || []
-                            delegate: Rectangle {
-                                required property var modelData
-                                x: modelData.x * pill.width
-                                y: modelData.y * pill.height
-                                width: Math.max(10, modelData.w * pill.width)
-                                height: Math.max(8, modelData.h * pill.height)
-                                radius: Motion.shapeExtraSmall
-                                color: space.current ? Colors.surface_container_lowest : Colors.surface_container_highest
-                                Image {
-                                    anchors.centerIn: parent
-                                    width: Math.min(18, parent.width - 4, parent.height - 4)
-                                    height: width
-                                    sourceSize: Qt.size(36, 36)
-                                    source: parent.modelData.icon || ""
-                                    smooth: true
+                Repeater {
+                    id: pills
+                    model: win.spaces
+                    delegate: Item {
+                        id: space
+                        required property var modelData
+                        required property int index
+                        readonly property bool current: modelData.id === win.activeWs
+                        readonly property bool target: win.dropWs === modelData.id && !current
+                        // the fill sits here
+                        readonly property bool lit: target || (current && !spaceFill.drop)
+                        width: (modelData.isNew ? strip.tileH : strip.tileW) + 12
+                        height: strip.tileH + 40
+
+                        Appear { shown: win.spread; delay: 60 + space.index * 30; lift: -8; from: 0.85; frameSpring: true }
+
+                        ClippingRectangle {
+                            id: tile
+                            x: 6
+                            y: 6
+                            width: parent.width - 12
+                            height: strip.tileH
+                            radius: space.modelData.isNew ? height / 2 : Motion.shapeLarge
+                            color: space.modelData.isNew ? (space.target ? Colors.primary : Colors.secondary_container)
+                                : Colors.surface_container_high
+                            Behavior on color { ColorFade {} }
+                            // a drop target swells; hover a touch
+                            SpringValue {
+                                id: tileScale
+                                target: space.target ? 1.08 : tileHover.hovered && !win.dragging ? 1.03 : 1
+                                stiffness: 800
+                                ratio: 0.6
+                            }
+                            scale: tileScale.value
+
+                            Repeater {
+                                model: win.minis[space.modelData.id] || []
+                                delegate: Rectangle {
+                                    required property var modelData
+                                    x: modelData.x * tile.width
+                                    y: modelData.y * tile.height
+                                    width: Math.max(10, modelData.w * tile.width)
+                                    height: Math.max(8, modelData.h * tile.height)
+                                    radius: Motion.shapeExtraSmall
+                                    color: Colors.surface_bright
+                                    Image {
+                                        anchors.centerIn: parent
+                                        width: Math.min(18, parent.width - 4, parent.height - 4)
+                                        height: width
+                                        sourceSize: Qt.size(36, 36)
+                                        source: parent.modelData.icon || ""
+                                        smooth: true
+                                    }
+                                    Appear { shown: true; from: 0.6; frameSpring: true }
                                 }
-                                Appear { shown: true; from: 0.6 }
+                            }
+
+                            Icon {
+                                anchors.centerIn: parent
+                                visible: space.modelData.isNew
+                                name: "add"
+                                size: 28
+                                color: space.target ? Colors.on_primary : Colors.on_secondary_container
+                            }
+
+                            StateLayer {
+                                hovered: tileHover.hovered && !win.dragging
+                                tint: Colors.on_surface
+                            }
+                            HoverHandler { id: tileHover }
+                            MouseArea {
+                                anchors.fill: parent
+                                onClicked: win.switchTo(space.modelData.id)
                             }
                         }
 
-                        Icon {
-                            anchors.centerIn: parent
-                            visible: space.modelData.isNew
-                            name: "add"
-                            size: 28
-                            color: space.target ? Colors.on_primary_container : Colors.on_surface_variant
+                        StyledText {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            y: tile.y + tile.height + 3
+                            readonly property bool kanji: !space.modelData.isNew && !!win.wsKanji[space.modelData.id - 1]
+                            jp: kanji
+                            role: kanji ? "titleMedium" : "titleSmall"
+                            emphasized: space.lit
+                            color: space.lit ? (spaceFill.drop ? Colors.on_primary : Colors.on_primary_container)
+                                : Colors.on_surface_variant
+                            text: space.modelData.isNew ? "New" : kanji ? win.wsKanji[space.modelData.id - 1] : String(space.modelData.id)
                         }
-
-                        HoverHandler { id: pillHover }
-                        MouseArea {
-                            anchors.fill: parent
-                            onClicked: win.switchTo(space.modelData.id)
-                        }
-                    }
-
-                    StyledText {
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        role: "labelLarge"
-                        emphasized: space.current
-                        color: space.current ? Colors.on_surface : Colors.on_surface_variant
-                        text: space.modelData.isNew ? "New" : "Workspace " + space.modelData.id
                     }
                 }
             }
         }
 
         // ---- App Exposé: the app's name in a pill where the strip would be ----
-        Rectangle {
+        Item {
             id: appPill
             anchors.horizontalCenter: parent.horizontalCenter
-            y: win.spread && win.appMode ? win.topInset + 16 : -height - 16
-            Behavior on y { Spring { speed: "default"; expressive: win.spread } }
+            readonly property bool on: win.spread && win.appMode
+            SpringValue {
+                id: appPillY
+                target: appPill.on ? win.topInset + 16 : -appPill.height - 24
+                stiffness: appPill.on ? 380 : 700
+                ratio: appPill.on ? 0.8 : 0.9
+            }
+            y: appPillY.value
             visible: win.appMode
-            width: 12 + 32 + 12 + appName.implicitWidth + 12 + appCount.width + 12
-            height: 56
-            radius: height / 2
-            color: Colors.surface_container_high
+            width: 10 + 38 + 12 + appName.implicitWidth + 14 + appCount.width + 12
+            height: 58
 
-            Image {
-                id: appIconImg
-                x: 12
+            Elevation {
+                anchors.fill: parent
+                radius: height / 2
+                level: 3
+            }
+            Rectangle {
+                anchors.fill: parent
+                radius: height / 2
+                color: Colors.surface_container_high
+            }
+            ShapeBadge {
+                id: appIconBadge
+                x: 10
                 anchors.verticalCenter: parent.verticalCenter
-                width: 32
-                height: 32
-                sourceSize: Qt.size(64, 64)
-                source: win.appIcon
-                smooth: true
+                width: 38
+                height: 38
+                shapeRest: "cookie9"
+                color: Colors.primary_container
+                Image {
+                    anchors.centerIn: parent
+                    width: 24
+                    height: 24
+                    sourceSize: Qt.size(48, 48)
+                    source: win.appIcon
+                    smooth: true
+                }
             }
             StyledText {
                 id: appName
-                anchors.left: appIconImg.right
+                anchors.left: appIconBadge.right
                 anchors.leftMargin: 12
                 anchors.verticalCenter: parent.verticalCenter
                 role: "titleMedium"
                 emphasized: true
+                preset: "editorial"
                 color: Colors.on_surface
                 text: win.appTitle
             }
-            // the number of windows, as a tonal pill nested inside
+            // the number of windows, as a solid primary pill nested inside
             Rectangle {
                 id: appCount
                 anchors.left: appName.right
-                anchors.leftMargin: 12
+                anchors.leftMargin: 14
                 anchors.verticalCenter: parent.verticalCenter
                 width: Math.max(height, countText.implicitWidth + 20)
                 height: 32
                 radius: height / 2
-                color: Colors.secondary_container
-                StyledText {
+                color: Colors.primary
+                RollingDigits {
                     id: countText
                     anchors.centerIn: parent
                     role: "labelLarge"
-                    emphasized: true
-                    color: Colors.on_secondary_container
-                    text: win.wins.filter(w => win.sent[w.addr] === undefined).length
+                    preset: "clock"
+                    color: Colors.on_primary
+                    text: String(win.wins.filter(w => win.sent[w.addr] === undefined).length)
                 }
             }
         }
@@ -624,39 +816,100 @@ PanelWindow {
                 readonly property bool away: win.sent[modelData.addr] !== undefined
                 readonly property bool isSel: win.selected === index && win.spread && !away
                 property bool held: false   // being dragged
+                readonly property bool hot: cardHover.hovered && win.spread && !away && !held && !win.dragging
                 property point grab: Qt.point(0, 0)
                 property point at: Qt.point(0, 0)
 
+                // staggered: each card takes off a beat after the one before it; all fly back together
+                property bool go: false
+                Timer {
+                    id: takeOff
+                    interval: 16 + Math.min(card.index, 12) * 26
+                    onTriggered: card.go = true
+                }
+                Connections {
+                    target: win
+                    function onSpreadChanged() {
+                        if (win.spread) {
+                            takeOff.restart();
+                        } else {
+                            takeOff.stop();
+                            card.go = false;
+                        }
+                    }
+                }
+                Component.onCompleted: if (win.spread) go = true
+
                 // the window flies between its real spot and its slot; dragged, it follows the pointer;
                 // sent away, it shrinks into the pill it was dropped on
-                readonly property bool inGrid: win.spread && !!slot
+                readonly property bool inGrid: win.spread && go && !!slot
                 // App Exposé: a window from another workspace waits at its slot, faded, instead of its real spot
                 readonly property bool elsewhere: !modelData.onActive && !!slot
                 readonly property bool loose: held || away
                 property real keepW: 0
                 property real keepH: 0
-                x: loose ? at.x - grab.x * width : inGrid || elsewhere ? slot.x : modelData.rx
-                y: loose ? at.y - grab.y * height : inGrid || elsewhere ? slot.y : modelData.ry
-                width: loose ? keepW : inGrid || elsewhere ? slot.w : modelData.rw
-                height: loose ? keepH : inGrid || elsewhere ? slot.h : modelData.rh
-                Behavior on x { enabled: !card.loose; Spring { speed: "default"; expressive: win.spread } }
-                Behavior on y { enabled: !card.loose; Spring { speed: "default"; expressive: win.spread } }
-                Behavior on width { Spring { speed: "default"; expressive: win.spread } }
-                Behavior on height { Spring { speed: "default"; expressive: win.spread } }
+                readonly property real goalX: loose ? at.x - grab.x * keepW : inGrid || elsewhere ? slot.x : modelData.rx
+                readonly property real goalY: loose ? at.y - grab.y * keepH : inGrid || elsewhere ? slot.y : modelData.ry
+                readonly property real goalW: loose ? keepW : inGrid || elsewhere ? slot.w : modelData.rw
+                readonly property real goalH: loose ? keepH : inGrid || elsewhere ? slot.h : modelData.rh
+                // out to the grid on the expressive spring (a little overshoot), back on the standard one
+                readonly property real stiff: win.spread ? 380 : 700
+                readonly property real damp: win.spread ? 0.8 : 0.9
+                SpringValue { id: posX; target: card.goalX; instant: card.loose; stiffness: card.stiff; ratio: card.damp }
+                SpringValue { id: posY; target: card.goalY; instant: card.loose; stiffness: card.stiff; ratio: card.damp }
+                SpringValue { id: sizeW; target: card.goalW; stiffness: card.stiff; ratio: card.damp }
+                SpringValue { id: sizeH; target: card.goalH; stiffness: card.stiff; ratio: card.damp }
+                x: posX.value
+                y: posY.value
+                width: sizeW.value
+                height: sizeH.value
                 z: held ? 10 : isSel ? 2 : 1
 
-                scale: away ? 0.2 : held ? 0.55 : !modelData.onActive && !win.spread ? 0.85 : isSel ? 1.03 : 1
-                Behavior on scale { Spring { speed: card.held ? "fast" : "default" } }
+                SpringValue {
+                    id: cardScale
+                    target: card.away ? 0.2 : card.held ? 0.55 : !card.modelData.onActive && !win.spread ? 0.85 : 1
+                    stiffness: card.held ? 800 : 380
+                    ratio: card.held ? 0.6 : 0.8
+                    epsilon: 0.002
+                }
+                scale: cardScale.value
                 opacity: away || (!modelData.onActive && !win.spread) ? 0 : 1
                 Behavior on opacity { Fade { speed: "default" } }
                 visible: opacity > 0.01
 
+                HoverHandler {
+                    id: cardHover
+                    margin: 14   // keeps the corner close button alive while the pointer is on it
+                }
+
+                // the chosen card's back plate: a `secondary` plate peeking out 8 px behind it, fading in and out
+                // in place (calmer than a plate gliding between cards); it waits until the cards have mostly landed
+                Rectangle {
+                    anchors.fill: parent
+                    anchors.margins: -8
+                    radius: frame.radius + 8
+                    color: Colors.secondary
+                    opacity: card.isSel && win.plateOk && !card.held && !win.dragging ? 1 : 0
+                    Behavior on opacity { Fade { speed: "default" } }
+                    visible: opacity > 0.01
+                }
+                // resting cards sit on level 1; the chosen and the dragged one lift to level 3
+                Elevation {
+                    anchors.fill: frame
+                    radius: frame.radius
+                    level: !win.spread || card.away ? 0 : card.held || card.isSel ? 3 : 1
+                }
                 ClippingRectangle {
                     id: frame
                     anchors.fill: parent
                     // the window's own rounding at rest; rounder in the grid, roundest when chosen
-                    radius: !win.spread ? 20 : card.isSel ? Motion.shapeExtraLarge : Motion.shapeLarge
-                    Behavior on radius { Spring {} }
+                    SpringValue {
+                        id: frameRadius
+                        target: !win.spread ? Motion.shapeLargeIncreased : card.isSel ? Motion.shapeExtraLarge : Motion.shapeLarge
+                        stiffness: 800
+                        ratio: 0.7
+                    }
+                    radius: Math.max(0, frameRadius.value)
                     color: Colors.surface_container_high
 
                     // the picture from last time, until the live one lands
@@ -699,58 +952,117 @@ PanelWindow {
                         visible: opacity > 0
                         Behavior on opacity { Fade {} }
                     }
-                    // the rest dim a touch so the chosen one reads first
-                    Rectangle {
-                        anchors.fill: parent
-                        color: Colors.scrim
-                        opacity: win.spread && win.selected >= 0 && !card.isSel ? 0.16 : 0
-                        Behavior on opacity { Fade {} }
+                    StateLayer {
+                        hovered: card.hot
+                        tint: Colors.on_surface
                     }
                 }
 
-                // the chosen window's name, in a pill under it
-                Rectangle {
-                    id: label
+                // the app's icon on a round plate over the card's bottom edge
+                Item {
+                    id: appBadge
+                    width: 44
+                    height: 44
                     anchors.horizontalCenter: parent.horizontalCenter
-                    anchors.top: parent.bottom
-                    anchors.topMargin: 10
-                    readonly property real maxW: Math.max(160, card.width + 40)
-                    width: Math.min(28 + 20 + 8 + titleText.implicitWidth, maxW)
-                    height: 36
-                    radius: height / 2
-                    color: Colors.primary_container
-                    opacity: card.isSel && !card.held ? 1 : 0
-                    scale: card.isSel && !card.held ? 1 : 0.8
-                    Behavior on opacity { Fade {} }
-                    Behavior on scale { Spring {} }
+                    y: parent.height - height / 2 - 6
+                    z: 1
+                    SpringValue {
+                        id: badgeIn
+                        target: win.spread && card.go && !card.held && !card.away ? 1 : 0
+                        stiffness: 800
+                        ratio: 0.6
+                        epsilon: 0.002
+                    }
+                    scale: 0.4 + 0.6 * badgeIn.value
+                    opacity: Math.max(0, Math.min(1, badgeIn.value * 1.6))
                     visible: opacity > 0.01
 
-                    Row {
-                        id: labelRow
-                        anchors.centerIn: parent
-                        spacing: 8
+                    Elevation {
+                        anchors.fill: parent
+                        radius: width / 2
+                        level: 2
+                    }
+                    Rectangle {
+                        anchors.fill: parent
+                        radius: width / 2
+                        color: Colors.surface_container_high
                         Image {
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: 20
-                            height: 20
-                            sourceSize: Qt.size(40, 40)
+                            anchors.centerIn: parent
+                            width: 30
+                            height: 30
+                            sourceSize: Qt.size(60, 60)
                             source: card.modelData.icon || ""
                             smooth: true
                         }
-                        StyledText {
-                            anchors.verticalCenter: parent.verticalCenter
-                            id: titleText
-                            width: Math.min(implicitWidth, label.maxW - 28 - 20 - 8)
-                            role: "labelLarge"
-                            emphasized: true
-                            elide: Text.ElideRight
-                            color: Colors.on_primary_container
-                            text: card.modelData.title
-                        }
+                    }
+                }
+
+                // every card's title under it; the chosen one's turns into a primary pill
+                Item {
+                    id: label
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    anchors.top: parent.bottom
+                    anchors.topMargin: 26
+                    readonly property real maxW: Math.max(140, card.width + 24)
+                    // measured in the emphasized weight, so the pill keeps its width when it lights up
+                    width: Math.min(measure.implicitWidth + 32, maxW)
+                    height: 32
+                    SpringValue {
+                        id: labelIn
+                        target: win.spread && card.go && !card.held && !card.away ? 1 : 0
+                        stiffness: 380
+                        ratio: 0.8
+                        epsilon: 0.002
+                    }
+                    opacity: Math.max(0, Math.min(1, labelIn.value * 1.4))
+                    transform: Translate { y: (1 - labelIn.value) * -8 }
+                    visible: opacity > 0.01
+
+                    StyledText {
+                        id: measure
+                        visible: false
+                        role: "labelLarge"
+                        emphasized: true
+                        text: card.modelData.title
+                    }
+                    SpringValue {
+                        id: labelPillScaleS
+                        target: card.isSel && !card.held ? 1 : 0.85
+                        stiffness: 800
+                        ratio: 0.6
+                        epsilon: 0.002
+                    }
+                    Rectangle {
+                        anchors.fill: parent
+                        radius: height / 2
+                        color: Colors.primary_container
+                        opacity: card.isSel && !card.held ? 1 : 0
+                        scale: labelPillScaleS.value
+                        Behavior on opacity { Fade {} }
+                    }
+                    StyledText {
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.leftMargin: 16
+                        anchors.rightMargin: 16
+                        anchors.verticalCenter: parent.verticalCenter
+                        horizontalAlignment: Text.AlignHCenter
+                        role: "labelLarge"
+                        emphasized: card.isSel
+                        elide: Text.ElideRight
+                        color: card.isSel ? Colors.on_primary_container : Colors.on_surface_variant
+                        text: card.modelData.title
                     }
                 }
 
                 // App Exposé: the window's workspace, as a kanji on a shape at its corner; sunny when chosen
+                SpringValue {
+                    id: wsBadgeScaleS
+                    target: win.spread && !card.held ? 1 : 0.4
+                    stiffness: 800
+                    ratio: 0.6
+                    epsilon: 0.002
+                }
                 ShapeBadge {
                     width: 32
                     height: 32
@@ -758,9 +1070,8 @@ PanelWindow {
                     y: -8
                     z: 1
                     visible: win.appMode
-                    scale: win.spread && !card.held ? 1 : 0.4
+                    scale: wsBadgeScaleS.value
                     opacity: win.spread && !card.held ? 1 : 0
-                    Behavior on scale { Spring { speed: "fast" } }
                     Behavior on opacity { Fade {} }
                     shapeRest: "cookie9"
                     shapeActive: "sunny"
@@ -807,13 +1118,7 @@ PanelWindow {
                     }
                     onReleased: mouse => {
                         if (mouse.button === Qt.MiddleButton) {
-                            if (!card.modelData.handle)
-                                return;
-                            // the card shrinks away first; the app closes once it's gone, so the
-                            // reflow and teardown don't land mid-animation
-                            win.sent = Object.assign({}, win.sent, { [card.modelData.addr]: -1 });
-                            win.layout();
-                            win.closeLater(card.modelData.handle);
+                            win.closeCard(card.index);
                             return;
                         }
                         if (card.held) {
@@ -828,22 +1133,60 @@ PanelWindow {
                         win.choose(card.index);
                     }
                 }
+
+                // close, on the hovered card's corner (middle-click does the same)
+                IconButton {
+                    id: closeBtn
+                    x: -10
+                    y: -10
+                    z: 3
+                    icon: "close"
+                    size: "xs"
+                    style: "tonal"
+                    readonly property bool on: card.hot && !!card.modelData.handle
+                    enabled: on
+                    SpringValue {
+                        id: closeIn
+                        target: closeBtn.on ? 1 : 0
+                        stiffness: 800
+                        ratio: 0.6
+                        epsilon: 0.002
+                    }
+                    scale: 0.4 + 0.6 * closeIn.value
+                    opacity: Math.max(0, Math.min(1, closeIn.value * 1.6))
+                    visible: opacity > 0.01
+                    onClicked: win.closeCard(card.index)
+                    Tooltip { text: "Close window"; keys: "Middle-click" }
+                }
             }
         }
 
         // the keys, at the bottom
-        Rectangle {
+        Item {
+            id: hintPill
             anchors.horizontalCenter: parent.horizontalCenter
-            anchors.bottom: parent.bottom
-            anchors.bottomMargin: win.spread ? 20 : -height - 8
-            Behavior on anchors.bottomMargin { Spring { speed: "default"; expressive: win.spread } }
             width: hints.width + 2 * 20
             height: 40
-            radius: height / 2
-            color: Colors.surface_container_high
+            SpringValue {
+                id: hintY
+                target: win.spread ? stage.height - 20 - hintPill.height : stage.height + 8
+                stiffness: win.spread ? 380 : 700
+                ratio: win.spread ? 0.8 : 0.9
+            }
+            y: hintY.value
             opacity: win.spread ? 1 : 0
             Behavior on opacity { Fade {} }
 
+            Elevation {
+                anchors.fill: parent
+                radius: height / 2
+                level: 1
+            }
+            Rectangle {
+                anchors.fill: parent
+                radius: height / 2
+                color: Colors.surface_container
+            }
             Row {
                 id: hints
                 anchors.centerIn: parent

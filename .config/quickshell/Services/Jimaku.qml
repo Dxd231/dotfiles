@@ -187,7 +187,7 @@ Singleton {
             (f.parts || []).forEach(p => {
                 const m = AniList.entryFor(fk, p.id);
                 p.files.forEach(x => {
-                    out[x[0]] = { anilistId: m ? m.id : 0, ep: x[1], key: fk + "|" + p.id };
+                    out[x[0]] = { anilistId: m && typeof m.id === "number" ? m.id : 0, ep: x[1], key: fk + "|" + p.id };
                 });
             });
         });

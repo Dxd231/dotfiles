@@ -185,6 +185,45 @@ pub fn recents(state: Option<&Path>, xbel: &Path, limit: usize, hidden: bool) ->
     out
 }
 
+/// What one LocalSend device sent us (`<state>/localsend/history.jsonl`, a line per finished receive:
+/// {fingerprint, alias, at, paths}, written by the shell's scripts/localsend.py), newest first. `entry.mtime` is
+/// when it arrived; `modified` keeps the file's own. Folders stay (a sent folder lands as one); what has since
+/// been moved or deleted is left out.
+pub fn received(history: &Path, fingerprint: &str, limit: usize, hidden: bool) -> Vec<Value> {
+    let mut at: HashMap<String, i64> = HashMap::new();
+    if let Ok(text) = fs::read_to_string(history) {
+        for line in text.lines() {
+            let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
+            if v.get("fingerprint").and_then(Value::as_str) != Some(fingerprint) {
+                continue;
+            }
+            let t = v.get("at").and_then(Value::as_i64).unwrap_or(0);
+            for p in v.get("paths").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
+                let e = at.entry(p.to_string()).or_insert(0);
+                *e = (*e).max(t);
+            }
+        }
+    }
+    let mut v: Vec<(String, i64)> = at.into_iter().filter(|(p, _)| p.starts_with('/')).collect();
+    v.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let mut out = Vec::new();
+    for (p, t) in v {
+        if out.len() >= limit {
+            break;
+        }
+        let Some(e) = list::entry(Path::new(&p)) else { continue };
+        if e.hidden && !hidden {
+            continue;
+        }
+        let mut j = e.json();
+        j["modified"] = json!(e.mtime);
+        j["mtime"] = json!(t);
+        j["parent"] = json!(Path::new(&p).parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default());
+        out.push(j);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -232,6 +271,31 @@ mod tests {
         assert_eq!(names, ["b.txt", "c.txt", "a.txt"]);
         assert_eq!(v[1]["parent"].as_str().unwrap(), d.join("sub").to_string_lossy());
         assert_eq!(recents(None, &xbel, 1, false).len(), 1);
+        fs::remove_dir_all(&d).unwrap();
+    }
+    #[test]
+    fn received_by_device_newest_first() {
+        let d = std::env::temp_dir().join(format!("qsf-recv-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(d.join("pics")).unwrap();
+        for n in ["a.txt", "b.txt", "pics/c.png"] {
+            fs::write(d.join(n), "x").unwrap();
+        }
+        let p = |n: &str| d.join(n).to_string_lossy().into_owned();
+        let h = d.join("history.jsonl");
+        let line = |fp: &str, at: i64, ps: &[String]| json!({ "fingerprint": fp, "alias": "x", "at": at, "paths": ps }).to_string();
+        fs::write(&h, [
+            line("AA", 10, &[p("a.txt")]),
+            line("BB", 20, &[p("b.txt")]),
+            "not json".to_string(),
+            line("AA", 30, &[p("pics"), p("gone.txt")]),
+        ].join("\n")).unwrap();
+        let v = received(&h, "AA", 10, false);
+        let names: Vec<&str> = v.iter().map(|e| e["name"].as_str().unwrap()).collect();
+        assert_eq!(names, ["pics", "a.txt"]);
+        assert_eq!(v[0]["mtime"].as_i64(), Some(30));
+        assert!(received(&h, "CC", 10, false).is_empty());
+        assert!(received(&d.join("nope"), "AA", 10, false).is_empty());
         fs::remove_dir_all(&d).unwrap();
     }
 }

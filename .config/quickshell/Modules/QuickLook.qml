@@ -57,13 +57,17 @@ Item {
             return "Today, " + Qt.formatTime(d, "HH:mm");
         return Qt.formatDate(d, d.getFullYear() === now.getFullYear() ? "d MMM" : "d MMM yyyy");
     }
-    readonly property string meta: {
-        if (!ready)
-            return kindLabel;
-        if (facts.missing)
-            return "Moved or deleted";
-        return [kindLabel, dir ? facts.count + (facts.count === 1 ? " item" : " items") : bytes(facts.size), when(facts.mtime)].join(" · ");
-    }
+    readonly property bool isMissing: ready && !!facts.missing
+    readonly property color kindBg: isMissing ? Colors.error_container
+        : (kind === "image" || kind === "video" || kind === "audio") ? Colors.tertiary_container
+        : (kind === "folder" || kind === "archive") ? Colors.primary_container
+        : Colors.secondary_container
+    readonly property color kindFg: isMissing ? Colors.on_error_container
+        : (kind === "image" || kind === "video" || kind === "audio") ? Colors.on_tertiary_container
+        : (kind === "folder" || kind === "archive") ? Colors.on_primary_container
+        : Colors.on_secondary_container
+    readonly property string sizeChip: !ready || isMissing ? "" : dir ? (facts.count + (facts.count === 1 ? " item" : " items")) : bytes(facts.size)
+    readonly property string dateChip: !ready || isMissing ? "" : when(facts.mtime)
 
     // ---- facts: read once the selection rests a moment (arrowing through a list doesn't start a process per row)
     onPathChanged: if (shown) rest.restart()
@@ -150,45 +154,54 @@ Item {
             height: card.height - 32
             spacing: 12
 
-            // ---- name and a kind · size · date pill
-            ColumnLayout {
+            // ---- kind-coded header strip + solid InfoPill metadata chips
+            RowLayout {
                 Layout.fillWidth: true
-                spacing: 8
+                spacing: 12
                 opacity: preview.swap
                 transform: Translate { y: (1 - preview.swap) * 6 }
-                StyledText {
-                    Layout.fillWidth: true
-                    role: "titleLarge"
-                    emphasized: true
-                    elide: Text.ElideMiddle
-                    text: ql.name
+
+                ShapeBadge {
+                    Layout.preferredWidth: 44
+                    Layout.preferredHeight: 44
+                    shapeRest: "cookie9"
+                    color: ql.kindBg
+                    Icon {
+                        anchors.centerIn: parent
+                        size: 22
+                        name: ql.isMissing ? "error" : FileKind.glyph(ql.kind)
+                        color: ql.kindFg
+                    }
                 }
-                Rectangle {
-                    Layout.preferredHeight: 28
-                    Layout.preferredWidth: metaRow.implicitWidth + 24
-                    radius: height / 2
-                    color: ql.ready && ql.facts.missing ? Colors.error_container : Colors.secondary_container
-                    Behavior on color { ColorFade {} }
-                    // the row takes its new width at once while the pill springs after it: pinned left and clipped
-                    clip: true
-                    Behavior on Layout.preferredWidth { Spring { speed: "fast" } }
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 6
+                    StyledText {
+                        Layout.fillWidth: true
+                        role: "titleLarge"
+                        emphasized: true
+                        elide: Text.ElideMiddle
+                        text: ql.name
+                    }
                     Row {
-                        id: metaRow
-                        anchors.left: parent.left
-                        anchors.leftMargin: 12
-                        anchors.verticalCenter: parent.verticalCenter
                         spacing: 6
-                        Icon {
-                            anchors.verticalCenter: parent.verticalCenter
-                            size: 16
-                            name: FileKind.glyph(ql.kind)
-                            color: ql.ready && ql.facts.missing ? Colors.on_error_container : Colors.on_secondary_container
+                        InfoPill {
+                            text: ql.isMissing ? "Moved or deleted" : ql.kindLabel
+                            container: ql.kindBg
+                            content: ql.kindFg
                         }
-                        SwapText {
-                            anchors.verticalCenter: parent.verticalCenter
-                            role: "labelLarge"
-                            color: ql.ready && ql.facts.missing ? Colors.on_error_container : Colors.on_secondary_container
-                            value: ql.meta
+                        InfoPill {
+                            visible: ql.sizeChip !== ""
+                            text: ql.sizeChip
+                            container: Colors.secondary_container
+                            content: Colors.on_secondary_container
+                        }
+                        InfoPill {
+                            visible: ql.dateChip !== ""
+                            text: ql.dateChip
+                            container: Colors.surface_container_highest
+                            content: Colors.on_surface_variant
                         }
                     }
                 }
@@ -243,6 +256,7 @@ Item {
                 IconButton {
                     icon: "close"
                     onClicked: ql.closeRequested()
+                    Tooltip { text: "Close preview"; keys: ql.closeKeys }
                 }
             }
         }

@@ -2,16 +2,18 @@ import QtQuick
 import QtQuick.Shapes
 import qs
 
-// A filled M3 Expressive shape that morphs between the spec's shapes (soft burst, 9-sided cookie,
-// pentagon, pill, sunny, 4-sided cookie, oval, four-point star): the outline is the blend of two polar radius
-// functions. Set `fromShape` and `shape`, then animate `morph` 0 -> 1.
+// A filled M3 Expressive shape that morphs between two of the real shapes (Shapes.poly) the Android way:
+// corners travel to matching corners. Set `fromShape` and `shape`, then animate `morph` 0 -> 1 (overshoot
+// past 1 extrapolates, like Compose). Drawn at Shapes.spinFit, so turning it never leaves the box.
+// MaterialShape is the self-driving twin (it springs on its own); this one is driven by the caller.
 Item {
     id: root
 
     // a name from Shapes (numbers from before the names still resolve)
     property var shape: "cookie4"
     property var fromShape: "cookie4"
-    // optional second "from" shape blended in by fromMix (0..1), for re-targeting mid-morph without a jump
+    // optional second "from" shape blended in by fromMix (0..1), for re-targeting mid-morph without a jump;
+    // the start outline is rebuilt only when these change, not per frame
     property var fromShape2: null
     property real fromMix: 0
     property real morph: 1
@@ -19,49 +21,52 @@ Item {
     property color color: Colors.primary
     // draw thin shapes even when small (see the rule in Shapes)
     property bool allowThin: false
+    // CurveRenderer leaves uneven edge pixels on small shapes on the NVIDIA card; small badges draw with the
+    // geometry renderer inside a 4x MSAA layer instead (the same fix as Icon.qml)
+    property int rendererType: Shape.CurveRenderer
 
     Behavior on color { ColorFade {} }
 
     implicitWidth: 180
     implicitHeight: 180
 
+    readonly property real _size: Math.min(width, height)
+    readonly property string _a: Shapes.forSize(fromShape, _size, allowThin)
+    readonly property string _b: Shapes.forSize(shape, _size, allowThin)
+    readonly property string _a2: fromShape2 === null ? "" : Shapes.forSize(fromShape2, _size, allowThin)
+
+    // the Morph from the start outline to `shape`, or null when there is nothing to morph
+    readonly property var _morph: {
+        if (_a2 !== "" && fromMix > 0)
+            return Shapes.morphFromCubics(Shapes.morph(_a, _a2).asCubics(fromMix), _b);
+        return _a === _b ? null : Shapes.morph(_a, _b);
+    }
+    readonly property real _fitFrom: _a2 !== "" ? (1 - fromMix) * Shapes.spinFit([_a]) + fromMix * Shapes.spinFit([_a2]) : Shapes.spinFit([_a])
+    readonly property real _fitTo: Shapes.spinFit([_b])
+
+    readonly property string _path: {
+        // a hidden shape keeps no outline: the heatmaps alone hold hundreds of hidden ones
+        if (!visible || width <= 0 || height <= 0)
+            return "";
+        const m = morph;
+        const t = Math.max(0, Math.min(1, m));
+        const fit = (1 - t) * _fitFrom + t * _fitTo;
+        const cubics = _morph === null ? Shapes.poly(_b).cubics : _morph.asCubics(m);
+        return Shapes.svg(cubics, width, height, fit);
+    }
+
     Shape {
         anchors.fill: parent
         // a quarter turn per morph on top of the slow drift
         rotation: root.spin + root.morph * 90
-        preferredRendererType: Shape.CurveRenderer
+        preferredRendererType: root.rendererType
 
         ShapePath {
             strokeWidth: -1
             strokeColor: "transparent"
             fillColor: root.color
-            PathPolyline {
-                path: {
-                    // a hidden shape keeps no outline: 241 points plus the curve geometry are ~200 KB each,
-                    // and the heatmaps alone hold hundreds of hidden ones
-                    if (!root.visible)
-                        return [];
-                    const cx = root.width / 2, cy = root.height / 2, R = Math.min(cx, cy);
-                    const m = root.morph;
-                    const pts = [];
-                    const size = Math.min(root.width, root.height);
-                    const a = Shapes.forSize(root.fromShape, size, root.allowThin), b = Shapes.forSize(root.shape, size, root.allowThin);
-                    const a2 = root.fromShape2 === null ? null : Shapes.forSize(root.fromShape2, size, root.allowThin);
-                    const k = root.fromMix;
-                    // the radius functions, looked up once (not per point)
-                    const fa = Shapes.table[Shapes.resolve(a)].r, fb = Shapes.table[Shapes.resolve(b)].r;
-                    const fa2 = a2 ? Shapes.table[Shapes.resolve(a2)].r : null;
-                    // badge-sized shapes look the same with half the points (this runs every frame of a morph)
-                    const n = size <= 96 ? 120 : 240;
-                    for (let i = 0; i <= n; i++) {
-                        const t = i / n * Math.PI * 2;
-                        const ra = fa2 ? (1 - k) * fa(t) + k * fa2(t) : fa(t);
-                        const r = R * ((1 - m) * ra + m * fb(t));
-                        pts.push(Qt.point(cx + r * Math.cos(t), cy + r * Math.sin(t)));
-                    }
-                    return pts;
-                }
-            }
+            fillRule: ShapePath.WindingFill
+            PathSvg { path: root._path }
         }
     }
 }

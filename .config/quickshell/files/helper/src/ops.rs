@@ -102,6 +102,13 @@ pub fn handle(op: &str, req: &Value, st: &State) -> Result<Value, String> {
             let limit = req.get("limit").and_then(Value::as_u64).unwrap_or(200) as usize;
             Ok(json!({ "entries": recents::recents(state.as_deref(), &xbel, limit, flag(req, "hidden", false)) }))
         }
+        // what one LocalSend device sent us (the shell's worker keeps the history in `state`), newest first
+        "received" => {
+            let state = path_arg(req, "state")?;
+            let fp = req.get("fingerprint").and_then(Value::as_str).filter(|f| !f.is_empty()).ok_or("missing fingerprint")?;
+            let limit = req.get("limit").and_then(Value::as_u64).unwrap_or(500) as usize;
+            Ok(json!({ "entries": recents::received(&state.join("localsend/history.jsonl"), fp, limit, flag(req, "hidden", false)) }))
+        }
         // Files opened `path`: remember it for the Recents list
         "recent_add" => {
             let state = path_arg(req, "state")?;
@@ -205,6 +212,20 @@ pub fn handle(op: &str, req: &Value, st: &State) -> Result<Value, String> {
             }
             Ok(Value::Null)
         }
+        // media quick actions (tools.rs): {job, action, paths, opts?}; answers when done
+        "tools_caps" => Ok(crate::tools::caps()),
+        "tools" => {
+            let job = req.get("job").and_then(Value::as_u64).ok_or("missing job")?;
+            let action = req.get("action").and_then(Value::as_str).ok_or("missing action")?.to_string();
+            let paths = paths_arg(req, "paths");
+            if paths.is_empty() {
+                return Err("nothing to do".into());
+            }
+            let opts = req.get("opts").cloned().unwrap_or_else(|| json!({}));
+            let id = req.get("id").cloned().unwrap_or(Value::Null);
+            st.jobs.spawn(job, st.out.clone(), id, move |ctl, out| crate::tools::run(job, &action, &paths, &opts, ctl, out));
+            Ok(Value::Null)
+        }
         "complete" => Ok(crate::archive::complete(req.get("typed").and_then(Value::as_str).unwrap_or(""), 12)),
         "answer" => {
             let job = req.get("job").and_then(Value::as_u64).ok_or("missing job")?;
@@ -263,6 +284,11 @@ pub fn handle(op: &str, req: &Value, st: &State) -> Result<Value, String> {
         }
         "chmod_put" => Ok(crate::info::chmod_put(req.get("modes").and_then(Value::as_object).ok_or("missing modes")?)),
         "apps" => Ok(crate::info::apps(&paths_arg(req, "paths"))),
+        "winrun" => crate::win::run(req, &st.out),
+        "runners" => crate::win::runners(),
+        "shortcut" => crate::win::shortcut(req),
+        "winkill" => crate::win::winkill(req),
+        "pe_info" => crate::win::pe_info(&path_arg(req, "path")?),
         "set_default" => {
             let s = |k: &str| req.get(k).and_then(Value::as_str).unwrap_or("").to_string();
             crate::info::set_default(&s("mime"), &s("app"))

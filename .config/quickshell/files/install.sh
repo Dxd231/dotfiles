@@ -20,6 +20,15 @@ mime="$HOME/.config/mimeapps.list"
 [ -f "$mime" ] && sed -i 's/qs-files\.desktop/material-finder.desktop/g' "$mime"
 command -v update-desktop-database >/dev/null && update-desktop-database "$HOME/.local/share/applications" || true
 
+# Windows programs: qs-winrun (winrun.sh, linked so edits follow) and its desktop entry; Finder runs .exe files
+# through it itself. Making it the system default (launcher, dock, browser downloads) is a separate step:
+#   xdg-mime default qs-winrun.desktop application/vnd.microsoft.portable-executable application/x-ms-dos-executable application/x-msdownload application/x-msi application/x-bat
+ln -sf "$here/winrun.sh" "$HOME/.local/bin/qs-winrun"
+echo "linked $HOME/.local/bin/qs-winrun"
+sed "s|@RUN@|$HOME/.local/bin/qs-winrun|g" "$here/qs-winrun.desktop.in" > "$HOME/.local/share/applications/qs-winrun.desktop"
+echo "installed $HOME/.local/share/applications/qs-winrun.desktop"
+command -v update-desktop-database >/dev/null && update-desktop-database "$HOME/.local/share/applications" || true
+
 # FileManager1: a browser's "Show in folder" opens Files. The user-level service file wins over the system
 # one (Nautilus), so it is only written when none exists or it is ours; another file is left alone.
 svc="$HOME/.local/share/dbus-1/services/org.freedesktop.FileManager1.service"

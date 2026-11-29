@@ -1,359 +1,76 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Layouts
 import Quickshell
 import Quickshell.Io
-import Quickshell.Wayland
-import qs
 import qs.Components
+import qs.Services
 
-// An M3 Expressive date picker (the bar already shows the time): a primary circle that springs between days, today on a
-// tonal circle, a month name that rolls, cells that pop in along the diagonal.
-BarPopup {
-    id: win
+// The calendar panel's handle, always built: the bar's date button, IPC and a reminder's "Open" use it. The panel
+// itself (CalendarPopupView) is built on first open and freed after it closes (Components/LazyPanel.qml).
+Scope {
+    id: root
 
-    WlrLayershell.namespace: "quickshell:calendar_popup"
-    panelWidth: 380
-    // the relative chip collapses in and out, so the panel follows the body instead of springing again
-    followBody: true
+    property Item anchorItem: null
+    property alias isOpen: panel.isOpen
+    // builds the panel ahead of a likely open (the bar's date button calls it on hover)
+    function prewarm() { panel.prewarm(); }
 
-    property var today: new Date()
-    property var selectedDate: new Date()
-    // the month on show: set once (not bound to `today`, which ticks every second and would rebuild the grid)
-    property var viewDate: { const n = new Date(); return new Date(n.getFullYear(), n.getMonth(), 1); }
-    readonly property var gridCells: buildGrid(viewDate)
-
-    readonly property int cell: 44
-    readonly property int gap: 4
-    readonly property int selIndex: gridCells.findIndex(c => isSameDay(c.date, selectedDate))
-    readonly property int todayIndex: gridCells.findIndex(c => isSameDay(c.date, today))
-    // the clock part of the popup is "away from today" when the picker has moved off it
-    readonly property bool offToday: !isSameDay(selectedDate, today) || viewDate.getMonth() !== today.getMonth() || viewDate.getFullYear() !== today.getFullYear()
-
-    // month change: direction of travel, pop-in progress and the grid's slide offset
-    property int monthDir: 1
-    property real monthPhase: 1
-    readonly property real slide: slideSv.value
-    property int _prevKey: viewDate.getFullYear() * 12 + viewDate.getMonth()
-
-    function cellX(i) { return (i % 7) * (cell + gap); }
-    function cellY(i) { return Math.floor(i / 7) * (cell + gap); }
-    // overshooting ease for the per-cell pop
-    function backOut(p) { const c1 = 2.2, c3 = c1 + 1; return 1 + c3 * Math.pow(p - 1, 3) + c1 * Math.pow(p - 1, 2); }
-
-    function reset() {
-        today = new Date();
-        selectedDate = new Date();
-        viewDate = new Date(today.getFullYear(), today.getMonth(), 1);
+    function toggle() { panel.toggle(); }
+    function show() { panel.show(); }
+    function hide() { panel.hide(); }
+    // open the panel on a day ("yyyy-MM-dd")
+    function showDay(key) {
+        panel.run(v => {
+            v.show();
+            v.showDay(key);
+        });
     }
-    function shiftMonth(delta) {
-        viewDate = new Date(viewDate.getFullYear(), viewDate.getMonth() + delta, 1);
+
+    // open the panel on a day with a new event's form
+    function newEvent(key) {
+        panel.run(v => {
+            v.show();
+            v.newEvent(key);
+        });
     }
-    function isSameDay(a, b) {
-        return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
-    }
-    function relativeDay(target) {
-        const t = new Date(today.getFullYear(), today.getMonth(), today.getDate());
-        const d = new Date(target.getFullYear(), target.getMonth(), target.getDate());
-        const n = Math.round((d - t) / 86400000);
-        return n === 0 ? "Today" : n === 1 ? "Tomorrow" : n === -1 ? "Yesterday" : n > 1 ? `In ${n} days` : `${-n} days ago`;
-    }
-    function buildGrid(vd) {
-        const year = vd.getFullYear(), month = vd.getMonth();
-        const first = new Date(year, month, 1).getDay();
-        const cells = [];
-        for (let i = 0; i < 42; i++) {
-            const d = new Date(year, month, 1 - first + i);
-            cells.push({ date: d, inMonth: d.getMonth() === month });
+
+    LazyPanel {
+        id: panel
+        CalendarPopupView {
+            anchorItem: root.anchorItem
+            onIsOpenChanged: panel.isOpen = isOpen
         }
-        return cells;
     }
 
-    onIsOpenChanged: {
-        if (!isOpen)
-            return;
-        reset();
-        monthDir = 1;
-        monthAnim.restart();
-    }
-
-    // a new month: remember which way we went, pop the cells in and throw the grid sideways
-    onViewDateChanged: {
-        const key = viewDate.getFullYear() * 12 + viewDate.getMonth();
-        if (key === _prevKey)
-            return;
-        monthDir = key > _prevKey ? 1 : -1;
-        _prevKey = key;
-        monthAnim.restart();
-        slideSv.jump(monthDir * 44);
-        slideSv.target = 0;
-    }
-    // the grid's sideways throw on a month change (default spatial spring)
-    SpringValue {
-        id: slideSv
-        stiffness: 380
-        ratio: 0.8
-        epsilon: 0.1
-    }
-    NumberAnimation {
-        id: monthAnim
-        target: win
-        property: "monthPhase"
-        from: 0
-        to: 1
-        duration: 700
+    // a reminder's "Open": show its day
+    Connections {
+        target: Calendar
+        function onOpenRequested(key) { root.showDay(key); }
     }
 
     IpcHandler {
         target: "calendar"
-        function toggle(): void { win.toggle(); }
-        function show(): void { win.show(); }
-        function open(): void { win.show(); }
-        function hide(): void { win.hide(); }
-        function close(): void { win.hide(); }
-    }
-
-    // only keeps the today burst and the relative chip honest across midnight
-    Timer {
-        interval: 60000
-        running: win.isOpen
-        repeat: true
-        onTriggered: win.today = new Date()
-    }
-
-    // ---- month bar ----
-    RowLayout {
-        Layout.fillWidth: true
-        Layout.leftMargin: 8
-        spacing: 8
-
-        // the month name rolls up or down depending on the direction of travel; the year stays put
-        Item {
-            id: monthRoll
-            Layout.fillWidth: true
-            implicitHeight: monthNow.implicitHeight
-            readonly property string target: Qt.formatDate(win.viewDate, "MMMM")
-            property string shown: target
-
-            onTargetChanged: {
-                if (target === shown)
-                    return;
-                monthNext.text = target;
-                monthShift.restart();
-            }
-
-            Row {
-                spacing: 8
-
-                Item {
-                    id: monthClip
-                    height: monthRoll.height
-                    clip: true
-                    // wide enough for whichever name is on show, springing between widths
-                    width: Math.max(monthNow.implicitWidth, monthShift.running ? monthNext.implicitWidth : 0)
-                    Behavior on width { Spring { speed: "fast"; expressive: false } }
-
-                    StyledText {
-                        id: monthNow
-                        role: "headlineMedium"
-                        emphasized: true
-                        text: monthRoll.shown
-                    }
-                    StyledText {
-                        id: monthNext
-                        role: "headlineMedium"
-                        emphasized: true
-                        visible: monthShift.running
-                        y: win.monthDir * monthRoll.height
-                    }
-                }
-                StyledText {
-                    id: yearText
-                    y: monthRoll.height - height - 2
-                    role: "titleLarge"
-                    color: Colors.primary
-                    text: Qt.formatDate(win.viewDate, "yyyy")
-                }
-            }
-            ParallelAnimation {
-                id: monthShift
-                NumberAnimation { target: monthNow; property: "y"; from: 0; to: -win.monthDir * monthRoll.height; duration: Motion.expressiveFastSpatialDuration; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.expressiveFastSpatial }
-                NumberAnimation { target: monthNext; property: "y"; from: win.monthDir * monthRoll.height; to: 0; duration: Motion.expressiveFastSpatialDuration; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.expressiveFastSpatial }
-                onFinished: {
-                    monthRoll.shown = monthNext.text;
-                    monthNow.y = 0;
-                }
-            }
+        function toggle(): void { root.toggle(); }
+        function show(): void { root.show(); }
+        function open(): void { root.show(); }
+        function hide(): void { root.hide(); }
+        function close(): void { root.hide(); }
+        // open on a day: "" is today
+        function openDay(key: string): void { root.showDay(key || Calendar.todayKey); }
+        // the new-event form on a day: "" is today
+        function newEvent(key: string): void { root.newEvent(key || Calendar.todayKey); }
+        // add <yyyy-MM-dd|""> <HH:mm|""> <title>: "" date is today, "" time is all day
+        function add(date: string, time: string, title: string): string {
+            return Calendar.addEvent({ title: title, date: date || Calendar.todayKey, start: time });
         }
-
-        // pops in only while the picker is away from today
-        IconButton {
-            icon: "today"
-            style: "tonal"
-            enabled: win.offToday
-            opacity: win.offToday ? 1 : 0
-            scale: win.offToday ? 1 : 0.4
-            Behavior on opacity { Fade { speed: "default" } }
-            Behavior on scale { Spring { speed: "default" } }
-            onClicked: win.reset()
-        }
-        IconButton { icon: "chevron_left"; style: "tonal"; onClicked: win.shiftMonth(-1) }
-        IconButton { icon: "chevron_right"; style: "tonal"; onClicked: win.shiftMonth(1) }
-    }
-
-    // ---- day grid ----
-    Rectangle {
-        Layout.fillWidth: true
-        implicitHeight: pickerCol.implicitHeight + 16
-        radius: Motion.shapeLarge
-        color: Colors.surface_container_high
-        clip: true
-
-        ColumnLayout {
-            id: pickerCol
-            x: 8
-            y: 8
-            width: parent.width - 16
-            spacing: 4
-
-            Row {
-                Layout.alignment: Qt.AlignHCenter
-                spacing: win.gap
-                Repeater {
-                    model: ["S", "M", "T", "W", "T", "F", "S"]
-                    delegate: StyledText {
-                        required property string modelData
-                        width: win.cell
-                        height: 32
-                        horizontalAlignment: Text.AlignHCenter
-                        role: "labelLarge"
-                        emphasized: true
-                        color: Colors.primary
-                        text: modelData
-                    }
-                }
-            }
-
-            Item {
-                Layout.alignment: Qt.AlignHCenter
-                implicitWidth: 7 * win.cell + 6 * win.gap
-                implicitHeight: 6 * win.cell + 5 * win.gap
-
-                // everything in the grid is thrown sideways on a month change and springs back
-                Item {
-                    anchors.fill: parent
-                    transform: Translate { x: win.slide }
-
-                    // today: a tonal circle under the number (M3 marks it without filling it in primary)
-                    Rectangle {
-                        width: win.cell
-                        height: win.cell
-                        radius: Motion.shapeFull
-                        color: Colors.secondary_container
-                        x: win.cellX(Math.max(0, win.todayIndex)) + (win.cell - width) / 2
-                        y: win.cellY(Math.max(0, win.todayIndex)) + (win.cell - height) / 2
-                        scale: win.todayIndex >= 0 ? win.backOut(Math.min(1, win.monthPhase * 1.4)) : 0
-                    }
-
-                    // the selection: one primary circle, the size of a day, that glides to the picked day (fast spatial spring)
-                    Rectangle {
-                        id: blob
-                        width: win.cell
-                        height: win.cell
-                        radius: Motion.shapeFull
-                        color: Colors.primary
-                        x: blobX.value
-                        y: blobY.value
-                        scale: blobScale.value
-                        SpringValue { id: blobX; target: win.cellX(Math.max(0, win.selIndex)); stiffness: 800; ratio: 0.6; epsilon: 0.2 }
-                        SpringValue { id: blobY; target: win.cellY(Math.max(0, win.selIndex)); stiffness: 800; ratio: 0.6; epsilon: 0.2 }
-                        SpringValue { id: blobScale; target: win.selIndex >= 0 ? 1 : 0; stiffness: 380; ratio: 0.8 }
-                    }
-
-                    Repeater {
-                        model: win.gridCells
-                        delegate: Clickable {
-                            id: day
-                            required property var modelData
-                            required property int index
-                            readonly property bool isToday: win.isSameDay(modelData.date, win.today)
-                            readonly property bool isSelected: index === win.selIndex
-                            // staggered along the diagonal, one progress value for the whole grid
-                            readonly property real delay: (index % 7 + Math.floor(index / 7)) / 11
-                            readonly property real p: Math.max(0, Math.min(1, (win.monthPhase - delay * 0.45) / 0.55))
-
-                            x: win.cellX(index)
-                            y: win.cellY(index)
-                            width: win.cell
-                            height: win.cell
-                            restRadius: width / 2
-                            pressedRadius: Motion.shapeMedium
-                            color: "transparent"
-                            contentColor: isSelected ? Colors.on_primary : isToday ? Colors.on_secondary_container : Colors.on_surface
-                            scale: win.backOut(p)
-                            opacity: (modelData.inMonth ? 1 : Motion.disabledContent) * Math.min(1, p * 2.5)
-                            onClicked: {
-                                win.selectedDate = modelData.date;
-                                if (!modelData.inMonth)
-                                    win.viewDate = new Date(modelData.date.getFullYear(), modelData.date.getMonth(), 1);
-                            }
-
-                            StyledText {
-                                anchors.centerIn: parent
-                                role: day.isSelected || day.isToday ? "titleMedium" : "bodyLarge"
-                                emphasized: day.isSelected || day.isToday
-                                color: day.contentColor
-                                text: day.modelData.date.getDate()
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // ---- how far the picked day is: only away from today ----
-    // the layout spacing before it would snap in, so it is cancelled and the Collapse's gap springs instead
-    Collapse {
-        open: !win.isSameDay(win.selectedDate, win.today)
-        Layout.topMargin: -win.spacing
-        gap: win.spacing
-
-        Item {
-            implicitHeight: relChip.implicitHeight
-
-            // the label cross-fades, the pill springs to its width and pops on every new pick
-            Rectangle {
-                id: relChip
-                property bool popSpring: true
-                anchors.horizontalCenter: parent.horizontalCenter
-                implicitHeight: 36
-                implicitWidth: relLabel.implicitWidth + 32
-                width: implicitWidth
-                height: implicitHeight
-                radius: height / 2
-                color: Colors.secondary_container
-                Behavior on width { Spring { speed: "fast" } }
-                Behavior on scale {
-                    enabled: relChip.popSpring
-                    Spring { speed: "fast" }
-                }
-
-                SwapText {
-                    id: relLabel
-                    anchors.centerIn: parent
-                    role: "labelLarge"
-                    emphasized: true
-                    color: Colors.on_secondary_container
-                    value: win.relativeDay(win.selectedDate) + " · " + Qt.formatDate(win.selectedDate, "ddd")
-                    onValueChanged: {
-                        relChip.popSpring = false;
-                        relChip.scale = 0.85;
-                        relChip.popSpring = true;
-                        relChip.scale = 1;
-                    }
-                }
-            }
+        function remove(id: string): string { return Calendar.removeEvent(id) ? "removed" : "no such event"; }
+        function refresh(): void { Calendar.refreshFeeds(true); }
+        function day(key: string): string { return JSON.stringify(Calendar.eventsOn(key || Calendar.todayKey)); }
+        // a bridge or swapped day off; an empty name clears it
+        function holiday(key: string, name: string): void { Calendar.setHolidayExtra(key, name); }
+        function state(): string {
+            return JSON.stringify({ status: Calendar.status, detail: Calendar.statusDetail, events: Calendar.events, prefs: Calendar.prefs,
+                subs: Calendar.subs.map(x => ({ id: x.id, name: x.name, color: x.color, notify: x.notify })), lunarToday: Calendar.lunarLabel(new Date()) });
         }
     }
 }

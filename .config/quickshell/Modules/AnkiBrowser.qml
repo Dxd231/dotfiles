@@ -16,24 +16,64 @@ Item {
     readonly property bool searchFocused: search.focused
     // a row was clicked: the keys go back to the overlay (out of the search field)
     signal focusBack()
+    signal remineNote(real noteId)
+    signal previewCard(real cardId)
+    readonly property real currentCardId: current >= 0 && current < items.length ? items[current].cardId : 0
+    readonly property bool canPrevPreview: current > 0
+    readonly property bool canNextPreview: current >= 0 && current < items.length - 1
+    function editorEditsFor(noteId) {
+        return editor.noteId === noteId && editor.dirty ? editor.edits : null;
+    }
     // the overlay asks for one note (E on a card, AnkiConnect guiEditNote / guiBrowse)
     function openNote(noteId) {
         search.text = "nid:" + noteId;
         filter = "";
+        deckFilter = "";
         run(true);
     }
     function openQuery(q) {
         search.text = q;
         filter = "";
+        deckFilter = "";
         run(true);
     }
 
     // ---- the search ----
     property string filter: ""
+    property string deckFilter: ""
     property string order: "added"
     property bool reverse: true
     // read fresh on every search: a binding could still hold the old chip inside onFilterChanged
-    function fullQuery() { return [filter, search.text.trim()].filter(s => s !== "").join(" "); }
+    function fullQuery() {
+        const parts = [];
+        if (deckFilter !== "")
+            parts.push('deck:"' + deckFilter + '"');
+        if (filter !== "")
+            parts.push(filter);
+        if (search.text.trim() !== "")
+            parts.push(search.text.trim());
+        return parts.join(" ");
+    }
+    function cycleDeckFilter() {
+        const names = [""].concat((AnkiReview.decks || []).map(d => d.name));
+        const idx = names.indexOf(deckFilter);
+        deckFilter = names[(idx + 1) % names.length];
+    }
+    // Tag autocomplete when typing `tag:...` in the search field
+    readonly property var searchTagMatches: {
+        if (!search.focused)
+            return [];
+        const m = search.text.match(/(?:^|\s)tag:([^\s]*)$/);
+        if (!m)
+            return [];
+        const needle = m[1].toLowerCase();
+        return (AnkiReview.allTags || []).filter(t => needle === "" || t.toLowerCase().includes(needle)).slice(0, 8);
+    }
+    function applySearchTag(tag) {
+        search.text = search.text.replace(/((?:^|\s)tag:)([^\s]*)$/, "$1" + tag + " ");
+        typing.stop();
+        br.run(true);
+    }
     property var items: []
     property int total: 0
     property bool loading: false
@@ -111,6 +151,7 @@ Item {
         onTriggered: br.run(true)
     }
     onFilterChanged: run(true)
+    onDeckFilterChanged: run(true)
     onShownChanged: {
         if (shown) {
             run(items.length === 0);
@@ -225,7 +266,7 @@ Item {
     }
 
     // ---- bulk ops on the picked rows ----
-    property string bulkMode: ""      // "" | "tag" | "untag" | "move"
+    property string bulkMode: ""      // "" | "tag" | "untag" | "move" | "due" | "flag"
     property bool deleteArmed: false
     readonly property bool anySuspended: selectedRows.some(r => r.state === "suspended")
         || Object.keys(selected).some(k => selInfo[k] && selInfo[k][1])
@@ -240,15 +281,29 @@ Item {
     function bulkSuspend() {
         AnkiReview.edit(anySuspended ? "unsuspend" : "suspend", { cardIds: bulkIds() });
     }
+    function bulkFlag(n) {
+        AnkiReview.edit("flag", { cardIds: bulkIds(), flag: n });
+        bulkMode = "";
+    }
     function bulkApply(text) {
         const t = text.trim();
         if (t === "")
             return;
         if (bulkMode === "move")
             AnkiReview.edit("move", { cardIds: bulkIds(), deck: t });
+        else if (bulkMode === "due")
+            AnkiReview.edit("set_due", { cardIds: bulkIds(), days: t });
         else
             AnkiReview.edit(bulkMode === "tag" ? "add_tags" : "remove_tags", { noteIds: bulkNotes(), tags: t });
         bulkMode = "";
+    }
+    readonly property var bulkTagMatches: {
+        if (bulkMode !== "tag" && bulkMode !== "untag")
+            return [];
+        const needle = bulkField.text.trim().toLowerCase();
+        if (needle === "")
+            return [];
+        return (AnkiReview.allTags || []).filter(t => t.toLowerCase().includes(needle)).slice(0, 8);
     }
     function bulkDelete() {
         if (!deleteArmed) {
@@ -264,7 +319,7 @@ Item {
     }
     onSelCountChanged: {
         deleteArmed = false;
-        if (selCount < 2)
+        if (selCount < 1)
             bulkMode = "";
     }
     Timer {
@@ -306,6 +361,11 @@ Item {
             if (!ctrl)
                 return false;
             editor.save();
+            return true;
+        case Qt.Key_P:
+            if (ctrl || ev.isAutoRepeat || currentCardId <= 0)
+                return false;
+            previewCard(currentCardId);
             return true;
         case Qt.Key_Delete:
             if (selCount > 1)
@@ -369,6 +429,14 @@ Item {
             anchors.verticalCenter: parent.verticalCenter
             width: top.width - search.width - top.spacing
             spacing: 6
+            Chip {
+                visible: (AnkiReview.decks || []).length > 1
+                kind: "filter"
+                icon: "folder"
+                text: br.deckFilter === "" ? "All decks" : br.deckFilter.split("::").pop()
+                selected: br.deckFilter !== ""
+                onClicked: br.cycleDeckFilter()
+            }
             Repeater {
                 model: [{ k: "", t: "All" }, { k: "is:due", t: "Due" }, { k: "is:new", t: "New" }, { k: "is:learn", t: "Learning" },
                         { k: "is:suspended", t: "Suspended" }, { k: "tag:leech", t: "Leeches" }, { k: "added:7", t: "Added this week" },
@@ -379,6 +447,40 @@ Item {
                     text: modelData.t
                     selected: br.filter === modelData.k
                     onClicked: br.filter = modelData.k
+                }
+            }
+        }
+    }
+
+    // Search `tag:` autocomplete floating strip
+    Item {
+        id: searchTagPop
+        z: 20
+        x: top.x
+        y: top.y + search.height + 6
+        width: Math.min(460, searchTagFlow.implicitWidth + 20)
+        height: searchTagFlow.implicitHeight + 16
+        visible: br.searchTagMatches.length > 0
+        Elevation { anchors.fill: parent; radius: Motion.shapeLarge; level: 2 }
+        Rectangle {
+            anchors.fill: parent
+            radius: Motion.shapeLarge
+            color: Colors.surface_container_high
+        }
+        Flow {
+            id: searchTagFlow
+            x: 10
+            y: 8
+            width: Math.min(440, br.width - 68)
+            spacing: 6
+            Repeater {
+                model: br.searchTagMatches
+                Chip {
+                    required property string modelData
+                    kind: "assist"
+                    icon: "sell"
+                    text: modelData
+                    onClicked: br.applySearchTag(modelData)
                 }
             }
         }
@@ -407,6 +509,7 @@ Item {
                     anchors.verticalCenter: parent.verticalCenter
                     text: String(br.total)
                     role: "titleMedium"
+                    preset: "clock"
                     color: Colors.on_surface
                 }
                 SwapText {
@@ -427,26 +530,39 @@ Item {
             Row {
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
-                spacing: 2
-                Repeater {
-                    model: [{ k: "added", t: "Added" }, { k: "due", t: "Due" }, { k: "interval", t: "Interval" }, { k: "lapses", t: "Lapses" }]
-                    ConnectedButton {
-                        required property var modelData
-                        required property int index
-                        position: index === 0 ? "first" : index === 3 ? "last" : "middle"
-                        selected: br.order === modelData.k
-                        showCheck: false
-                        icon: selected ? (br.reverse ? "arrow_downward" : "arrow_upward") : ""
-                        text: modelData.t
-                        onClicked: {
-                            // the picked order flips its direction
-                            if (br.order === modelData.k)
-                                br.reverse = !br.reverse;
-                            else {
-                                br.order = modelData.k;
-                                br.reverse = modelData.k !== "due";
+                spacing: 8
+                IconButton {
+                    anchors.verticalCenter: parent.verticalCenter
+                    icon: "preview"
+                    size: "xs"
+                    style: "tonal"
+                    enabled: br.currentCardId > 0
+                    onClicked: br.previewCard(br.currentCardId)
+                    Tooltip { text: "Preview card"; keys: "P" }
+                }
+                Row {
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: 2
+                    Repeater {
+                        model: [{ k: "added", t: "Added" }, { k: "due", t: "Due" }, { k: "interval", t: "Interval" }, { k: "lapses", t: "Lapses" }]
+                        ConnectedButton {
+                            required property var modelData
+                            required property int index
+                            position: index === 0 ? "first" : index === 3 ? "last" : "middle"
+                            selected: br.order === modelData.k
+                            showCheck: false
+                            icon: selected ? (br.reverse ? "arrow_downward" : "arrow_upward") : ""
+                            text: modelData.t
+                            onClicked: {
+                                // the picked order flips its direction
+                                if (br.order === modelData.k)
+                                    br.reverse = !br.reverse;
+                                else {
+                                    br.order = modelData.k;
+                                    br.reverse = modelData.k !== "due";
+                                }
+                                br.run(true);
                             }
-                            br.run(true);
                         }
                     }
                 }
@@ -496,97 +612,216 @@ Item {
             }
         }
 
-        // ---- bulk actions, while two or more rows are picked ----
+        // ---- card actions: 64 px M3E floating Toolbar whenever one or more rows are picked ----
         Item {
             id: bulkBar
             anchors.bottom: parent.bottom
             width: parent.width
             height: bulkCollapse.height
+
+            // Tag autocomplete strip floating above bulkBar when typing a bulk tag/untag
+            Item {
+                z: 20
+                anchors.bottom: parent.top
+                anchors.bottomMargin: 8
+                anchors.horizontalCenter: parent.horizontalCenter
+                width: Math.min(parent.width, bulkTagFlow.implicitWidth + 20)
+                height: bulkTagFlow.implicitHeight + 16
+                visible: br.selCount > 0 && br.bulkTagMatches.length > 0
+                Elevation { anchors.fill: parent; radius: Motion.shapeLarge; level: 2 }
+                Rectangle {
+                    anchors.fill: parent
+                    radius: Motion.shapeLarge
+                    color: Colors.surface_container_high
+                }
+                Flow {
+                    id: bulkTagFlow
+                    x: 10
+                    y: 8
+                    width: Math.min(bulkBar.width - 20, 460)
+                    spacing: 6
+                    Repeater {
+                        model: br.bulkTagMatches
+                        Chip {
+                            required property string modelData
+                            kind: "assist"
+                            icon: "sell"
+                            text: modelData
+                            onClicked: {
+                                br.bulkApply(modelData);
+                                bulkField.text = "";
+                            }
+                        }
+                    }
+                }
+            }
+
             Collapse {
                 id: bulkCollapse
                 width: parent.width
                 frameSpring: true
-                open: br.selCount > 1
+                open: br.selCount > 0
                 Item {
-                    implicitHeight: 64
-                    Rectangle {
+                    implicitHeight: 72
+                    Toolbar {
+                        id: bulkToolbar
                         anchors.horizontalCenter: parent.horizontalCenter
                         anchors.bottom: parent.bottom
-                        height: 56
-                        width: Math.min(parent.width, bulkRow.implicitWidth + 16 + 8)
-                        radius: height / 2
-                        color: Colors.surface_container_high
-                        Row {
-                            id: bulkRow
-                            x: 16
+                        elevation: 3
+
+                        IconButton {
                             anchors.verticalCenter: parent.verticalCenter
-                            spacing: 2
-                            ConnectedButton {
-                                position: "first"
-                                implicitHeight: 40
-                                icon: br.anySuspended ? "play_arrow" : "pause"
-                                showCheck: false
-                                text: br.anySuspended ? "Unsuspend" : "Suspend"
-                                onClicked: br.bulkSuspend()
-                            }
-                            ConnectedButton {
-                                position: "middle"
-                                implicitHeight: 40
-                                icon: "sell"
-                                text: "Tag"
-                                selected: br.bulkMode === "tag"
-                                onClicked: br.bulkMode = br.bulkMode === "tag" ? "" : "tag"
-                            }
-                            ConnectedButton {
-                                position: "middle"
-                                implicitHeight: 40
-                                icon: "label_off"
-                                text: "Untag"
-                                selected: br.bulkMode === "untag"
-                                onClicked: br.bulkMode = br.bulkMode === "untag" ? "" : "untag"
-                            }
-                            ConnectedButton {
-                                position: "middle"
-                                implicitHeight: 40
-                                icon: "drive_file_move"
-                                text: "Move"
-                                selected: br.bulkMode === "move"
-                                onClicked: br.bulkMode = br.bulkMode === "move" ? "" : "move"
-                            }
-                            ConnectedButton {
-                                position: "last"
-                                implicitHeight: 40
-                                icon: "delete"
-                                showCheck: false
-                                text: br.deleteArmed ? "Delete " + br.bulkNotes().length + "?" : "Delete"
-                                color: br.deleteArmed ? Colors.error : Colors.secondary_container
-                                contentColor: br.deleteArmed ? Colors.on_error : Colors.on_secondary_container
-                                onClicked: br.bulkDelete()
-                            }
-                            // the tag or deck to apply, for Tag / Untag / Move
-                            Collapse {
-                                anchors.verticalCenter: parent.verticalCenter
-                                horizontal: true
-                                frameSpring: true
-                                open: br.bulkMode !== ""
-                                gap: 8
-                                TextField {
-                                    id: bulkField
-                                    compact: true
-                                    implicitWidth: 180
-                                    label: br.bulkMode === "move" ? "Deck" : "Tag"
-                                    onAccepted: t => {
-                                        br.bulkApply(t);
-                                        text = "";
+                            icon: "preview"
+                            size: "s"
+                            style: "tonal"
+                            enabled: br.currentCardId > 0
+                            onClicked: br.previewCard(br.currentCardId)
+                            Tooltip { text: "Preview card"; keys: "P" }
+                        }
+                        IconButton {
+                            anchors.verticalCenter: parent.verticalCenter
+                            icon: br.anySuspended ? "play_arrow" : "pause"
+                            size: "s"
+                            onClicked: br.bulkSuspend()
+                            Tooltip { text: br.anySuspended ? "Unsuspend" : "Suspend" }
+                        }
+                        IconButton {
+                            anchors.verticalCenter: parent.verticalCenter
+                            icon: "flag"
+                            size: "s"
+                            style: br.bulkMode === "flag" ? "tonal" : "standard"
+                            onClicked: br.bulkMode = br.bulkMode === "flag" ? "" : "flag"
+                            Tooltip { text: "Flag cards" }
+                        }
+                        Collapse {
+                            anchors.verticalCenter: parent.verticalCenter
+                            horizontal: true
+                            frameSpring: true
+                            open: br.bulkMode === "flag"
+                            Row {
+                                spacing: 4
+                                Repeater {
+                                    model: [
+                                        { n: 1, c: Colors.error, t: "Red" },
+                                        { n: 2, c: Colors.tertiary, t: "Orange" },
+                                        { n: 3, c: Colors.primary, t: "Green" },
+                                        { n: 4, c: Colors.secondary, t: "Blue" }
+                                    ]
+                                    Clickable {
+                                        required property var modelData
+                                        width: 32
+                                        height: 32
+                                        restRadius: height / 2
+                                        pressedRadius: Motion.shapeSmall
+                                        color: Colors.surface_container_high
+                                        onClicked: br.bulkFlag(modelData.n)
+                                        Rectangle {
+                                            anchors.centerIn: parent
+                                            width: 14
+                                            height: 14
+                                            radius: Motion.shapeFull
+                                            color: parent.modelData.c
+                                        }
+                                        Tooltip { text: modelData.t + " flag" }
                                     }
                                 }
+                                IconButton {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    icon: "block"
+                                    size: "xs"
+                                    onClicked: br.bulkFlag(0)
+                                    Tooltip { text: "Clear flag" }
+                                }
                             }
-                            Item { width: 4; height: 1 }
+                        }
+                        IconButton {
+                            anchors.verticalCenter: parent.verticalCenter
+                            icon: "sell"
+                            size: "s"
+                            style: br.bulkMode === "tag" ? "tonal" : "standard"
+                            onClicked: br.bulkMode = br.bulkMode === "tag" ? "" : "tag"
+                            Tooltip { text: "Add tag" }
+                        }
+                        IconButton {
+                            anchors.verticalCenter: parent.verticalCenter
+                            icon: "label_off"
+                            size: "s"
+                            style: br.bulkMode === "untag" ? "tonal" : "standard"
+                            onClicked: br.bulkMode = br.bulkMode === "untag" ? "" : "untag"
+                            Tooltip { text: "Remove tag" }
+                        }
+                        IconButton {
+                            anchors.verticalCenter: parent.verticalCenter
+                            icon: "drive_file_move"
+                            size: "s"
+                            style: br.bulkMode === "move" ? "tonal" : "standard"
+                            onClicked: br.bulkMode = br.bulkMode === "move" ? "" : "move"
+                            Tooltip { text: "Move to deck" }
+                        }
+                        IconButton {
+                            anchors.verticalCenter: parent.verticalCenter
+                            icon: "event"
+                            size: "s"
+                            style: br.bulkMode === "due" ? "tonal" : "standard"
+                            onClicked: br.bulkMode = br.bulkMode === "due" ? "" : "due"
+                            Tooltip { text: "Set due date" }
+                        }
+                        IconButton {
+                            anchors.verticalCenter: parent.verticalCenter
+                            icon: "movie_edit"
+                            size: "s"
+                            enabled: br.selCount === 1 ? br.editId > 0 : !AnkiReview.batchRunning
+                            onClicked: {
+                                if (br.selCount === 1)
+                                    br.remineNote(br.editId);
+                                else
+                                    AnkiReview.batchStartUpgrade(br.bulkNotes());
+                            }
+                            Tooltip { text: br.selCount > 1 ? "Batch remine snapshots (720p)" : "Remine card…" }
+                        }
+                        // inline text input for Tag / Untag / Move / Set Due Date
+                        Collapse {
+                            anchors.verticalCenter: parent.verticalCenter
+                            horizontal: true
+                            frameSpring: true
+                            open: br.bulkMode === "tag" || br.bulkMode === "untag" || br.bulkMode === "move" || br.bulkMode === "due"
+                            gap: 4
+                            TextField {
+                                id: bulkField
+                                compact: true
+                                implicitWidth: 164
+                                label: br.bulkMode === "move" ? "Deck"
+                                    : br.bulkMode === "due" ? "Days (0, 1-7, 3!)" : "Tag"
+                                onAccepted: t => {
+                                    br.bulkApply(t);
+                                    text = "";
+                                }
+                            }
+                        }
+                        Item { width: 8; height: 1 }
+                        IconButton {
+                            anchors.verticalCenter: parent.verticalCenter
+                            icon: "delete"
+                            size: "s"
+                            color: br.deleteArmed ? Colors.error : "transparent"
+                            contentColor: br.deleteArmed ? Colors.on_error : Colors.on_surface_variant
+                            onClicked: br.bulkDelete()
+                            Tooltip {
+                                text: br.deleteArmed ? "Confirm delete " + br.bulkNotes().length : (br.selCount > 1 ? "Delete notes" : "Delete note")
+                                keys: "Del"
+                            }
+                        }
+                        Collapse {
+                            anchors.verticalCenter: parent.verticalCenter
+                            horizontal: true
+                            frameSpring: true
+                            open: br.selCount > 1
                             IconButton {
                                 anchors.verticalCenter: parent.verticalCenter
                                 icon: "close"
                                 size: "s"
                                 onClicked: br.pick(br.current)
+                                Tooltip { text: "Clear selection"; keys: "Esc" }
                             }
                         }
                     }
@@ -597,7 +832,7 @@ Item {
     Connections {
         target: br
         function onBulkModeChanged() {
-            if (br.bulkMode !== "") {
+            if (br.bulkMode === "tag" || br.bulkMode === "untag" || br.bulkMode === "move" || br.bulkMode === "due") {
                 bulkField.text = br.bulkMode === "move" ? (br.selectedRows.length > 0 ? br.selectedRows[0].deck : "") : "";
                 bulkField.forceActiveFocus();
             }
@@ -616,10 +851,12 @@ Item {
         anchors.left: listPane.right
         anchors.leftMargin: 20
         noteId: br.editId
+        onRemineRequested: nid => br.remineNote(nid)
+        onPreviewRequested: if (br.currentCardId > 0) br.previewCard(br.currentCardId)
     }
 
     // ---- one row: word, reading, state and when it is due ----
-    // Expressive list states (docs/m3e.md): 4 px inner / 16 px outer corners at rest, 12 hovered, 16 all round
+    // Expressive list states (docs/m3e/README.md): 4 px inner / 16 px outer corners at rest, 12 hovered, 16 all round
     // when picked, in the secondary container
     component CardRow: Clickable {
         id: row
@@ -645,7 +882,7 @@ Item {
         topRightRadius: _top
         bottomLeftRadius: _bottom
         bottomRightRadius: _bottom
-        color: picked ? Colors.secondary_container : Colors.surface_container_high
+        color: picked ? Colors.secondary_container : Colors.surface
         contentColor: picked ? Colors.on_secondary_container : Colors.on_surface
         onClicked: m => {
             br.clicked(row.index, m.modifiers);
@@ -690,7 +927,7 @@ Item {
                 visible: row.modelData.flag > 0
                 width: 8
                 height: 8
-                radius: 4
+                radius: Motion.shapeFull
                 color: [Colors.error, Colors.tertiary, Colors.primary, Colors.secondary][(row.modelData.flag - 1) % 4]
             }
             StyledText {

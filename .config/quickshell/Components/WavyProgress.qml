@@ -22,12 +22,24 @@ Item {
     property bool handlePressed: false
     property real handleHeight: thickness + amplitude * 2 + 10
 
-    property real _visual: Math.max(0, Math.min(1, value))
-    Behavior on _visual { Spring { expressive: false } }
+    readonly property real _visual: Math.max(0, Math.min(1, visualSpring.value))
+    SpringValue {
+        id: visualSpring
+        target: Math.max(0, Math.min(1, bar.value))
+        stiffness: 380
+        ratio: 1.0
+        epsilon: 0.0005
+    }
 
     // the wave settles flat a little before it reaches the end, and eases in from the start
-    property real _amp: _visual > 0.02 || indeterminate ? amplitude : 0
-    Behavior on _amp { Spring { speed: "slow" } }
+    readonly property real _amp: Math.max(0, ampSpring.value)
+    SpringValue {
+        id: ampSpring
+        target: (bar._visual > 0.02 || bar.indeterminate) ? bar.amplitude : 0
+        stiffness: 200
+        ratio: 0.85
+        epsilon: 0.01
+    }
     property real _phase: 0
     // on screen: an item's own `visible` stays true after its window unmaps, which kept these ticking in closed popups
     readonly property bool _onScreen: visible && !!Window.window && Window.window.visible
@@ -39,8 +51,14 @@ Item {
     implicitWidth: 200
     implicitHeight: Math.max(thickness + amplitude * 2 + 2, handle ? handleHeight : 0)
 
-    property real _hw: handlePressed ? 2 : 4
-    Behavior on _hw { Spring {} }
+    readonly property real _hw: Math.max(1, hwSpring.value)
+    SpringValue {
+        id: hwSpring
+        target: bar.handlePressed ? 2 : 4
+        stiffness: 800
+        ratio: 0.65
+        epsilon: 0.02
+    }
     // room the knob takes out of the bar on each side of the value
     readonly property real _gap: handle && !indeterminate ? _hw / 2 + 4 : 0
 
@@ -101,7 +119,7 @@ Item {
         anchors.rightMargin: bar._cap - 2
         width: 4
         height: 4
-        radius: 2
+        radius: Motion.shapeFull
         color: bar.activeColor
     }
     Rectangle {

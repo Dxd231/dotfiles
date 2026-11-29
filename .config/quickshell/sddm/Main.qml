@@ -32,14 +32,14 @@ Rectangle {
         source: wallpaper
         visible: wallpaper.status === Image.Ready
         blurEnabled: true
-        blur: 1
-        blurMax: 64
+        blur: 0.45
+        blurMax: 48
         autoPaddingEnabled: false
         opacity: root.enter
     }
     Rectangle {
         anchors.fill: parent
-        color: Qt.alpha(Colors.surface, 0.55)
+        color: Qt.alpha(Colors.surface, 0.35)
         visible: wallpaper.status === Image.Ready
         opacity: root.enter
     }

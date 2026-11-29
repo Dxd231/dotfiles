@@ -5,9 +5,9 @@ import qs
 import qs.Components
 import qs.Services
 
-// The days of a task, under its heatmap, in the style of the immersion panel's Recent list: the last two
-// weeks newest first, or only the day picked on the heatmap. Each row says what the day was and has a
-// round button to tick or undo it (the heatmap no longer ticks on a click, it selects).
+// The days of a task, under its heatmap: the last two weeks newest first, or only the day picked
+// on the heatmap. Connected M3E rows with a morphing ShapeBadge status indicator, solid state pill,
+// and quick tick/undo toggle.
 Item {
     id: root
 
@@ -72,12 +72,28 @@ Item {
             required property int index
             readonly property var c: root.rows[index]
             readonly property string st: c ? c.state : ""
+            readonly property bool isToday: !!c && c.key === Tasks.todayKey
+            readonly property bool isFirst: index === 0
+            readonly property bool isLast: index === root.rows.length - 1
             readonly property color accent: root.task ? Tasks.accentFor(root.task) : Colors.primary
+            readonly property color onAccent: root.task ? Tasks.onAccentFor(root.task) : Colors.on_primary
+            readonly property string pillText: c && root.heat ? root.heat.stateText(c) : ""
+            readonly property color pillBg: st === "done"
+                ? (root.task ? Tasks.containerFor(root.task) : Colors.primary_container)
+                : st === "partial" ? Colors.secondary_container
+                : st === "skipped" ? Colors.tertiary_container
+                : Colors.surface_container_low
+            readonly property color pillFg: st === "done"
+                ? (root.task ? Tasks.onContainerFor(root.task) : Colors.on_primary_container)
+                : st === "partial" ? Colors.on_secondary_container
+                : st === "skipped" ? Colors.on_tertiary_container
+                : Colors.on_surface_variant
+
             width: list.width
-            height: 48
+            height: 50
 
             // the rows come in one after the other, again whenever the day or the task changes
-            Appear { id: rowIn; delay: Math.min(row.index, 6) * 40; lift: 10 }
+            Appear { id: rowIn; delay: Math.min(row.index, 6) * 35; lift: 10; frameSpring: true }
             Connections {
                 target: root
                 function onSelectedKeyChanged() { rowIn.replay(); }
@@ -86,64 +102,115 @@ Item {
 
             HoverHandler { id: hover }
             Rectangle {
+                id: cardBg
                 anchors.fill: parent
-                radius: Motion.shapeLarge
-                color: hover.hovered ? Colors.surface_container_highest : "transparent"
-                Behavior on color { ColorFade {} }
+                topLeftRadius: row.isFirst ? Motion.shapeLarge : Motion.shapeExtraSmall
+                topRightRadius: row.isFirst ? Motion.shapeLarge : Motion.shapeExtraSmall
+                bottomLeftRadius: row.isLast ? Motion.shapeLarge : Motion.shapeExtraSmall
+                bottomRightRadius: row.isLast ? Motion.shapeLarge : Motion.shapeExtraSmall
+                color: Colors.surface_container_high
+                StateLayer {
+                    hovered: hover.hovered
+                    radius: row.isFirst || row.isLast ? Motion.shapeLarge : Motion.shapeExtraSmall
+                    color: Colors.on_surface
+                }
             }
+
             RowLayout {
                 anchors.fill: parent
-                anchors.leftMargin: 8
-                anchors.rightMargin: 8
-                spacing: 12
+                anchors.leftMargin: 10
+                anchors.rightMargin: 10
+                spacing: 10
 
-                // what the day was: a filled circle when done, a rounded square otherwise
-                Rectangle {
+                // status medallion: morphs to cookie9 when done, calm circle otherwise
+                ShapeBadge {
                     Layout.preferredWidth: 32
                     Layout.preferredHeight: 32
-                    radius: row.st === "done" ? 16 : 10
-                    Behavior on radius { Spring { speed: "fast" } }
+                    shapeRest: "circle"
+                    shapeActive: "cookie9"
+                    active: row.st === "done"
+                    calmRest: true
                     color: row.st === "done" ? row.accent
-                        : row.st === "partial" ? Qt.alpha(row.accent, 0.3)
+                        : row.st === "partial" ? Colors.secondary_container
                         : row.st === "skipped" ? Colors.tertiary_container
-                        : row.st === "pending" ? Colors.secondary_container
                         : Colors.surface_container_highest
-                    Behavior on color { ColorFade {} }
                     Icon {
                         anchors.centerIn: parent
-                        size: 18
-                        name: row.st === "done" ? "check" : row.st === "partial" ? "timelapse" : row.st === "skipped" ? "bedtime" : row.st === "pending" ? "radio_button_unchecked" : "close"
-                        color: row.st === "done" ? (root.task ? Tasks.onAccentFor(root.task) : Colors.on_primary)
+                        size: 16
+                        name: row.st === "done" ? "check"
+                            : row.st === "partial" ? "timelapse"
+                            : row.st === "skipped" ? "bedtime"
+                            : row.st === "pending" ? "radio_button_unchecked"
+                            : "close"
+                        color: row.st === "done" ? row.onAccent
+                            : row.st === "partial" ? Colors.on_secondary_container
                             : row.st === "skipped" ? Colors.on_tertiary_container
-                            : row.st === "pending" ? Colors.on_secondary_container
                             : Colors.on_surface_variant
                     }
                 }
-                ColumnLayout {
+
+                // date label + solid "NOW" badge when applicable
+                RowLayout {
                     Layout.fillWidth: true
-                    spacing: 0
+                    spacing: 6
                     StyledText {
-                        Layout.fillWidth: true
                         role: "bodyLarge"
                         emphasized: true
                         elide: Text.ElideRight
                         text: row.c ? root.dayLabel(row.c.key) : ""
                     }
+                    Rectangle {
+                        visible: row.isToday
+                        implicitWidth: todayTag.implicitWidth + 12
+                        implicitHeight: 20
+                        radius: height / 2
+                        color: Colors.primary_container
+                        StyledText {
+                            id: todayTag
+                            anchors.centerIn: parent
+                            role: "labelSmall"
+                            emphasized: true
+                            color: Colors.on_primary_container
+                            text: "NOW"
+                        }
+                    }
+                    Item { Layout.fillWidth: true }
+                }
+
+                // solid state / count / note pill
+                Rectangle {
+                    visible: row.pillText !== ""
+                    implicitWidth: Math.min(132, stateLabel.implicitWidth + 16)
+                    implicitHeight: 24
+                    radius: height / 2
+                    color: row.pillBg
+                    Behavior on color { ColorFade {} }
                     StyledText {
-                        Layout.fillWidth: true
-                        role: "bodySmall"
-                        color: Colors.on_surface_variant
+                        id: stateLabel
+                        anchors.verticalCenter: parent.verticalCenter
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.leftMargin: 8
+                        anchors.rightMargin: 8
+                        horizontalAlignment: Text.AlignHCenter
+                        role: "labelSmall"
+                        emphasized: true
                         elide: Text.ElideRight
-                        text: row.c && root.heat ? root.heat.stateText(row.c) : ""
+                        color: row.pillFg
+                        text: row.pillText
                     }
                 }
+
                 // tick or undo that day
                 IconButton {
                     icon: "check"
                     size: "xs"
                     style: row.st === "done" ? "filled" : "tonal"
+                    color: row.st === "done" ? row.accent : Colors.surface_container_highest
+                    contentColor: row.st === "done" ? row.onAccent : Colors.on_surface_variant
                     enabled: row.st !== "future"
                     onClicked: if (row.c && root.heat) root.heat.tickDay(row.c.key)
+                    Tooltip { text: row.st === "done" ? "Undo day" : "Mark done" }
                 }
             }
         }

@@ -114,6 +114,7 @@ Item {
                 id: count
                 anchors.centerIn: parent
                 role: "labelLarge"
+                preset: "clock"
                 emphasized: true
                 text: stack.n
                 color: Colors.on_primary

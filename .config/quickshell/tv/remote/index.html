@@ -1,0 +1,319 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#141218">
+<title>TV remote</title>
+<!-- TV's phone remote. tv/scripts/remote.py serves it and fills in @ICON:name@ (an <svg>) and @PATH:name@ (the
+     path data) from Components/icons.json, the shell's Material Symbols Rounded set (filled, 960 grid). -->
+<style>
+@font-face { font-family: "Google Sans Flex"; src: url("/font") format("truetype"); font-display: swap; }
+:root {
+  /* TV's palette (state.colors); these are only the first paint before it arrives */
+  --accent: #d0bcff; --on-accent: #381e72; --accent-container: #4f378b; --on-accent-container: #eaddff;
+  --surface: #141218; --on-surface: #e6e0e9; --on-surface-variant: #cac4d0;
+  --container: #211f26; --container-high: #2b2930;
+  /* Motion.shape* */
+  --shape-large: 16px; --shape-xl: 28px; --shape-full: 9999px;
+}
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html, body { margin: 0; height: 100%; }
+body {
+  background: var(--surface); color: var(--on-surface);
+  font-family: "Google Sans Flex", "Google Sans", system-ui, sans-serif;
+  font-variation-settings: "GRAD" 50, "ROND" 100;
+  user-select: none; -webkit-user-select: none; touch-action: none; overflow: hidden;
+  transition: background-color 300ms linear, color 300ms linear;
+}
+svg.icon { width: 24px; height: 24px; fill: currentColor; display: block; }
+
+/* the two screens: the remote and "pair first"; one shows at a time, fading and settling in */
+.view {
+  position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center;
+  padding: max(16px, env(safe-area-inset-top)) 24px max(24px, env(safe-area-inset-bottom));
+  opacity: 0; pointer-events: none; transition: opacity 180ms linear;
+}
+.view.on { opacity: 1; pointer-events: auto; }
+
+/* status chip: where TV is (or that it is closed / the link is down) */
+.status {
+  display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 16px 0 12px;
+  border-radius: var(--shape-full); background: var(--container); color: var(--on-surface-variant);
+  font-size: 14px; line-height: 20px; font-weight: 500; letter-spacing: 0.1px; white-space: nowrap;
+  transition: background-color 200ms linear, color 200ms linear;
+}
+.status .dot { width: 8px; height: 8px; border-radius: var(--shape-full); background: var(--on-surface-variant);
+  transition: background-color 200ms linear; }
+.status.live .dot { background: var(--accent); }
+.status.live { color: var(--on-surface); }
+
+/* ---- D-pad ring ---- */
+.pad-wrap { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 40px; width: 100%; }
+.ring { width: min(84vw, 52vh, 360px); aspect-ratio: 1; position: relative; }
+.ring svg.pad { width: 100%; height: 100%; display: block; overflow: visible; }
+.ring .base { fill: var(--container); transition: fill 300ms linear; }
+.ring .wedge { fill: var(--accent-container); opacity: 0; transition: opacity 120ms linear, fill 300ms linear; }
+.ring .wedge.on { opacity: 1; transition: opacity 40ms linear, fill 300ms linear; }
+.ring .chev { fill: var(--on-surface-variant); transition: fill 120ms linear; }
+.ring .chev.on { fill: var(--on-accent-container); }
+.ring .ok { fill: var(--accent); transition: fill 300ms linear; }
+.ring .ok-label { fill: var(--on-accent); font-size: 22px; font-weight: 700; letter-spacing: 0.5px;
+  text-anchor: middle; dominant-baseline: central; transition: fill 300ms linear; }
+
+/* ---- Back / Home ---- */
+.row { display: flex; gap: 48px; }
+.btn { display: flex; flex-direction: column; align-items: center; gap: 8px; color: var(--on-surface-variant);
+  font-size: 14px; font-weight: 500; letter-spacing: 0.1px; }
+.btn .face {
+  width: 72px; height: 72px; display: grid; place-items: center;
+  background: var(--container-high); color: var(--on-surface);
+  transition: background-color 120ms linear, color 120ms linear;
+}
+.btn .face svg.icon { width: 28px; height: 28px; }
+.btn.on .face { background: var(--accent-container); color: var(--on-accent-container); }
+
+/* ---- pair first ---- */
+.pair { justify-content: center; text-align: center; gap: 0; }
+.pair .badge { width: 96px; height: 96px; border-radius: var(--shape-full); display: grid; place-items: center;
+  background: var(--accent-container); color: var(--on-accent-container); margin-bottom: 24px; }
+.pair .badge svg.icon { width: 44px; height: 44px; }
+.pair h1 { margin: 0 0 16px; font-size: 24px; line-height: 32px; font-weight: 500; }
+.pair p { margin: 0; max-width: 320px; font-size: 14px; line-height: 20px; letter-spacing: 0.2px; color: var(--on-surface-variant); }
+.pair p.err { margin-top: 16px; color: var(--accent); font-weight: 500; min-height: 20px; }
+</style>
+</head>
+<body>
+
+<section class="view" id="remote" aria-label="Remote">
+  <div class="status" id="status"><span class="dot"></span><span id="statusText">Connecting…</span></div>
+  <div class="pad-wrap">
+    <div class="ring" id="ring">
+      <svg class="pad" viewBox="-100 -100 200 200" role="group" aria-label="Arrows and OK">
+        <circle class="base" r="100"/>
+        <path class="wedge" data-dir="up"/><path class="wedge" data-dir="right"/>
+        <path class="wedge" data-dir="down"/><path class="wedge" data-dir="left"/>
+        <g class="chevs"></g>
+        <g id="okg"><circle class="ok" r="38"/><text class="ok-label">OK</text></g>
+      </svg>
+    </div>
+    <div class="row">
+      <div class="btn" data-key="back" aria-label="Back" role="button"><div class="face">@ICON:arrow_back@</div><span>Back</span></div>
+      <div class="btn" data-key="home" aria-label="Home" role="button"><div class="face">@ICON:home@</div><span>Home</span></div>
+    </div>
+  </div>
+</section>
+
+<section class="view pair" id="pair" aria-label="Pair">
+  <div class="badge" id="pairBadge">@ICON:tv@</div>
+  <h1>Pair with your TV</h1>
+  <p>On the TV, open Quick settings, choose Phone remote, then scan the code with this phone's camera.</p>
+  <p class="err" id="pairErr"></p>
+</section>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const CHEVRON = "@PATH:keyboard_arrow_down@";
+
+// ---- springs (the shell's SpringValue: stiffness + damping ratio on the real frame time) ----
+// Motion.springFastSpatial = 800 / 0.6 (expressive, small parts)
+class Spring {
+  constructor(value, apply, stiffness = 800, ratio = 0.6) {
+    Object.assign(this, { value, target: value, vel: 0, apply, k: stiffness, z: ratio, running: false });
+    apply(value);
+  }
+  set(target) {
+    this.target = target;
+    if (this.running) return;
+    this.running = true;
+    let last = performance.now();
+    const tick = now => {
+      let dt = Math.min(0.05, (now - last) / 1000); last = now;
+      // a few sub-steps keep a stiff spring stable on a slow frame
+      for (let i = 0; i < 4; i++) {
+        const h = dt / 4, c = 2 * this.z * Math.sqrt(this.k);
+        this.vel += (-this.k * (this.value - this.target) - c * this.vel) * h;
+        this.value += this.vel * h;
+      }
+      if (Math.abs(this.vel) < 0.001 && Math.abs(this.value - this.target) < 0.0005) {
+        this.value = this.target; this.vel = 0; this.running = false;
+      }
+      this.apply(this.value);
+      if (this.running) requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  }
+  kick(from, to) { this.value = from; this.apply(from); this.set(to); }
+}
+
+// ---- the link ----
+let ws = null, token = localStorage.getItem("tvRemoteToken"), state = {}, live = false, retry = 0;
+function send(o) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(o)); }
+function buzz(ms) { if (navigator.vibrate) navigator.vibrate(ms); }
+
+function show(view) {
+  for (const v of ["remote", "pair"]) $(v).classList.toggle("on", v === view);
+  if (view === "pair") pairIn.kick(0.6, 1);
+}
+const pairIn = new Spring(1, v => $("pairBadge").style.transform = `scale(${v})`, 380, 0.8);
+
+function setStatus() {
+  const el = $("status");
+  el.classList.toggle("live", live && !!state.shown);
+  $("statusText").textContent = !live ? "Connecting…"
+    : !state.shown ? "TV is closed · Home opens it"
+    : state.sectionName || "TV";
+}
+
+function applyColors(c) {
+  if (!c) return;
+  const map = { accent: "--accent", onAccent: "--on-accent", accentContainer: "--accent-container",
+    onAccentContainer: "--on-accent-container", surface: "--surface", onSurface: "--on-surface",
+    onSurfaceVariant: "--on-surface-variant", container: "--container", containerHigh: "--container-high" };
+  for (const k in map) if (typeof c[k] === "string" && /^#[0-9a-f]{6,8}$/i.test(c[k]))
+    document.documentElement.style.setProperty(map[k], c[k].length === 9 ? "#" + c[k].slice(3) + c[k].slice(1, 3) : c[k]);
+  document.querySelector('meta[name="theme-color"]').content = getComputedStyle(document.documentElement).getPropertyValue("--surface").trim();
+  localStorage.setItem("tvRemoteColors", JSON.stringify(c));
+}
+try { applyColors(JSON.parse(localStorage.getItem("tvRemoteColors"))); } catch (e) {}
+
+function unpaired(msg) {
+  token = null; localStorage.removeItem("tvRemoteToken");
+  if (ws) { ws.onclose = null; ws.close(); ws = null; }
+  live = false; setStatus();
+  $("pairErr").textContent = msg || "";
+  show("pair");
+}
+
+function connect() {
+  if (!token) { unpaired(); return; }
+  show("remote");
+  ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws");
+  ws.onopen = () => ws.send(JSON.stringify({ auth: token }));
+  ws.onmessage = e => {
+    let m; try { m = JSON.parse(e.data); } catch (_) { return; }
+    if (m.error === "unpaired") { unpaired("This phone isn't paired any more."); return; }
+    if (m.hello !== undefined) { live = true; retry = 0; }
+    if (m.state) { state = m.state; applyColors(state.colors); }
+    setStatus();
+  };
+  ws.onclose = e => {
+    ws = null; live = false; setStatus();
+    if (e.code === 4001 || e.code === 4003) { unpaired("The TV forgot this phone. Pair again."); return; }
+    setTimeout(connect, Math.min(5000, 500 * 2 ** retry++));
+  };
+}
+
+async function pairFromHash() {
+  const m = location.hash.match(/pair=([\w-]+)/);
+  if (!m) return;
+  history.replaceState(null, "", location.pathname);
+  const ua = navigator.userAgent;
+  const label = /iPhone/.test(ua) ? "iPhone" : /iPad/.test(ua) ? "iPad" : /Android/.test(ua) ? "Android phone" : "Phone";
+  try {
+    const r = await fetch("/pair", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ secret: m[1], label }) });
+    if (!r.ok) { unpaired(await r.text()); return false; }
+    token = (await r.json()).token;
+    localStorage.setItem("tvRemoteToken", token);
+  } catch (e) { unpaired("Couldn't reach the TV."); return false; }
+  return true;
+}
+
+// ---- the ring ----
+const svgNS = "http://www.w3.org/2000/svg";
+const DIRS = { up: -90, right: 0, down: 90, left: 180 };
+const R_OUT = 100, R_IN = 46, R_OK = 38;
+const wedges = {}, chevs = {}, chevSprings = {};
+function arc(a0, a1) {
+  const p = (r, a) => `${(r * Math.cos(a * Math.PI / 180)).toFixed(2)} ${(r * Math.sin(a * Math.PI / 180)).toFixed(2)}`;
+  return `M${p(R_IN, a0)} L${p(R_OUT, a0)} A${R_OUT} ${R_OUT} 0 0 1 ${p(R_OUT, a1)} L${p(R_IN, a1)} A${R_IN} ${R_IN} 0 0 0 ${p(R_IN, a0)}Z`;
+}
+for (const w of document.querySelectorAll(".wedge")) {
+  const a = DIRS[w.dataset.dir];
+  w.setAttribute("d", arc(a - 45, a + 45));
+  wedges[w.dataset.dir] = w;
+}
+for (const dir in DIRS) {
+  const g = document.createElementNS(svgNS, "g");
+  const p = document.createElementNS(svgNS, "path");
+  p.setAttribute("d", CHEVRON); p.setAttribute("class", "chev");
+  g.appendChild(p);
+  document.querySelector(".chevs").appendChild(g);
+  chevs[dir] = p;
+  // the chevron sits midway along the ring, pointing outward; a press nudges it out and it springs back
+  const a = DIRS[dir], rad = a * Math.PI / 180;
+  chevSprings[dir] = new Spring(0, v => {
+    const r = (R_IN + R_OUT) / 2 + v;
+    g.setAttribute("transform", `translate(${r * Math.cos(rad)} ${r * Math.sin(rad)}) rotate(${a - 90}) scale(0.034) translate(-480 480)`);
+  });
+}
+const okG = $("okg");
+const okSpring = new Spring(1, v => okG.setAttribute("transform", `scale(${v})`));
+
+// a held arrow repeats (like holding a key), OK and the buttons don't
+const held = new Map();   // pointerId -> { what, timer }
+function press(what, pid) {
+  buzz(12);
+  if (what === "ok") { okSpring.set(0.86); send({ cmd: "key", name: "ok" }); }
+  else {
+    wedges[what].classList.add("on"); chevs[what].classList.add("on"); chevSprings[what].set(8);
+    send({ cmd: "key", name: what });
+  }
+  const h = { what, timer: 0 };
+  if (what !== "ok")
+    h.timer = setTimeout(function rep() { send({ cmd: "key", name: what }); buzz(6); h.timer = setTimeout(rep, 110); }, 420);
+  held.set(pid, h);
+}
+function release(pid) {
+  const h = held.get(pid);
+  if (!h) return;
+  held.delete(pid);
+  clearTimeout(h.timer);
+  if (h.what === "ok") okSpring.set(1);
+  else if (![...held.values()].some(o => o.what === h.what)) {
+    wedges[h.what].classList.remove("on"); chevs[h.what].classList.remove("on"); chevSprings[h.what].set(0);
+  }
+}
+const ring = $("ring");
+ring.addEventListener("pointerdown", e => {
+  const b = ring.getBoundingClientRect();
+  const x = (e.clientX - b.left) / b.width * 200 - 100, y = (e.clientY - b.top) / b.height * 200 - 100;
+  const r = Math.hypot(x, y);
+  if (r > R_OUT + 8) return;
+  ring.setPointerCapture(e.pointerId);
+  if (r <= R_OK + 4) { press("ok", e.pointerId); return; }
+  const a = Math.atan2(y, x) * 180 / Math.PI;
+  press(Math.abs(a) <= 45 ? "right" : Math.abs(a) >= 135 ? "left" : a > 0 ? "down" : "up", e.pointerId);
+});
+for (const t of ["pointerup", "pointercancel", "lostpointercapture"]) ring.addEventListener(t, e => release(e.pointerId));
+
+// ---- Back / Home: a press squares the circle and it springs back round (M3E pressed shape) ----
+for (const btn of document.querySelectorAll(".btn")) {
+  const face = btn.querySelector(".face");
+  const sp = new Spring(0.5, v => face.style.borderRadius = `${(v * 100).toFixed(1)}%`);
+  const scale = new Spring(1, v => face.style.transform = `scale(${v})`);
+  const up = () => { btn.classList.remove("on"); sp.set(0.5); scale.set(1); };
+  btn.addEventListener("pointerdown", e => {
+    btn.setPointerCapture(e.pointerId);
+    btn.classList.add("on"); sp.set(0.28); scale.set(0.92); buzz(12);
+    send({ cmd: "key", name: btn.dataset.key });
+  });
+  for (const t of ["pointerup", "pointercancel", "lostpointercapture"]) btn.addEventListener(t, up);
+}
+document.addEventListener("contextmenu", e => e.preventDefault());
+
+// back from the background: reconnect at once instead of waiting out the backoff
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && token && !ws) { retry = 0; connect(); }
+});
+
+(async () => {
+  setStatus();
+  if (await pairFromHash() === false) return;
+  connect();
+})();
+</script>
+</body>
+</html>

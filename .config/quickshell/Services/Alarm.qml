@@ -15,7 +15,9 @@ Singleton {
     property string kind: "timer"        // timer | clock
     property bool ringing: false
     property real remaining: 0           // seconds left
+    property real duration: 0            // total seconds when armed (for dial progress)
     readonly property bool active: deadline > 0 && !ringing
+    readonly property real fraction: duration > 0 ? Math.max(0, Math.min(1, remaining / duration)) : (active ? 1 : 0)
 
     readonly property string label: {
         const s = Math.max(0, Math.ceil(remaining));
@@ -44,12 +46,16 @@ Singleton {
         if (!active)
             return;
         deadline = Math.max(Date.now() + 5000, deadline + minutes * 60000);
+        const left = Math.max(0, (deadline - Date.now()) / 1000);
+        if (left > duration)
+            duration = left;
         _tick();
         _save();
     }
     function cancel() {
         deadline = 0;
         remaining = 0;
+        duration = 0;
         _stopRinging();
         _save();
     }
@@ -82,6 +88,7 @@ Singleton {
     function _arm(at, k) {
         _stopRinging();
         deadline = at;
+        duration = Math.max(1, (at - Date.now()) / 1000);
         kind = k;
         _tick();
         _save();
@@ -129,6 +136,7 @@ Singleton {
     // ---- persistence ----
     function _save() {
         adapter.deadline = ringing ? 0 : deadline;
+        adapter.duration = ringing ? 0 : duration;
         adapter.kind = kind;
         store.writeAdapter();
     }
@@ -145,6 +153,7 @@ Singleton {
             if (at <= 0)
                 return;
             alarm.deadline = at;
+            alarm.duration = adapter.duration > 0 ? adapter.duration : Math.max(1, (at - Date.now()) / 1000);
             alarm._tick();
             // went off while the shell was down: ring only if it was only just now, otherwise forget it
             if (alarm.ringing && Date.now() - at > 10 * 60000)
@@ -154,6 +163,7 @@ Singleton {
         JsonAdapter {
             id: adapter
             property real deadline: 0
+            property real duration: 0
             property string kind: "timer"
         }
     }

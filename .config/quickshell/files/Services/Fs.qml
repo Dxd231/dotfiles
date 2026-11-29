@@ -61,11 +61,31 @@ Singleton {
         request({ op: "thumb_gen", gen: thumbGen });
     }
 
-    // a file opens in its default app; folders are browsed here, never handed out
+    // a file opens in its default app; folders are browsed here, never handed out. gio, not xdg-open: GLib
+    // skips a handler whose program is gone, where xdg-open falls back to a web browser. Windows programs run
+    // through qs-winrun (the newest Proton, from their own folder) whatever the system default says.
     function open(path) {
-        Quickshell.execDetached(["xdg-open", path]);
+        if (isWindows(path))
+            runWindows(path);
+        else
+            Quickshell.execDetached(["gio", "open", path]);
         // the Recents list remembers what was opened from here (many openers never tell the xbel)
         request({ op: "recent_add", state: Paths.state, path: path });
+    }
+
+    // ---- Windows programs (helper win.rs + files/winrun.sh)
+    function isWindows(path) {
+        return /\.(exe|msi|bat|cmd|lnk)$/i.test(path);
+    }
+    // `runner`: a runners id ("" = the default), `tool`: "winecfg"/"winetricks" on that program's prefix
+    // Ops shows the snackbars: `launching` now, the helper's winrun_failed event if it dies at once
+    signal launching(string name)
+    function runWindows(path, runner, tool) {
+        launching(tool ? (tool === "winetricks" ? "Winetricks" : "Wine settings") : path.slice(path.lastIndexOf("/") + 1));
+        request({ op: "winrun", path: path || "", runner: runner || "", tool: tool || "" }, r => {
+            if (r.error)
+                event({ event: "winrun_failed", path: path || "", error: r.error });
+        });
     }
 
     // plain text to the clipboard (Copy path); files go through Ops.clip (the helper offers them as files)

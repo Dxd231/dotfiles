@@ -20,7 +20,12 @@ Singleton {
         watchChanges: true
         onFileChanged: reload()
         onLoaded: {
-            const data = JSON.parse(text());
+            let data;
+            try {
+                data = JSON.parse(text());
+            } catch (e) {
+                return; // caught mid-write: keep the current icons, the next change event brings the whole file
+            }
             paths.filled = data.filled;
             paths.outlined = data.outlined;
             paths.filledSmall = data.filledSmall || {};

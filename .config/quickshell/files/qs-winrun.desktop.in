@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Run Windows program
+Comment=Run with the newest Proton (umu-run), from the program's own folder
+Exec=@RUN@ %f
+Icon=wine
+Terminal=false
+NoDisplay=true
+Categories=Utility;
+MimeType=application/x-ms-dos-executable;application/vnd.microsoft.portable-executable;application/x-msdownload;application/x-msi;application/x-bat;application/x-ms-shortcut;

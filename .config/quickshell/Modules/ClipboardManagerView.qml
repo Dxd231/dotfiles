@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import QtQuick.Effects
 import QtQuick.Layouts
 import QtMultimedia
 import Quickshell
@@ -39,25 +40,25 @@ Item {
         { key: "image", label: "Images", icon: "image" },
         { key: "video", label: "Videos", icon: "movie" }
     ]
-    function inFilter(e) {
-        switch (root.filter) {
-        case "text":
-            return e.kind === "text" || e.kind === "color" || e.kind === "binary";
-        case "link":
-            return e.kind === "link";
-        case "image":
-            return e.kind === "image" || !!e.picture;
-        case "video":
-            return e.kind === "video" || e.kind === "file";
-        }
-        return true;
+    readonly property int filterIndex: Math.max(0, filters.findIndex(f => f.key === root.filter))
+    readonly property var activeFilterInfo: filters[filterIndex] || filters[0]
+    readonly property color filterAccent: (root.filter === "link" || root.filter === "video") ? Colors.tertiary
+        : root.filter === "image" ? Colors.secondary
+        : Colors.primary
+    readonly property color filterOnAccent: (root.filter === "link" || root.filter === "video") ? Colors.on_tertiary
+        : root.filter === "image" ? Colors.on_secondary
+        : Colors.on_primary
+    readonly property color filterContainer: (root.filter === "link" || root.filter === "video") ? Colors.tertiary_container
+        : root.filter === "image" ? Colors.secondary_container
+        : Colors.primary_container
+    readonly property color filterOnContainer: (root.filter === "link" || root.filter === "video") ? Colors.on_tertiary_container
+        : root.filter === "image" ? Colors.on_secondary_container
+        : Colors.on_primary_container
+    function openLauncher() {
+        root.isOpenClipB = false;
+        Clipboard.switchToLauncher();
     }
-    function matches(e, tokens) {
-        if (tokens.length === 0)
-            return true;
-        const hay = [e.preview, e.name || "", e.kind, e.kind === "image" ? "image picture " + e.w + "x" + e.h : ""].join(" ").toLowerCase();
-        return tokens.every(t => hay.includes(t));
-    }
+    readonly property var filterCounts: Clipboard.countsFor(root.query)
     function sectionOf(e) {
         if (!e)
             return "";
@@ -73,29 +74,58 @@ Item {
         return days <= 0 ? "Today" : days === 1 ? "Yesterday" : days < 7 ? "This week" : "Earlier";
     }
 
-    // pins first, then the history minus what's pinned already; only built while the window shows
+    // pins first, then the history minus what's pinned already; kept warm while closed so rows exist before open
     readonly property var liveItems: {
-        if (!panelWindow.visible)
-            return [];
         const tokens = root.query.trim().toLowerCase().split(/\s+/).filter(t => t.length > 0);
         const pinned = new Set(Clipboard.pins.map(p => p.kind + "\n" + p.preview));
         const out = [];
         for (const p of Clipboard.pins)
-            if (root.inFilter(p) && root.matches(p, tokens))
+            if (Clipboard.inFilter(p, root.filter) && Clipboard.matches(p, tokens))
                 out.push(p);
         for (const e of Clipboard.entries)
-            if (!pinned.has(e.kind + "\n" + e.preview) && root.inFilter(e) && root.matches(e, tokens))
+            if (!pinned.has(e.kind + "\n" + e.preview) && Clipboard.inFilter(e, root.filter) && Clipboard.matches(e, tokens))
                 out.push(e);
         return out;
     }
     // stays put while a pasted clip folds away (the copy re-lists the history)
     property var items: []
     onLiveItemsChanged: if (root.workingKey === "") root.items = root.liveItems
+    Component.onCompleted: root.items = root.liveItems
     readonly property var current: root.items[root.selectedIndex] ?? null
     readonly property var currentFacts: root.current && (root.current.kind === "video" || root.current.kind === "file") ? Clipboard.factsFor(root.current) : null
-    onItemsChanged: if (root.selectedIndex >= root.items.length) root.selectedIndex = Math.max(0, root.items.length - 1)
-    onQueryChanged: root.selectedIndex = 0
-    onFilterChanged: root.selectedIndex = 0
+    function resetScroll() {
+        scroller.stop();
+        list.currentIndex = root.selectedIndex;
+        list.positionViewAtBeginning();
+    }
+    function resetState() {
+        stageTimer.stop();
+        root.stage = 0;
+        root.workingKey = "";
+        root.squish = 0;
+        squishS.jump(0);
+        searchField.text = "";
+        root.filter = "all";
+        root.selectedIndex = 0;
+        root.resetScroll();
+    }
+    onItemsChanged: {
+        if (root.selectedIndex >= root.items.length)
+            root.selectedIndex = Math.max(0, root.items.length - 1);
+        Qt.callLater(() => {
+            list.currentIndex = root.selectedIndex;
+            if (root.selectedIndex === 0)
+                root.resetScroll();
+        });
+    }
+    onQueryChanged: {
+        root.selectedIndex = 0;
+        Qt.callLater(root.resetScroll);
+    }
+    onFilterChanged: {
+        root.selectedIndex = 0;
+        Qt.callLater(root.resetScroll);
+    }
     // the full text loads once the selection rests
     onCurrentChanged: previewRest.restart()
     Timer {
@@ -106,11 +136,16 @@ Item {
 
     onIsOpenClipBChanged: {
         if (isOpenClipB) {
+            if (root.dirty)
+                root.resetState();
             dirty = true;
+            root.lastMouseX = -1;
+            root.lastMouseY = -1;
             closeLater.stop();
             Clipboard.refresh();
             searchField.forceActiveFocus();
             stageTimer.restart();
+            Qt.callLater(root.resetScroll);
         } else {
             root.confirmWipe = false;
         }
@@ -146,6 +181,14 @@ Item {
         root.squish = 1;
         closeLater.restart();
     }
+    function editCurrent() {
+        if (!Clipboard.canEdit(root.current))
+            return;
+        root.workingKey = root.current.key;
+        Clipboard.edit(root.current);
+        root.squish = 1;
+        closeLater.restart();
+    }
     function removeCurrent() {
         if (root.current)
             Clipboard.remove(root.current);
@@ -169,7 +212,12 @@ Item {
         root.filter = root.filters[(i + by + root.filters.length) % root.filters.length].key;
     }
     function pointerMoved(p) {
-        if (p.x === root.lastMouseX && p.y === root.lastMouseY)
+        if (root.lastMouseX < 0) {
+            root.lastMouseX = p.x;
+            root.lastMouseY = p.y;
+            return false;
+        }
+        if (Math.hypot(p.x - root.lastMouseX, p.y - root.lastMouseY) < 4)
             return false;
         root.lastMouseX = p.x;
         root.lastMouseY = p.y;
@@ -185,6 +233,8 @@ Item {
             root.wipe();
         else if (alt && k === Qt.Key_P)
             Clipboard.togglePin(root.current);
+        else if (alt && k === Qt.Key_E)
+            root.editCurrent();
         else if (ctrl && (k === Qt.Key_N || k === Qt.Key_J) || k === Qt.Key_Down)
             root.move(1);
         else if (ctrl && (k === Qt.Key_P || k === Qt.Key_K) || k === Qt.Key_Up)
@@ -197,6 +247,8 @@ Item {
             root.move(-9999);
         else if (ctrl && k === Qt.Key_End)
             root.move(9999);
+        else if (ctrl && k === Qt.Key_Tab)
+            root.openLauncher();
         else if (k === Qt.Key_Tab)
             root.cycleFilter(1);
         else if (k === Qt.Key_Backtab)
@@ -225,11 +277,11 @@ Item {
         color: "transparent"
         visible: root.isOpenClipB || openS.value > 0.01
 
-        readonly property real cardW: 960
+        readonly property real cardW: Math.min(1040, Math.max(760, width - 48))
         readonly property real cardX: Math.round((width - cardW) / 2)
         readonly property real cardTop: Math.round(height * 0.2)
         readonly property real gap: 8
-        readonly property real fullH: Math.max(320, Math.min(520, height - cardTop - pill.height - gap - 24 - 120))
+        readonly property real fullH: Math.max(340, Math.min(540, height - cardTop - pill.height - gap - 24 - 120))
         readonly property real panelH: root.items.length > 0 ? fullH : 240
 
         // open: expressive default spring; close: no overshoot, quicker (the launcher's)
@@ -242,16 +294,7 @@ Item {
             onValueChanged: {
                 if (root.dirty && !root.isOpenClipB && value < 0.02) {
                     root.dirty = false;
-                    stageTimer.stop();
-                    root.stage = 0;
-                    root.workingKey = "";
-                    root.squish = 0;
-                    squishS.jump(0);
-                    searchField.text = "";
-                    root.filter = "all";
-                    root.selectedIndex = 0;
-                    scroller.stop();
-                    list.positionViewAtBeginning();
+                    root.resetState();
                 }
             }
         }
@@ -319,10 +362,9 @@ Item {
                     id: list
                     x: 12
                     y: 12
-                    width: 400
+                    width: 416
                     height: panelWindow.panelH - 24
                     clip: true
-                    reuseItems: true
                     spacing: 2
                     model: root.items
                     currentIndex: root.selectedIndex
@@ -338,49 +380,19 @@ Item {
                     visible: opacity > 0.01
                     Behavior on opacity { Fade {} }
 
-                    // selected row: secondary container on the expressive 16 px list shape; its two edges ride
-                    // separate springs so it stretches toward the row it moves to
-                    Rectangle {
-                        id: blob
-                        parent: list.contentItem
-                        readonly property real topT: list.currentItem ? list.currentItem.y + list.currentItem.selY : topE
-                        readonly property real bottomT: list.currentItem ? topT + list.currentItem.selH : bottomE
-                        property real topE: 0
-                        property real bottomE: 60
-                        property real lastTop: 0
-                        property bool movingDown: true
-                        function sync() {
-                            if (!list.currentItem)
-                                return;
-                            movingDown = topT > lastTop;
-                            lastTop = topT;
-                            topE = topT;
-                            bottomE = bottomT;
-                        }
-                        onTopTChanged: sync()
-                        onBottomTChanged: sync()
-                        Behavior on topE { Spring { speed: blob.movingDown ? "default" : "fast" } }
-                        Behavior on bottomE { Spring { speed: blob.movingDown ? "fast" : "default" } }
-                        z: -1
-                        width: list.width
-                        y: topE
-                        height: Math.max(8, bottomE - topE)
-                        radius: Motion.shapeLarge
-                        color: Colors.secondary_container
-                        visible: list.count > 0
-                        opacity: Math.max(0, Math.min(1, root.stage / 4))
-                    }
-
                     delegate: ClipRow {
                         id: row
                         required property var modelData
                         required property int index
+                        readonly property bool _prevSame: index > 0 && root.sectionOf(root.items[index - 1]) === root.sectionOf(modelData)
+                        readonly property bool _nextSame: index + 1 < root.items.length && root.sectionOf(root.items[index + 1]) === root.sectionOf(modelData)
                         width: list.width
                         entry: modelData
                         current: index === root.selectedIndex
                         working: root.workingKey === modelData.key
                         removing: !!Clipboard.removing[modelData.key]
-                        header: index === 0 || root.sectionOf(root.items[index - 1]) !== root.sectionOf(modelData) ? root.sectionOf(modelData) : ""
+                        header: !row._prevSame ? root.sectionOf(modelData) : ""
+                        segPos: (!row._prevSame && !row._nextSame) ? "only" : !row._prevSame ? "first" : !row._nextSame ? "last" : "middle"
                         shownNow: index >= 9 || root.stage > index
                         onActivated: {
                             root.selectedIndex = row.index;
@@ -393,8 +405,8 @@ Item {
                     }
                 }
 
-                // ---- preview
-                Rectangle {
+                // ---- cinema preview pane
+                ClippingRectangle {
                     id: pane
                     x: list.x + list.width + 12
                     y: 12
@@ -410,8 +422,21 @@ Item {
                     readonly property string kind: e ? e.kind : ""
                     readonly property var facts: root.currentFacts
                     readonly property bool missing: !!facts && facts.exists === false
-                    readonly property string text: e && Clipboard.previewKey === e.key ? Clipboard.previewText : ""
-                    readonly property bool code: /\n[ \t]{2,}\S|[{};]\s*\n|^\s*(import|def|function|const|let|class|#include|fn|pub|use)\b/m.test(pane.text)
+                    readonly property bool isPinned: !!pane.e && (!!pane.e.pinned || Clipboard.isPinned(pane.e))
+                    readonly property string text: e ? ((Clipboard.previewKey === e.key && Clipboard.previewText !== "") ? Clipboard.previewText : (e.preview || "")) : ""
+                    readonly property var stats: Clipboard.textStats(pane.text)
+                    readonly property bool code: pane.stats.isCode
+                    readonly property var colorInfo: pane.kind === "color" && pane.e ? Clipboard.colorFormats(pane.e.preview) : null
+                    readonly property string bgMediaSrc: pane.kind === "image" ? Clipboard.imageFor(pane.e)
+                        : pane.kind === "video" && !pane.missing && pane.facts && pane.facts.thumb ? "file://" + pane.facts.thumb
+                        : pane.kind === "file" && !pane.missing ? Clipboard.pictureOf(pane.e, pane.facts)
+                        : ""
+                    readonly property color badgeBg: (pane.kind === "link" || pane.kind === "video") ? Colors.tertiary_container
+                        : (pane.kind === "color" || (pane.kind === "text" && pane.code)) ? Colors.primary_container
+                        : Colors.secondary_container
+                    readonly property color badgeFg: (pane.kind === "link" || pane.kind === "video") ? Colors.on_tertiary_container
+                        : (pane.kind === "color" || (pane.kind === "text" && pane.code)) ? Colors.on_primary_container
+                        : Colors.on_secondary_container
 
                     // a new selection's preview lifts in
                     SpringValue {
@@ -432,24 +457,60 @@ Item {
                         function onIsOpenClipBChanged() { pane.playing = false; }
                     }
 
+                    // Full-bleed blurred artwork wash for images, videos, and picture files
+                    Image {
+                        id: paneBgArt
+                        anchors.fill: parent
+                        source: panelWindow.visible ? pane.bgMediaSrc : ""
+                        fillMode: Image.PreserveAspectCrop
+                        asynchronous: true
+                        smooth: true
+                        sourceSize: Qt.size(96, 96)
+                        opacity: status === Image.Ready ? 0.55 : 0
+                        Behavior on opacity { Fade {} }
+                        layer.enabled: panelWindow.visible && status === Image.Ready
+                        layer.effect: MultiEffect {
+                            blurEnabled: true
+                            blur: 1.0
+                            blurMax: 48
+                            autoPaddingEnabled: false
+                        }
+                    }
+
+                    // Solid M3E scrim over blurred media for legibility
+                    Rectangle {
+                        anchors.fill: parent
+                        color: paneBgArt.status === Image.Ready ? Qt.alpha(Colors.surface_container_lowest, 0.72) : "transparent"
+                        Behavior on color { ColorFade {} }
+                    }
+
                     ColumnLayout {
                         anchors.fill: parent
-                        anchors.margins: 16
+                        anchors.margins: 14
                         spacing: 12
 
-                        // kind · size · time
+                        // top metadata bar: vivid kind · size · time pill + optional Code & text stats badges
                         RowLayout {
                             Layout.fillWidth: true
+                            Layout.minimumHeight: 32
                             spacing: 8
                             Rectangle {
-                                Layout.preferredHeight: 28
-                                Layout.preferredWidth: kindRow.implicitWidth + 24
+                                id: kindBadge
+                                SpringValue {
+                                    id: kindBadgeW
+                                    target: kindRow.implicitWidth + 24
+                                    instant: !panelWindow.visible || value < 1
+                                    stiffness: 800
+                                    ratio: 0.85
+                                    epsilon: 0.5
+                                }
+                                Layout.alignment: Qt.AlignVCenter
+                                Layout.preferredHeight: 30
+                                Layout.preferredWidth: Math.max(48, kindBadgeW.value)
                                 radius: height / 2
-                                color: Colors.secondary_container
-                                // the row takes its new width at once while the pill springs after it:
-                                // pin it to the left pad and clip, so the pill reveals the words instead of them spilling out
+                                color: pane.badgeBg
                                 clip: true
-                                Behavior on Layout.preferredWidth { Spring { speed: "fast" } }
+                                Behavior on color { ColorFade {} }
                                 Row {
                                     id: kindRow
                                     anchors.left: parent.left
@@ -460,17 +521,52 @@ Item {
                                         anchors.verticalCenter: parent.verticalCenter
                                         size: 16
                                         name: ({ link: "link", color: "palette", image: "image", video: "movie", file: "description" })[pane.kind] ?? "notes"
-                                        color: Colors.on_secondary_container
+                                        color: pane.badgeFg
                                     }
-                                    SwapText {
+                                    StyledText {
                                         anchors.verticalCenter: parent.verticalCenter
                                         role: "labelLarge"
-                                        color: Colors.on_secondary_container
-                                        value: Clipboard.metaOf(pane.e, pane.facts)
+                                        preset: "badge"
+                                        color: pane.badgeFg
+                                        text: Clipboard.metaOf(pane.e, pane.facts)
                                     }
                                 }
                             }
+                            Rectangle {
+                                visible: pane.kind === "text" && pane.code
+                                Layout.alignment: Qt.AlignVCenter
+                                Layout.preferredHeight: 26
+                                Layout.preferredWidth: codeTag.implicitWidth + 18
+                                radius: height / 2
+                                color: Colors.tertiary_container
+                                StyledText {
+                                    id: codeTag
+                                    anchors.centerIn: parent
+                                    role: "labelMedium"
+                                    preset: "badge"
+                                    color: Colors.on_tertiary_container
+                                    text: "Code"
+                                }
+                            }
                             Item { Layout.fillWidth: true }
+                            Rectangle {
+                                visible: pane.kind === "text" && pane.stats.chars > 0
+                                Layout.alignment: Qt.AlignVCenter
+                                Layout.preferredHeight: 26
+                                Layout.preferredWidth: statsTag.implicitWidth + 18
+                                radius: height / 2
+                                color: Colors.surface_container_highest
+                                StyledText {
+                                    id: statsTag
+                                    anchors.centerIn: parent
+                                    role: "labelSmall"
+                                    preset: "eyebrow"
+                                    color: Colors.on_surface_variant
+                                    text: pane.stats.isShort
+                                        ? pane.stats.words + (pane.stats.words === 1 ? " word" : " words") + " · " + pane.stats.chars + " chars"
+                                        : pane.stats.lines + (pane.stats.lines === 1 ? " line" : " lines") + " · " + pane.stats.chars + " chars"
+                                }
+                            }
                         }
 
                         // the clip itself
@@ -482,96 +578,297 @@ Item {
                             opacity: swapS.value
                             transform: Translate { y: (1 - swapS.value) * 10 }
 
-                            // text: monospace when it reads like code; selectable
-                            Flickable {
-                                id: textFlick
+                            // editorial short-text quote stage (<= 140 chars, <= 3 lines, non-code)
+                            ClippingRectangle {
                                 anchors.fill: parent
-                                visible: pane.kind === "text" || pane.kind === "binary"
-                                contentHeight: textBody.implicitHeight
-                                clip: true
-                                boundsBehavior: Flickable.StopAtBounds
+                                visible: pane.kind === "text" && pane.stats.isShort
+                                radius: Motion.shapeExtraLarge
+                                color: Colors.surface_container_low
+                                Behavior on color { ColorFade {} }
+
+                                MaterialShape {
+                                    anchors.right: parent.right
+                                    anchors.bottom: parent.bottom
+                                    anchors.rightMargin: -24
+                                    anchors.bottomMargin: -28
+                                    width: 152
+                                    height: 152
+                                    shape: "puffy"
+                                    color: Qt.alpha(Colors.primary, 0.09)
+                                }
+
                                 TextEdit {
-                                    id: textBody
-                                    width: textFlick.width
+                                    anchors.centerIn: parent
+                                    width: parent.width - 48
                                     readOnly: true
                                     selectByMouse: true
                                     wrapMode: TextEdit.Wrap
+                                    horizontalAlignment: TextEdit.AlignHCenter
+                                    renderType: Text.QtRendering
                                     color: Colors.on_surface
                                     selectionColor: Colors.primary
                                     selectedTextColor: Colors.on_primary
-                                    font.family: pane.code ? Typography.familyMono : Typography.family
-                                    font.pixelSize: Typography.size(pane.code ? "bodyMedium" : "bodyLarge")
-                                    font.weight: Typography.weight(pane.code ? "bodyMedium" : "bodyLarge")
-                                    font.letterSpacing: Typography.tracking(pane.code ? "bodyMedium" : "bodyLarge")
-                                    text: pane.kind === "binary" ? "Binary data, " + (pane.e ? pane.e.preview.replace(/^\[\[ binary data |\s*\]\]$/g, "") : "") : pane.text
+                                    font.family: Typography.family
+                                    font.pixelSize: Typography.size("headlineSmall")
+                                    font.weight: Typography.weight("headlineSmall", true)
+                                    font.variableAxes: Typography.roleAxes("headlineSmall", true, "editorial")
+                                    font.letterSpacing: Typography.trackingFor("headlineSmall", true, "editorial")
+                                    text: pane.text.trim()
                                 }
                             }
 
-                            // link: the site big, the full address under it
-                            ColumnLayout {
-                                anchors.centerIn: parent
-                                width: parent.width - 32
-                                visible: pane.kind === "link"
-                                spacing: 12
-                                ShapeBadge {
-                                    Layout.alignment: Qt.AlignHCenter
-                                    Layout.preferredWidth: 96
-                                    Layout.preferredHeight: 96
-                                    visible: pane.kind === "link"
-                                    shapeRest: "cookie9"
-                                    spinning: visible && root.isOpenClipB
-                                    color: Colors.primary_container
-                                    Icon { anchors.centerIn: parent; size: 40; name: "public"; color: Colors.on_primary_container }
-                                }
-                                StyledText {
-                                    Layout.fillWidth: true
-                                    horizontalAlignment: Text.AlignHCenter
-                                    role: "headlineSmall"
-                                    emphasized: true
-                                    elide: Text.ElideRight
-                                    text: pane.kind === "link" ? (pane.e.preview.trim().match(/^\w+:\/\/([^/?#]+)/) || [, ""])[1].replace(/^www\./, "") : ""
-                                }
-                                StyledText {
-                                    Layout.fillWidth: true
-                                    horizontalAlignment: Text.AlignHCenter
-                                    role: "bodyMedium"
-                                    color: Colors.on_surface_variant
-                                    wrapMode: Text.WrapAnywhere
-                                    maximumLineCount: 4
-                                    elide: Text.ElideRight
-                                    text: pane.kind === "link" ? (pane.text || pane.e.preview).trim() : ""
-                                }
-                                Button {
-                                    Layout.alignment: Qt.AlignHCenter
-                                    style: "tonal"
-                                    icon: "open_in_new"
-                                    text: "Open"
-                                    onClicked: {
-                                        Quickshell.execDetached(["xdg-open", (pane.text || pane.e.preview).trim()]);
-                                        root.isOpenClipB = false;
+                            // code & long-text stage: recessed editorial / monospace document frame, selectable
+                            Rectangle {
+                                anchors.fill: parent
+                                visible: (pane.kind === "text" && !pane.stats.isShort) || pane.kind === "binary"
+                                radius: Motion.shapeExtraLarge
+                                color: pane.code ? Colors.surface_container_lowest : Colors.surface_container_low
+                                Behavior on color { ColorFade {} }
+
+                                Flickable {
+                                    id: textFlick
+                                    anchors.fill: parent
+                                    anchors.margins: 18
+                                    contentHeight: textBody.implicitHeight
+                                    clip: true
+                                    boundsBehavior: Flickable.StopAtBounds
+                                    TextEdit {
+                                        id: textBody
+                                        width: textFlick.width
+                                        readOnly: true
+                                        selectByMouse: true
+                                        wrapMode: TextEdit.Wrap
+                                        renderType: Text.QtRendering
+                                        color: Colors.on_surface
+                                        selectionColor: Colors.primary
+                                        selectedTextColor: Colors.on_primary
+                                        font.family: pane.code ? Typography.familyMono : Typography.family
+                                        font.pixelSize: Typography.size(pane.code ? "bodyMedium" : "bodyLarge")
+                                        font.weight: Typography.weight(pane.code ? "bodyMedium" : "bodyLarge")
+                                        font.letterSpacing: Typography.tracking(pane.code ? "bodyMedium" : "bodyLarge")
+                                        text: pane.kind === "binary" ? "Binary data, " + (pane.e ? pane.e.preview.replace(/^\[\[ binary data |\s*\]\]$/g, "") : "") : pane.text
                                     }
                                 }
                             }
 
-                            // colour: a big swatch with its value on it
-                            Rectangle {
+                            // vivid tertiary_container link hero stage
+                            ClippingRectangle {
                                 anchors.fill: parent
-                                visible: pane.kind === "color"
-                                radius: Motion.shapeLarge
-                                color: pane.kind === "color" ? Clipboard.colorOf(pane.e.preview) : "transparent"
-                                Behavior on color { ColorFade {} }
-                                StyledText {
-                                    anchors.left: parent.left
+                                visible: pane.kind === "link"
+                                radius: Motion.shapeExtraLarge
+                                color: Colors.tertiary_container
+
+                                MaterialShape {
+                                    anchors.right: parent.right
                                     anchors.bottom: parent.bottom
-                                    anchors.margins: 20
-                                    role: "headlineMedium"
-                                    emphasized: true
-                                    color: Qt.colorEqual(parent.color, "transparent") || parent.color.hslLightness > 0.55 ? "black" : "white"
-                                    text: pane.kind === "color" ? pane.e.preview.trim() : ""
+                                    anchors.rightMargin: -26
+                                    anchors.bottomMargin: -26
+                                    width: 156
+                                    height: 156
+                                    shape: "softBurst"
+                                    color: Qt.alpha(Colors.on_tertiary_container, 0.08)
+                                }
+
+                                ColumnLayout {
+                                    anchors.centerIn: parent
+                                    width: parent.width - 40
+                                    spacing: 12
+                                    ShapeBadge {
+                                        id: linkBadge
+                                        readonly property real badgeSz: Math.min(80, Math.max(54, stagePane.height - 170))
+                                        Layout.alignment: Qt.AlignHCenter
+                                        Layout.preferredWidth: badgeSz
+                                        Layout.preferredHeight: badgeSz
+                                        visible: pane.kind === "link"
+                                        calmRest: false
+                                        shapeRest: "cookie9"
+                                        spinning: visible && root.isOpenClipB
+                                        color: Colors.tertiary
+                                        Icon { anchors.centerIn: parent; size: Math.round(linkBadge.badgeSz * 0.44); name: "public"; color: Colors.on_tertiary }
+                                    }
+                                    StyledText {
+                                        Layout.fillWidth: true
+                                        horizontalAlignment: Text.AlignHCenter
+                                        role: "headlineMedium"
+                                        preset: "editorial"
+                                        color: Colors.on_tertiary_container
+                                        elide: Text.ElideRight
+                                        text: pane.kind === "link" ? (pane.e.preview.trim().match(/^\w+:\/\/([^/?#]+)/) || [, ""])[1].replace(/^www\./, "") : ""
+                                    }
+                                    Rectangle {
+                                        Layout.fillWidth: true
+                                        Layout.preferredHeight: urlText.implicitHeight + 16
+                                        radius: Motion.shapeLarge
+                                        color: Colors.surface_container_low
+                                        StyledText {
+                                            id: urlText
+                                            anchors.fill: parent
+                                            anchors.margins: 8
+                                            horizontalAlignment: Text.AlignHCenter
+                                            verticalAlignment: Text.AlignVCenter
+                                            role: "bodyMedium"
+                                            color: Colors.on_surface_variant
+                                            wrapMode: Text.WrapAnywhere
+                                            maximumLineCount: 2
+                                            elide: Text.ElideRight
+                                            text: pane.kind === "link" ? (pane.text || pane.e.preview).trim() : ""
+                                        }
+                                    }
+                                    Row {
+                                        Layout.alignment: Qt.AlignHCenter
+                                        spacing: 8
+                                        Clickable {
+                                            implicitHeight: 36
+                                            implicitWidth: openLinkRow.implicitWidth + 24
+                                            restRadius: height / 2
+                                            pressedRadius: Motion.shapeMedium
+                                            color: Colors.tertiary
+                                            contentColor: Colors.on_tertiary
+                                            onClicked: {
+                                                Quickshell.execDetached(["xdg-open", (pane.text || pane.e.preview).trim()]);
+                                                root.isOpenClipB = false;
+                                            }
+                                            Row {
+                                                id: openLinkRow
+                                                anchors.centerIn: parent
+                                                spacing: 6
+                                                Icon { anchors.verticalCenter: parent.verticalCenter; size: 18; name: "open_in_new"; color: Colors.on_tertiary }
+                                                StyledText { anchors.verticalCenter: parent.verticalCenter; role: "labelLarge"; preset: "badge"; color: Colors.on_tertiary; text: "Open link" }
+                                            }
+                                        }
+                                        Clickable {
+                                            implicitHeight: 36
+                                            implicitWidth: copyDomainRow.implicitWidth + 24
+                                            restRadius: height / 2
+                                            pressedRadius: Motion.shapeMedium
+                                            color: Colors.surface_container_high
+                                            contentColor: Colors.on_surface
+                                            onClicked: Clipboard.copyText((pane.text || pane.e.preview).trim(), "URL")
+                                            Row {
+                                                id: copyDomainRow
+                                                anchors.centerIn: parent
+                                                spacing: 6
+                                                Icon { anchors.verticalCenter: parent.verticalCenter; size: 17; name: "content_copy"; color: Colors.on_surface }
+                                                StyledText { anchors.verticalCenter: parent.verticalCenter; role: "labelLarge"; preset: "badge"; color: Colors.on_surface; text: "Copy URL" }
+                                            }
+                                        }
+                                    }
                                 }
                             }
 
-                            // image: fitted, on the large corner
+                            // interactive colour swatch stage with giant hero HEX & clickable HEX / RGB / HSL copy pills
+                            ClippingRectangle {
+                                id: swatchStage
+                                anchors.fill: parent
+                                visible: pane.kind === "color"
+                                radius: Motion.shapeExtraLarge
+                                color: pane.kind === "color" ? Clipboard.colorOf(pane.e.preview) : Colors.surface_container_low
+                                Behavior on color { ColorFade {} }
+
+                                readonly property bool lightBg: pane.colorInfo ? pane.colorInfo.light : true
+                                readonly property color fg: lightBg ? "#1c1b1f" : "#ffffff"
+                                readonly property color chipBg: lightBg ? Qt.rgba(0, 0, 0, 0.12) : Qt.rgba(1, 1, 1, 0.18)
+
+                                MaterialShape {
+                                    anchors.right: parent.right
+                                    anchors.top: parent.top
+                                    anchors.rightMargin: -24
+                                    anchors.topMargin: -24
+                                    width: 152
+                                    height: 152
+                                    shape: "clover4"
+                                    color: Qt.alpha(swatchStage.fg, 0.10)
+                                }
+
+                                // top-left raw palette pill
+                                Rectangle {
+                                    anchors.left: parent.left
+                                    anchors.top: parent.top
+                                    anchors.margins: 18
+                                    height: 28
+                                    width: swatchTagRow.implicitWidth + 20
+                                    radius: height / 2
+                                    color: swatchStage.chipBg
+                                    Row {
+                                        id: swatchTagRow
+                                        anchors.centerIn: parent
+                                        spacing: 6
+                                        Icon {
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            size: 15
+                                            name: "palette"
+                                            color: swatchStage.fg
+                                        }
+                                        StyledText {
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            role: "labelMedium"
+                                            preset: "eyebrow"
+                                            color: swatchStage.fg
+                                            text: pane.kind === "color" ? pane.e.preview.trim() : ""
+                                        }
+                                    }
+                                }
+
+                                // bottom-left giant hero HEX + clickable HEX / RGB / HSL copy pills
+                                Column {
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.bottom: parent.bottom
+                                    anchors.margins: 20
+                                    spacing: 12
+
+                                    StyledText {
+                                        role: "displayMedium"
+                                        preset: "hero"
+                                        color: swatchStage.fg
+                                        text: pane.colorInfo ? pane.colorInfo.hex : (pane.kind === "color" ? pane.e.preview.trim() : "")
+                                    }
+
+                                    Flow {
+                                        width: parent.width
+                                        spacing: 8
+                                        Repeater {
+                                            model: pane.colorInfo ? [
+                                                { label: "HEX", val: pane.colorInfo.hex },
+                                                { label: "RGB", val: pane.colorInfo.rgb },
+                                                { label: "HSL", val: pane.colorInfo.hsl }
+                                            ].filter(x => x.val !== "") : []
+                                            delegate: Clickable {
+                                                id: fmtPill
+                                                required property var modelData
+                                                height: 32
+                                                width: fmtRow.implicitWidth + 22
+                                                restRadius: height / 2
+                                                pressedRadius: Motion.shapeSmall
+                                                color: swatchStage.chipBg
+                                                contentColor: swatchStage.fg
+                                                onClicked: Clipboard.copyText(fmtPill.modelData.val, fmtPill.modelData.label)
+                                                Row {
+                                                    id: fmtRow
+                                                    anchors.centerIn: parent
+                                                    spacing: 6
+                                                    Icon {
+                                                        anchors.verticalCenter: parent.verticalCenter
+                                                        size: 14
+                                                        name: "content_copy"
+                                                        color: swatchStage.fg
+                                                    }
+                                                    StyledText {
+                                                        anchors.verticalCenter: parent.verticalCenter
+                                                        role: "labelMedium"
+                                                        preset: "badge"
+                                                        color: swatchStage.fg
+                                                        text: fmtPill.modelData.val
+                                                    }
+                                                }
+                                                Tooltip { text: "Copy " + fmtPill.modelData.label }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // image: fitted, floating over the full-bleed blurred wash
                             ClippingRectangle {
                                 anchors.centerIn: parent
                                 visible: pane.kind === "image"
@@ -591,7 +888,7 @@ Item {
                                 }
                             }
 
-                            // video: its frame and a play button; pressed, the clip itself plays muted and looping (no audio output at all)
+                            // video: frame + cookie9 play medallion; pressed, plays muted and looping (no audio output)
                             ClippingRectangle {
                                 id: videoBox
                                 anchors.centerIn: parent
@@ -609,48 +906,85 @@ Item {
                                     opacity: status === Image.Ready ? 1 : 0
                                     Behavior on opacity { Fade {} }
                                 }
-                                VideoOutput {
-                                    id: videoOut
+                                Loader {
+                                    id: videoLoader
                                     anchors.fill: parent
-                                    fillMode: VideoOutput.PreserveAspectFit
-                                    opacity: player.playbackState === MediaPlayer.PlayingState && player.position > 0 ? 1 : 0
-                                    Behavior on opacity { Fade {} }
+                                    active: pane.playing && root.isOpenClipB && pane.kind === "video" && !!pane.facts && pane.facts.exists
+                                    sourceComponent: Item {
+                                        anchors.fill: parent
+                                        readonly property bool running: player.playbackState === MediaPlayer.PlayingState
+                                        function play() { player.play(); }
+                                        function toggle() { running ? player.pause() : player.play(); }
+                                        VideoOutput {
+                                            id: videoOut
+                                            anchors.fill: parent
+                                            fillMode: VideoOutput.PreserveAspectFit
+                                            opacity: player.playbackState === MediaPlayer.PlayingState && player.position > 0 ? 1 : 0
+                                            Behavior on opacity { Fade {} }
+                                        }
+                                        MediaPlayer {
+                                            id: player
+                                            videoOutput: videoOut
+                                            loops: MediaPlayer.Infinite
+                                            source: pane.facts && pane.facts.exists ? "file://" + pane.facts.path : ""
+                                            Component.onCompleted: if (source.toString() !== "") play()
+                                            onSourceChanged: if (source.toString() !== "") play()
+                                        }
+                                    }
                                 }
-                                MediaPlayer {
-                                    id: player
-                                    videoOutput: videoOut
-                                    loops: MediaPlayer.Infinite
-                                    source: pane.playing && root.isOpenClipB && pane.kind === "video" && pane.facts && pane.facts.exists ? "file://" + pane.facts.path : ""
-                                    onSourceChanged: if (source.toString() !== "") play()
-                                }
-                                readonly property bool running: player.playbackState === MediaPlayer.PlayingState
+                                readonly property bool running: !!videoLoader.item && videoLoader.item.running
                                 // a click on the playing clip pauses it, another resumes
                                 MouseArea {
                                     anchors.fill: parent
                                     enabled: pane.playing
                                     cursorShape: Qt.PointingHandCursor
-                                    onClicked: videoBox.running ? player.pause() : player.play()
+                                    onClicked: if (videoLoader.item) videoLoader.item.toggle()
                                 }
-                                IconButton {
+                                // vivid cookie9 play medallion
+                                Item {
+                                    id: playMedallion
                                     anchors.centerIn: parent
-                                    size: "l"
-                                    widthMode: "wide"
-                                    style: "filled"
-                                    icon: "play_arrow"
+                                    width: 72
+                                    height: 72
                                     readonly property bool shown: !videoBox.running
+                                    SpringValue {
+                                        id: playScaleS
+                                        target: !playMedallion.shown ? 0.6 : playArea.pressed ? 0.92 : playArea.containsMouse ? 1.1 : 1.0
+                                        stiffness: 700
+                                        ratio: 0.78
+                                        epsilon: 0.002
+                                    }
                                     opacity: shown ? 1 : 0
-                                    scale: shown ? 1 : 0.6
+                                    scale: playScaleS.value
                                     visible: opacity > 0.01
                                     Behavior on opacity { Fade {} }
-                                    Behavior on scale { Spring { speed: "fast" } }
-                                    onClicked: pane.playing ? player.play() : pane.playing = true
+
+                                    ShapeBadge {
+                                        anchors.fill: parent
+                                        shapeRest: "cookie9"
+                                        spinning: playMedallion.shown && playMedallion.visible && root.isOpenClipB
+                                        color: Colors.tertiary
+                                        Icon {
+                                            anchors.centerIn: parent
+                                            size: 34
+                                            name: "play_arrow"
+                                            color: Colors.on_tertiary
+                                        }
+                                    }
+                                    MouseArea {
+                                        id: playArea
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: pane.playing ? (videoLoader.item && videoLoader.item.play()) : (pane.playing = true)
+                                    }
                                 }
                             }
 
                             // a file, or a link to one that has gone
                             ColumnLayout {
                                 anchors.centerIn: parent
-                                width: parent.width - 32
+                                width: parent.width - 24
                                 visible: pane.kind === "file" || pane.missing
                                 spacing: 12
                                 // a copied picture file: the picture, fitted on the large corner
@@ -659,7 +993,7 @@ Item {
                                     readonly property string src: pane.missing ? "" : Clipboard.pictureOf(pane.e, pane.facts)
                                     readonly property real ar: filePic.implicitHeight > 0 ? filePic.implicitWidth / filePic.implicitHeight : 4 / 3
                                     Layout.alignment: Qt.AlignHCenter
-                                    Layout.preferredHeight: Math.min(pane.height - 220, (pane.width - 64) / ar)
+                                    Layout.preferredHeight: Math.min(pane.height - 230, (pane.width - 64) / ar)
                                     Layout.preferredWidth: Layout.preferredHeight * ar
                                     visible: src !== ""
                                     radius: Motion.shapeLarge
@@ -681,28 +1015,42 @@ Item {
                                     Layout.preferredHeight: 96
                                     visible: (pane.kind === "file" || pane.missing) && !filePicBox.visible
                                     shapeRest: pane.missing ? "softBurst" : "cookie4"
-                                    color: pane.missing ? Colors.error_container : Colors.secondary_container
+                                    color: pane.missing ? Colors.error_container : Colors.primary_container
                                     Icon {
                                         anchors.centerIn: parent
                                         size: 40
                                         name: pane.missing ? "error" : "description"
-                                        color: pane.missing ? Colors.on_error_container : Colors.on_secondary_container
+                                        color: pane.missing ? Colors.on_error_container : Colors.on_primary_container
                                     }
                                 }
                                 StyledText {
                                     Layout.fillWidth: true
                                     horizontalAlignment: Text.AlignHCenter
                                     role: "titleLarge"
+                                    emphasized: true
                                     elide: Text.ElideMiddle
                                     text: pane.missing ? "The file was moved or deleted" : Clipboard.titleOf(pane.e, pane.facts)
                                 }
-                                StyledText {
-                                    Layout.fillWidth: true
-                                    horizontalAlignment: Text.AlignHCenter
-                                    role: "bodyMedium"
-                                    color: Colors.on_surface_variant
-                                    elide: Text.ElideMiddle
-                                    text: pane.facts && pane.facts.path ? pane.facts.path.replace(Paths.home, "~") : ""
+                                Rectangle {
+                                    visible: !!pane.facts && !!pane.facts.path
+                                    Layout.alignment: Qt.AlignHCenter
+                                    Layout.maximumWidth: parent.width
+                                    Layout.preferredHeight: 28
+                                    Layout.preferredWidth: Math.min(parent.width, pathTxt.implicitWidth + 24)
+                                    radius: height / 2
+                                    color: Colors.surface_container_low
+                                    StyledText {
+                                        id: pathTxt
+                                        anchors.fill: parent
+                                        anchors.leftMargin: 12
+                                        anchors.rightMargin: 12
+                                        horizontalAlignment: Text.AlignHCenter
+                                        verticalAlignment: Text.AlignVCenter
+                                        role: "bodySmall"
+                                        color: Colors.on_surface_variant
+                                        elide: Text.ElideMiddle
+                                        text: pane.facts && pane.facts.path ? pane.facts.path.replace(Paths.home, "~") : ""
+                                    }
                                 }
                                 Button {
                                     Layout.alignment: Qt.AlignHCenter
@@ -718,37 +1066,75 @@ Item {
                             }
                         }
 
-                        // actions: paste is the one filled button; shortcuts sit beside them as keycaps
-                        RowLayout {
-                            Layout.fillWidth: true
+                        // Android 16 Floating Vibrant Toolbar + Detached Tertiary Rounded-Square Paste FAB
+                        Row {
+                            Layout.alignment: Qt.AlignHCenter
                             spacing: 8
-                            Button {
-                                style: "filled"
+
+                            Toolbar {
+                                id: toolbar
+                                anchors.verticalCenter: parent.verticalCenter
+                                vibrant: true
+                                withFab: true
+
+                                IconButton {
+                                    size: "s"
+                                    icon: "content_copy"
+                                    contentColor: toolbar.contentColor
+                                    enabled: !!pane.e && !pane.missing
+                                    onClicked: root.activate(pane.e, false)
+                                    Tooltip { text: "Copy only"; keys: "⇧↵" }
+                                }
+                                IconButton {
+                                    size: "s"
+                                    icon: "keep"
+                                    checkable: true
+                                    checked: pane.isPinned
+                                    checkedRadius: height / 2
+                                    contentColor: toolbar.contentColor
+                                    onClicked: Clipboard.togglePin(pane.e)
+                                    Tooltip { text: pane.isPinned ? "Unpin" : "Pin"; keys: "Alt+P" }
+                                }
+                                IconButton {
+                                    size: "s"
+                                    visible: Clipboard.canEdit(pane.e)
+                                    icon: "edit"
+                                    contentColor: toolbar.contentColor
+                                    onClicked: root.editCurrent()
+                                    Tooltip { text: "Edit in Satty"; keys: "Alt+E" }
+                                }
+                                IconButton {
+                                    size: "s"
+                                    visible: pane.kind === "link" || (!pane.missing && !!pane.facts && !!pane.facts.path)
+                                    icon: pane.kind === "link" ? "open_in_new" : "folder_open"
+                                    contentColor: toolbar.contentColor
+                                    onClicked: {
+                                        if (pane.kind === "link")
+                                            Quickshell.execDetached(["xdg-open", (pane.text || pane.e.preview).trim()]);
+                                        else if (pane.facts && pane.facts.path)
+                                            Paths.showInFiles(pane.facts.path);
+                                        root.isOpenClipB = false;
+                                    }
+                                    Tooltip { text: pane.kind === "link" ? "Open link" : "Show in folder" }
+                                }
+                                Item { width: 4; height: 1 }
+                                IconButton {
+                                    size: "s"
+                                    icon: "delete"
+                                    contentColor: toolbar.contentColor
+                                    onClicked: root.removeCurrent()
+                                    Tooltip { text: "Delete"; keys: "Del" }
+                                }
+                            }
+
+                            Fab {
+                                anchors.verticalCenter: parent.verticalCenter
+                                role: "tertiary"
+                                size: "s"
                                 icon: "content_paste"
-                                text: "Paste"
                                 enabled: !!pane.e && !pane.missing
                                 onClicked: root.activate(pane.e, true)
-                            }
-                            KeyCap { text: "↵"; tint: Colors.on_surface_variant }
-                            Item { Layout.preferredWidth: 4 }
-                            Button {
-                                style: "tonal"
-                                icon: "content_copy"
-                                text: "Copy"
-                                enabled: !!pane.e && !pane.missing
-                                onClicked: root.activate(pane.e, false)
-                            }
-                            KeyCap { text: "⇧↵"; tint: Colors.on_surface_variant }
-                            Item { Layout.fillWidth: true }
-                            IconButton {
-                                icon: "keep"
-                                checkable: true
-                                checked: Clipboard.isPinned(pane.e)
-                                onClicked: Clipboard.togglePin(pane.e)
-                            }
-                            IconButton {
-                                icon: "delete"
-                                onClicked: root.removeCurrent()
+                                Tooltip { text: "Paste"; keys: "↵" }
                             }
                         }
                     }
@@ -758,27 +1144,30 @@ Item {
                 ColumnLayout {
                     id: emptyState
                     readonly property bool shown: root.items.length === 0 && root.workingKey === ""
+                    SpringValue {
+                        id: emptyS
+                        target: emptyState.shown ? 1 : 0.6
+                        stiffness: 700
+                        ratio: 0.78
+                        epsilon: 0.002
+                    }
                     x: (content.width - width) / 2
                     y: (240 - height) / 2
                     visible: opacity > 0.02
                     opacity: shown ? 1 : 0
-                    scale: shown ? 1 : 0.6
+                    scale: emptyS.value
                     spacing: 16
                     Behavior on opacity { Fade {} }
-                    Behavior on scale { Spring {} }
-                    ShapeBadge {
+                    // the empty-state shape: a still ghost
+                    ShapeIcon {
                         Layout.alignment: Qt.AlignHCenter
                         Layout.preferredWidth: 104
                         Layout.preferredHeight: 104
-                        shapeRest: "softBurst"
-                        spinning: emptyState.shown && emptyState.visible
+                        shape: "ghostish"
                         color: Colors.secondary_container
-                        Icon {
-                            anchors.centerIn: parent
-                            size: 40
-                            name: root.query !== "" ? "search_off" : (root.filters.find(f => f.key === root.filter) || {}).icon || "content_paste"
-                            color: Colors.on_secondary_container
-                        }
+                        iconSize: 40
+                        icon: root.query !== "" ? "search_off" : (root.filters.find(f => f.key === root.filter) || {}).icon || "content_paste"
+                        iconColor: Colors.on_secondary_container
                     }
                     SwapText {
                         Layout.alignment: Qt.AlignHCenter
@@ -789,7 +1178,7 @@ Item {
             }
         }
 
-        // ---- the search bar: a floating full-round capsule with the type filters at its end
+        // ---- the search bar: floating full-round cinema capsule with gliding filter dock & Launcher switcher
         Elevation {
             anchors.fill: pill
             radius: pill.radius
@@ -802,7 +1191,7 @@ Item {
                 yScale: pill.zoom
             }
         }
-        Rectangle {
+        ClippingRectangle {
             id: pill
             readonly property real zoom: (0.92 + 0.08 * card.p) * card.squash
             x: panelWindow.cardX
@@ -810,7 +1199,8 @@ Item {
             width: panelWindow.cardW
             height: 64
             radius: height / 2
-            color: Colors.surface_container_high
+            color: root.filter !== "all" ? root.filterContainer : Colors.surface_container_high
+            Behavior on color { ColorFade {} }
             opacity: Math.max(0, Math.min(1, card.p / 0.6))
             transform: Scale {
                 origin.x: pill.width / 2
@@ -826,19 +1216,21 @@ Item {
                 anchors.rightMargin: 8
                 spacing: 0
 
+                // vivid morphing badge reflecting active search or filter
                 ShapeBadge {
                     id: searchBadge
                     Layout.preferredWidth: 48
                     Layout.preferredHeight: 48
+                    calmRest: false
                     shapeRest: "cookie4"
-                    shapeActive: "clover4"
-                    active: root.query.length > 0
+                    shapeActive: root.filter !== "all" ? "cookie9" : "clover4"
+                    active: root.query.length > 0 || root.filter !== "all"
                     spinning: active && card.p > 0.5
-                    color: active ? Colors.primary : Colors.secondary_container
+                    color: active ? root.filterAccent : Colors.tertiary_container
                     Icon {
                         anchors.centerIn: parent
-                        name: searchBadge.active ? "search" : "content_paste"
-                        color: searchBadge.active ? Colors.on_primary : Colors.on_secondary_container
+                        name: root.query.length > 0 ? "search" : root.activeFilterInfo.icon
+                        color: searchBadge.active ? root.filterOnAccent : Colors.on_tertiary_container
                     }
                 }
 
@@ -847,9 +1239,9 @@ Item {
                     Layout.fillWidth: true
                     Layout.leftMargin: 12
                     Layout.rightMargin: 8
-                    color: Colors.on_surface
-                    selectionColor: Colors.primary
-                    selectedTextColor: Colors.on_primary
+                    color: root.filter !== "all" ? root.filterOnContainer : Colors.on_surface
+                    selectionColor: root.filter !== "all" ? root.filterAccent : Colors.primary
+                    selectedTextColor: root.filter !== "all" ? root.filterOnAccent : Colors.on_primary
                     font.family: Typography.family
                     font.pixelSize: Typography.size("titleLarge")
                     font.variableAxes: Typography.axes(Typography.size("titleLarge"))
@@ -864,43 +1256,150 @@ Item {
                         opacity: searchField.text.length === 0 ? 1 : 0
                         visible: opacity > 0
                         Behavior on opacity { Fade {} }
-                        StyledText {
+                        SwapText {
                             anchors.verticalCenter: parent.verticalCenter
                             role: "titleLarge"
-                            color: Colors.on_surface_variant
-                            text: "Search clipboard"
+                            color: root.filter !== "all" ? Qt.alpha(root.filterOnContainer, 0.68) : Colors.on_surface_variant
+                            value: root.filter === "all" ? "Search clipboard…" : "Search " + root.activeFilterInfo.label.toLowerCase() + "…"
                         }
                     }
                 }
 
-                // type filters (Tab / Shift+Tab walk them)
-                Row {
+                IconButton {
+                    icon: "close"
+                    contentColor: root.filter !== "all" ? root.filterOnContainer : Colors.on_surface_variant
+                    opacity: searchField.text.length > 0 ? 1 : 0
+                    enabled: opacity > 0
+                    visible: opacity > 0
+                    Layout.rightMargin: 4
+                    Behavior on opacity { Fade {} }
+                    onClicked: {
+                        searchField.text = "";
+                        searchField.forceActiveFocus();
+                    }
+                    Tooltip {
+                        text: "Clear search"
+                        below: true
+                    }
+                }
+
+                // gliding segmented filter dock with live per-type RollingDigits counts (Tab / Shift+Tab walk them)
+                Rectangle {
+                    id: filterDock
                     Layout.alignment: Qt.AlignVCenter
-                    spacing: 4
-                    Repeater {
-                        model: root.filters
-                        delegate: Chip {
-                            id: chip
-                            required property var modelData
-                            required property int index
-                            kind: "filter"
-                            icon: modelData.icon
-                            text: modelData.label
-                            selected: root.filter === modelData.key
-                            onClicked: {
-                                root.filter = chip.modelData.key;
-                                searchField.forceActiveFocus();
-                            }
-                            Appear {
-                                shown: root.isOpenClipB
-                                delay: 100 + chip.index * 35
-                                frameSpring: true
+                    implicitHeight: 44
+                    implicitWidth: filterRow.implicitWidth + 8
+                    radius: height / 2
+                    color: Colors.surface_container
+
+                    property Item activeSeg: null
+                    SpringValue {
+                        id: dockX
+                        target: filterDock.activeSeg ? filterDock.activeSeg.x : 0
+                        instant: !panelWindow.visible || dockW.value < 1
+                        stiffness: 700
+                        ratio: 0.82
+                        epsilon: 0.5
+                    }
+                    SpringValue {
+                        id: dockW
+                        target: filterDock.activeSeg ? filterDock.activeSeg.width : 0
+                        instant: !panelWindow.visible || value < 1
+                        stiffness: 700
+                        ratio: 0.82
+                        epsilon: 0.5
+                    }
+
+                    // gliding solid vivid selection pill
+                    Rectangle {
+                        x: 4 + dockX.value
+                        y: 4
+                        width: Math.max(24, dockW.value)
+                        height: 36
+                        radius: height / 2
+                        color: root.filterAccent
+                        visible: dockW.value > 1
+                        Behavior on color { ColorFade {} }
+                    }
+
+                    Row {
+                        id: filterRow
+                        x: 4
+                        y: 4
+                        spacing: 2
+                        Repeater {
+                            id: filterRep
+                            model: root.filters
+                            delegate: Clickable {
+                                id: seg
+                                required property var modelData
+                                required property int index
+                                readonly property bool selected: root.filter === modelData.key
+                                readonly property int count: root.filterCounts ? (root.filterCounts[modelData.key] || 0) : 0
+                                function syncActive() {
+                                    if (seg.selected)
+                                        filterDock.activeSeg = seg;
+                                }
+                                Component.onCompleted: syncActive()
+                                onSelectedChanged: syncActive()
+                                implicitHeight: 36
+                                implicitWidth: segRow.implicitWidth + 14
+                                restRadius: height / 2
+                                pressedRadius: Motion.shapeMedium
+                                color: "transparent"
+                                contentColor: selected ? root.filterOnAccent : Colors.on_surface_variant
+                                onClicked: {
+                                    root.filter = seg.modelData.key;
+                                    searchField.forceActiveFocus();
+                                }
+                                Appear {
+                                    shown: root.isOpenClipB
+                                    delay: 90 + seg.index * 28
+                                    frameSpring: true
+                                }
+                                Row {
+                                    id: segRow
+                                    anchors.centerIn: parent
+                                    spacing: 4
+                                    Icon {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        size: 17
+                                        filled: seg.selected
+                                        name: seg.modelData.icon
+                                        color: seg.contentColor
+                                    }
+                                    StyledText {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        role: "labelLarge"
+                                        preset: seg.selected ? "badge" : ""
+                                        emphasized: seg.selected
+                                        color: seg.contentColor
+                                        text: seg.modelData.label
+                                    }
+                                    Rectangle {
+                                        visible: seg.count > 0
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        height: 18
+                                        width: Math.max(18, segCountDigits.implicitWidth + 8)
+                                        radius: height / 2
+                                        color: seg.selected ? Qt.alpha(seg.contentColor, 0.2) : Colors.surface_container_highest
+                                        Behavior on color { ColorFade {} }
+                                        RollingDigits {
+                                            id: segCountDigits
+                                            anchors.centerIn: parent
+                                            role: "labelSmall"
+                                            preset: "badge"
+                                            color: seg.selected ? seg.contentColor : Colors.on_surface_variant
+                                            text: String(seg.count)
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
                 }
 
-                // clear the history: the first press asks (the button grows into an error pill), the second wipes
+                // clear history: tonal icon at rest, expands ONLY on click into a vivid solid error confirmation pill
                 Clickable {
                     id: wipeBtn
                     Layout.alignment: Qt.AlignVCenter
@@ -912,32 +1411,87 @@ Item {
                         ratio: 0.8
                         epsilon: 0.002
                     }
-                    implicitHeight: 40
-                    implicitWidth: 40 + (askLabel.implicitWidth + 12) * askS.value
+                    implicitHeight: 42
+                    implicitWidth: 42 + (askLabel.implicitWidth + 14) * askS.value
                     clip: true
                     restRadius: height / 2
                     pressedRadius: Motion.shapeMedium
-                    color: root.confirmWipe ? Colors.error_container : "transparent"
-                    contentColor: root.confirmWipe ? Colors.on_error_container : Colors.on_surface_variant
+                    color: root.confirmWipe ? Colors.error : Colors.surface_container_highest
+                    contentColor: root.confirmWipe ? Colors.on_error : Colors.on_surface_variant
                     visible: Clipboard.entries.length > 0
                     onClicked: {
                         root.wipe();
                         searchField.forceActiveFocus();
                     }
                     Icon {
-                        x: 8
+                        x: 10
                         anchors.verticalCenter: parent.verticalCenter
+                        size: 22
                         name: "delete_sweep"
                         color: wipeBtn.contentColor
                     }
                     StyledText {
                         id: askLabel
-                        x: 40
+                        x: 38
                         anchors.verticalCenter: parent.verticalCenter
                         opacity: askS.value
                         role: "labelLarge"
+                        preset: "badge"
                         color: wipeBtn.contentColor
                         text: "Clear history?"
+                    }
+                    Tooltip {
+                        text: root.confirmWipe ? "Click again to clear" : "Clear history"
+                        keys: "Ctrl+Shift+Del"
+                        below: true
+                    }
+                }
+
+                // vivid fixed-width Clipboard <-> Launcher switcher pill (Ctrl+Tab or click; never shifts on hover)
+                Clickable {
+                    id: launcherSwitch
+                    Layout.alignment: Qt.AlignVCenter
+                    Layout.leftMargin: 6
+                    readonly property bool clashPrimary: root.filter === "text"
+                    implicitHeight: 42
+                    implicitWidth: swRow.implicitWidth + 18
+                    restRadius: height / 2
+                    pressedRadius: Motion.shapeMedium
+                    color: clashPrimary ? Colors.tertiary_container : Colors.primary_container
+                    contentColor: clashPrimary ? Colors.on_tertiary_container : Colors.on_primary_container
+                    onClicked: root.openLauncher()
+                    Appear {
+                        shown: root.isOpenClipB
+                        delay: 140
+                        frameSpring: true
+                    }
+                    Row {
+                        id: swRow
+                        anchors.centerIn: parent
+                        spacing: 6
+                        Icon {
+                            anchors.verticalCenter: parent.verticalCenter
+                            size: 20
+                            name: "apps"
+                            color: launcherSwitch.contentColor
+                        }
+                        StyledText {
+                            anchors.verticalCenter: parent.verticalCenter
+                            role: "labelLarge"
+                            preset: "badge"
+                            color: launcherSwitch.contentColor
+                            text: "Apps"
+                        }
+                        KeyCap {
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: "^⇥"
+                            tint: launcherSwitch.contentColor
+                        }
+                    }
+                    Tooltip {
+                        text: "Switch to Launcher"
+                        keys: "Ctrl+Tab"
+                        below: true
                     }
                 }
             }

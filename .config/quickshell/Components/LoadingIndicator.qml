@@ -1,10 +1,11 @@
 import QtQuick
-import QtQuick.Shapes
 import qs
 
-// M3 Expressive loading indicator: a 38px shape that morphs through the spec's sequence
-// (soft burst → 9-sided cookie → pentagon → pill → sunny → 4-sided cookie → oval) while
-// rotating. `contained` adds the 48px primary-container circle.
+// The M3 Expressive indeterminate loading indicator as Compose draws it (LoadingIndicator.kt, androidx-main):
+// a Morph through soft burst → cookie9 → pentagon → pill → sunny → cookie4 → oval and back, one spring
+// (damping 0.6, stiffness 200) started every 650 ms, a quarter turn per morph plus progress × 90°, and
+// one linear turn every 4666 ms. The shape is 38 px inside the 48 px box, scaled by spinFit so none of the
+// seven leaves it; a box under 48 px shrinks it. `contained` adds the 48 px primary-container circle.
 Item {
     id: indicator
 
@@ -22,25 +23,36 @@ Item {
 
     // the spec's sequence, by name
     readonly property var seq: ["softBurst", "cookie9", "pentagon", "pill", "sunny", "cookie4", "oval"]
-    property int shape: 0
-    property real morph: 1
-    property real spin: 0
+    readonly property real _fit: Shapes.spinFit(seq) * 38 / 48
 
-    SequentialAnimation {
+    property int _index: 0
+    property real _angle: 90        // Compose's morphRotationTargetAngle
+    property real _turn: 0
+
+    Timer {
+        interval: 650
+        repeat: true
         running: indicator._active
-        loops: Animation.Infinite
-        PauseAnimation { duration: 300 }
-        ScriptAction {
-            script: {
-                indicator.shape = (indicator.shape + 1) % 7;
-                indicator.morph = 0;
-            }
-        }
-        NumberAnimation { target: indicator; property: "morph"; to: 1; duration: Motion.expressiveDefaultSpatialDuration; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.expressiveDefaultSpatial }
+        triggeredOnStart: true
+        onTriggered: spring.target = 1
+    }
+    SpringValue {
+        id: spring
+        stiffness: 200
+        ratio: 0.6
+        epsilon: 0.1
+        // the morph landed: the next one starts from its end shape (deferred: jump() inside the
+        // moving change is a binding loop)
+        onMovingChanged: if (!moving && value === 1) Qt.callLater(indicator._advance)
+    }
+    function _advance() {
+        _index = (_index + 1) % seq.length;
+        _angle = (_angle + 90) % 360;
+        spring.jump(0);
     }
     FrameAnimation {
         running: indicator._active
-        onTriggered: indicator.spin = (indicator.spin + frameTime * 220) % 360
+        onTriggered: indicator._turn = (indicator._turn + frameTime * 360 / 4.666) % 360
     }
 
     Rectangle {
@@ -48,33 +60,19 @@ Item {
         anchors.fill: parent
         radius: width / 2
         color: indicator.containerColor
+        Behavior on color { ColorFade {} }
     }
 
-    Shape {
+    MaterialShape {
         anchors.centerIn: parent
-        width: 38
-        height: 38
-        scale: indicator._k
-        // extra quarter turn per morph, on top of the continuous spin
-        rotation: indicator.spin + (indicator.shape + indicator.morph) * 90
-        preferredRendererType: Shape.CurveRenderer
-
-        ShapePath {
-            strokeWidth: -1
-            strokeColor: "transparent"
-            fillColor: indicator.color
-            PathPolyline {
-                path: {
-                    const seq = indicator.seq, from = (indicator.shape + 6) % 7, to = indicator.shape, m = indicator.morph;
-                    const pts = [];
-                    for (let i = 0; i <= 96; i++) {
-                        const t = i / 96 * Math.PI * 2;
-                        const r = 19 * ((1 - m) * Shapes.radius(seq[from], t) + m * Shapes.radius(seq[to], t));
-                        pts.push(Qt.point(19 + r * Math.cos(t), 19 + r * Math.sin(t)));
-                    }
-                    return pts;
-                }
-            }
-        }
+        width: 48 * indicator._k
+        height: width
+        manual: true
+        fromShape: indicator.seq[indicator._index]
+        shape: indicator.seq[(indicator._index + 1) % indicator.seq.length]
+        progress: spring.value
+        fit: indicator._fit
+        color: indicator.color
+        spin: spring.value * 90 + indicator._angle + indicator._turn
     }
 }

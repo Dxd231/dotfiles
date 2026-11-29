@@ -5,8 +5,9 @@ import qs
 
 // An image cropped to a named shape (Shapes.qml), with a shape skeleton while it loads: a
 // surface_container_high shape with a slow highlight sweep. When the picture arrives it fades in and the
-// outline springs from cookie4 to `shape`. The outline follows the item's own size, so a tall cover gets a
-// stretched calm shape; keep masks to calm / festive shapes, and they never spin (see Shapes.qml).
+// outline springs from cookie4 to `shape` (the real Android morph). The outline is stretched to the item's
+// own size, so a tall cover gets a stretched calm shape; keep masks to calm / festive shapes, and they never
+// spin (see Shapes.qml).
 Item {
     id: root
 
@@ -18,46 +19,54 @@ Item {
     property int sourceWidth: 0
     property int fillMode: Image.PreserveAspectCrop
     property color placeholder: Colors.surface_container_high
+    property color scrimColor: "transparent"
+    property real scrimOpacity: 0
     readonly property bool loaded: img.status === Image.Ready
     readonly property int status: img.status
 
     property var _from: "cookie4"
     property var _to: "cookie4"
-    property real _morph: 1
-    property bool _spring: true
+    readonly property real _morph: morphSpring.value
     readonly property var _want: !loaded ? "cookie4" : active ? activeShape : shape
     on_WantChanged: {
         _from = _to;
         _to = _want;
-        _spring = false;
-        _morph = 0;
-        _spring = true;
-        _morph = 1;
+        morphSpring.jump(0);
+        morphSpring.target = 1;
     }
     Component.onCompleted: {
         _to = _want;
         _from = _to;
     }
-    Behavior on _morph {
-        enabled: root._spring
-        SpringAnimation { spring: 3.4; damping: 0.17; epsilon: 0.001 }
+    SpringValue {
+        id: morphSpring
+        target: 1
+        stiffness: Motion.landingStiffness
+        ratio: Motion.landingRatio
+        epsilon: 0.001
     }
 
-    // the outline as a mask (same MultiEffect recipe as the Mpris disc)
+    // the outline as a mask (supersampled + 4x MSAA + mipmap so curved/rotating silhouettes stay razor-smooth)
     Item {
         id: maskItem
         anchors.fill: parent
         visible: false
         layer.enabled: true
         layer.smooth: true
+        layer.mipmap: true
+        layer.samples: 4
+        layer.textureSize: width > 0 && height > 0
+            ? Qt.size(Math.min(1024, Math.ceil(width * 2)), Math.min(1024, Math.ceil(height * 2)))
+            : Qt.size(0, 0)
         Shape {
             anchors.fill: parent
             preferredRendererType: Shape.CurveRenderer
             ShapePath {
                 strokeWidth: -1
                 strokeColor: "transparent"
+                fillRule: ShapePath.WindingFill
                 fillColor: "black"
-                PathPolyline { path: root._pts }
+                PathSvg { path: root._path }
             }
         }
     }
@@ -68,6 +77,10 @@ Item {
         Behavior on opacity { NumberAnimation { duration: Motion.expressiveDefaultEffectsDuration; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.expressiveDefaultEffects } }
         layer.enabled: true
         layer.smooth: true
+        layer.mipmap: true
+        layer.textureSize: width > 0 && height > 0
+            ? Qt.size(Math.min(1024, Math.ceil(width * 2)), Math.min(1024, Math.ceil(height * 2)))
+            : Qt.size(0, 0)
         layer.effect: MultiEffect {
             maskEnabled: true
             maskSource: maskItem
@@ -80,23 +93,26 @@ Item {
             source: root.source
             fillMode: root.fillMode
             asynchronous: true
+            smooth: true
+            mipmap: true
             sourceSize.width: root.sourceWidth > 0 ? root.sourceWidth : 0
+        }
+        Rectangle {
+            anchors.fill: parent
+            color: root.scrimColor
+            opacity: root.scrimOpacity
+            visible: opacity > 0.005
+            Behavior on opacity { Fade {} }
         }
     }
 
-    readonly property var _pts: outline()
-
-    function outline() {
-        const w = root.width, h = root.height, cx = w / 2, cy = h / 2;
-        const size = Math.min(w, h);
-        const a = Shapes.forSize(root._from, size), b = Shapes.forSize(root._to, size), m = root._morph;
-        const pts = [];
-        for (let i = 0; i <= 120; i++) {
-            const t = i / 120 * Math.PI * 2;
-            const r = (1 - m) * Shapes.radius(a, t) + m * Shapes.radius(b, t);
-            pts.push(Qt.point(cx + cx * r * Math.cos(t), cy + cy * r * Math.sin(t)));
-        }
-        return pts;
+    readonly property string _a: Shapes.forSize(root._from, Math.min(width, height))
+    readonly property string _b: Shapes.forSize(root._to, Math.min(width, height))
+    readonly property var _m: _a === _b ? null : Shapes.morph(_a, _b)
+    readonly property string _path: {
+        if (width <= 0 || height <= 0)
+            return "";
+        return Shapes.svgStretch(_m === null ? Shapes.poly(_b).cubics : _m.asCubics(_morph), width, height);
     }
 
     // skeleton
@@ -109,35 +125,26 @@ Item {
         ShapePath {
             strokeWidth: -1
             strokeColor: "transparent"
+            fillRule: ShapePath.WindingFill
             fillColor: root.placeholder
-            PathPolyline { path: root._pts }
+            PathSvg { path: root._path }
         }
         ShapePath {
-            id: sweep
-            property real at: 0
+            id: pulse
+            property real alpha: 0.03
             strokeWidth: -1
             strokeColor: "transparent"
-            fillGradient: LinearGradient {
-                x1: root.width * (sweep.at - 0.35)
-                y1: 0
-                x2: root.width * (sweep.at + 0.35)
-                y2: root.height * 0.4
-                GradientStop { position: 0; color: "transparent" }
-                GradientStop { position: 0.5; color: Qt.rgba(Colors.on_surface.r, Colors.on_surface.g, Colors.on_surface.b, 0.07) }
-                GradientStop { position: 1; color: "transparent" }
-            }
-            PathPolyline { path: root._pts }
+            fillRule: ShapePath.WindingFill
+            fillColor: Qt.alpha(Colors.on_surface, pulse.alpha)
+            PathSvg { path: root._path }
         }
-        NumberAnimation {
-            target: sweep
-            property: "at"
-            from: -0.2
-            to: 1.2
-            duration: 1800
-            loops: Animation.Infinite
+        SequentialAnimation {
             // only while the skeleton shows (Loading): a failed or empty picture left it running forever, and any
             // running animation keeps its whole window rendering every frame
             running: img.status === Image.Loading && root.visible && root.width > 0
+            loops: Animation.Infinite
+            NumberAnimation { target: pulse; property: "alpha"; to: 0.09; duration: 750; easing.type: Easing.InOutSine }
+            NumberAnimation { target: pulse; property: "alpha"; to: 0.02; duration: 750; easing.type: Easing.InOutSine }
         }
     }
 }

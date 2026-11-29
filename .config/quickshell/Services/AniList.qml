@@ -24,6 +24,10 @@ Singleton {
     property var searchResults: []
     property bool searching: false
     property bool loginFailed: false
+    property var recommendations: []
+    property real guideAt: 0
+    property bool guideLoading: false
+    property var details: ({})
     property string _matchSig: ""
     property string _mangaSig: ""
 
@@ -34,7 +38,20 @@ Singleton {
     function openEntry(key, season) {
         const m = entryFor(key, season);
         if (m)
-            Quickshell.execDetached(["librewolf", "--new-window", m.siteUrl]);
+            openUrl(m.siteUrl);
+    }
+    function openUrl(url) {
+        if (url)
+            Quickshell.execDetached(["librewolf", "--new-window", url]);
+    }
+    function refreshGuide(force) {
+        if (guideLoading)
+            return;
+        const stale = (Date.now() / 1000) - guideAt > 10800;
+        if (!force && recommendations.length > 0 && !stale)
+            return;
+        guideLoading = true;
+        guideProc.run({});
     }
     function authUrl(id) {
         return "https://anilist.co/api/v2/oauth/authorize?client_id=" + encodeURIComponent(id) + "&response_type=token";
@@ -109,7 +126,7 @@ Singleton {
         Immersion.seriesList.forEach(s => {
             (s.kind === undefined ? s.parts : []).forEach(p => {
                 const m = entryFor(p.key, p.season);
-                if (m && p.watchedEp > 0 && p.watchedEp > (pushed[String(m.id)] || 0))
+                if (m && typeof m.id === "number" && m.id > 0 && p.watchedEp > 0 && p.watchedEp > (pushed[String(m.id)] || 0))
                     items.push({ id: m.id, episode: p.watchedEp, total: m.episodes });
             });
         });
@@ -165,6 +182,20 @@ Singleton {
         sub: "login"
         onFinished: text => {
             try { al.loginFailed = !JSON.parse(text).ok; } catch (e) { al.loginFailed = true; }
+        }
+    }
+    Runner {
+        id: guideProc
+        sub: "guide"
+        onFinished: text => {
+            al.guideLoading = false;
+            try {
+                const o = JSON.parse(text);
+                if (Array.isArray(o.recommendations))
+                    al.recommendations = o.recommendations;
+                if (o.at)
+                    al.guideAt = Number(o.at) || 0;
+            } catch (e) {}
         }
     }
 
@@ -231,9 +262,38 @@ Singleton {
         }
     }
 
+    FileView {
+        id: guideFile
+        path: al.stateDir + "/immersion/anilist-guide.json"
+        watchChanges: true
+        printErrors: false
+        onFileChanged: reload()
+        onLoaded: {
+            try {
+                const o = JSON.parse(text());
+                al.recommendations = Array.isArray(o.recommendations) ? o.recommendations : [];
+                al.guideAt = Number(o.at) || 0;
+            } catch (e) {}
+        }
+    }
+    FileView {
+        id: detailsFile
+        path: al.stateDir + "/immersion/anilist-details.json"
+        watchChanges: true
+        printErrors: false
+        onFileChanged: reload()
+        onLoaded: {
+            try {
+                const o = JSON.parse(text());
+                al.details = o && typeof o === "object" ? o : ({});
+            } catch (e) {}
+        }
+    }
+
     IpcHandler {
         target: "anilist"
         function rematch(): void { al.rematch(); }
         function sync(): void { al.syncProgress(); }
+        function guide(): void { al.refreshGuide(true); }
     }
 }

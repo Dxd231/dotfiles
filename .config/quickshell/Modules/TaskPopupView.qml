@@ -13,7 +13,7 @@ BarPopup {
     id: win
 
     WlrLayershell.namespace: "quickshell:calendar_popup"
-    panelWidth: 824
+    panelWidth: 848
     spacing: 0
 
     // ---- state ----
@@ -26,9 +26,15 @@ BarPopup {
     property string editingId: ""
     // the form is the only page while there are no tasks
     readonly property bool showForm: page === "form" || (Tasks.count === 0 && !viewArchived)
-    property real pageP: showForm ? 1 : 0
+    SpringValue {
+        id: pageSv
+        target: win.showForm ? 1 : 0
+        stiffness: 380
+        ratio: 0.8
+    }
     // snaps while the panel is opening, so it never starts on the page it was left on
-    Behavior on pageP { enabled: win.stage > 0; Spring { speed: "default" } }
+    onShowFormChanged: if (stage === 0) pageSv.value = pageSv.target
+    readonly property real pageP: pageSv.value
     // heatmap window: how many 4-week steps back from the current week
     property int back: 0
     // the day picked on the heatmap: the list under it shows only that day
@@ -64,10 +70,18 @@ BarPopup {
 
     // entrance
     property int stage: 0
-    // right-hand content swaps with a springy slide when another task is picked
-    property real swapP: 1
-    property bool swapSpring: true
-    Behavior on swapP { enabled: win.swapSpring; Spring { speed: "default" } }
+    // right-hand content swaps with a 100 Hz spring slide when another task is picked
+    SpringValue {
+        id: swapSv
+        target: 1
+        stiffness: 420
+        ratio: 0.82
+    }
+    readonly property real swapP: swapSv.value
+    SpringValue { id: listHeaderSv; target: win.stage >= 1 ? 1 : 0; stiffness: 380; ratio: 0.8 }
+    SpringValue { id: detailHeaderSv; target: win.stage >= 1 ? 1 : 0; stiffness: 380; ratio: 0.8 }
+    SpringValue { id: statsRowSv; target: win.stage >= 2 ? 1 : 0; stiffness: 380; ratio: 0.8 }
+    SpringValue { id: markBtnSv; target: win.stage >= 4 ? 1 : 0; stiffness: 380; ratio: 0.8 }
 
     // ---- selection ----
     function ensureSelection() {
@@ -86,10 +100,8 @@ BarPopup {
         back = 0;
         helpOpen = false;
         closeDay();
-        swapSpring = false;
-        swapP = 0;
-        swapSpring = true;
-        swapP = 1;
+        swapSv.jump(0);
+        swapSv.target = 1;
     }
     onViewArchivedChanged: ensureSelection()
     Connections {
@@ -222,12 +234,17 @@ BarPopup {
         if (!task)
             return;
         helpOpen = false;
+        const wasOpen = dayOpen;
         const p = heat.mapToItem(card, x, y);
         dayKey = cell.key;
         dayX = p.x;
         dayY = p.y;
         daySize = size;
         dayNote.text = Tasks.noteOf(task, cell.key);
+        if (!wasOpen) {
+            dayXSv.value = dayPop.targetX;
+            dayYSv.value = dayPop.targetY;
+        }
         dayOpen = true;
         dayFocus.restart();
     }
@@ -264,8 +281,12 @@ BarPopup {
         const id = task.id, wasDone = doneToday;
         Tasks.toggleDone(id, Tasks.todayKey);
         const t = Tasks.byId(id);
-        if (!wasDone && Tasks.isDone(t, Tasks.todayKey) && [7, 30, 100].indexOf(Tasks.streak(t)) >= 0)
+        if (!wasDone && Tasks.isDone(t, Tasks.todayKey) && [7, 30, 100].indexOf(Tasks.streak(t)) >= 0) {
+            UiCues.play("celebrate");
             partyAnim.restart();
+        } else {
+            UiCues.play(wasDone ? "toggle_off" : "toggle_on");
+        }
     }
     // open on the next task still to do today (middle-click on the bar chip)
     function openPending() {
@@ -318,7 +339,7 @@ BarPopup {
 
     RowLayout {
         Layout.fillWidth: true
-        Layout.preferredHeight: 640
+        Layout.preferredHeight: 664
         spacing: 16
 
         // ======================= left: list / form =======================
@@ -351,34 +372,71 @@ BarPopup {
                     id: listHeader
                     Layout.fillWidth: true
                     Layout.leftMargin: 4
-                    property real appear: win.stage >= 1 ? 1 : 0
-                    Behavior on appear { Spring { speed: "default" } }
-                    opacity: Math.max(0, Math.min(1, appear * 1.6))
-                    transform: Translate { y: (1 - listHeader.appear) * 12 }
+                    opacity: Math.max(0, Math.min(1, listHeaderSv.value * 1.6))
+                    transform: Translate { y: (1 - listHeaderSv.value) * 12 }
 
                     ColumnLayout {
                         Layout.fillWidth: true
-                        spacing: 0
+                        spacing: 4
                         StyledText {
+                            Layout.fillWidth: true
                             role: "headlineSmall"
                             emphasized: true
+                            preset: "editorial"
                             text: win.viewArchived ? "Archived" : "Tasks"
                         }
-                        StyledText {
-                            role: "bodyMedium"
-                            color: Colors.on_surface_variant
-                            text: win.viewArchived
-                                ? (Tasks.archivedList.length === 0 ? "Nothing archived" : Tasks.archivedList.length + " hidden")
-                                : Tasks.dueCount === 0
-                                    ? (Tasks.count === 0 ? "Build a streak" : "Nothing due today")
-                                    : (Tasks.dueCount - Tasks.pendingCount) + " of " + Tasks.dueCount + " done today"
+                        // Bold progress summary pill
+                        Rectangle {
+                            id: summaryPill
+                            readonly property bool allDone: !win.viewArchived && Tasks.dueCount > 0 && Tasks.pendingCount === 0
+                            readonly property bool hasDue: !win.viewArchived && Tasks.dueCount > 0
+                            implicitWidth: summaryPillRow.implicitWidth + 16
+                            implicitHeight: 24
+                            radius: height / 2
+                            color: allDone ? Colors.tertiary_container
+                                : hasDue ? Colors.primary_container
+                                : Colors.surface_container_highest
+                            Behavior on color { ColorFade {} }
+
+                            Row {
+                                id: summaryPillRow
+                                anchors.centerIn: parent
+                                spacing: 5
+                                Icon {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    size: 13
+                                    name: win.viewArchived ? "inventory_2"
+                                        : summaryPill.allDone ? "verified"
+                                        : summaryPill.hasDue ? "task_alt"
+                                        : "event_available"
+                                    color: summaryPill.allDone ? Colors.on_tertiary_container
+                                        : summaryPill.hasDue ? Colors.on_primary_container
+                                        : Colors.on_surface_variant
+                                }
+                                StyledText {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    role: "labelMedium"
+                                    emphasized: true
+                                    color: summaryPill.allDone ? Colors.on_tertiary_container
+                                        : summaryPill.hasDue ? Colors.on_primary_container
+                                        : Colors.on_surface_variant
+                                    text: win.viewArchived
+                                        ? (Tasks.archivedList.length === 0 ? "Nothing archived" : Tasks.archivedList.length + " hidden")
+                                        : Tasks.dueCount === 0
+                                            ? (Tasks.count === 0 ? "Build a streak" : "Nothing due today")
+                                            : (Tasks.dueCount - Tasks.pendingCount) + " of " + Tasks.dueCount + " done today"
+                                }
+                            }
                         }
                     }
                     Button {
                         icon: "add"
                         text: "New"
                         style: "tonal"
-                        onClicked: win.openNew()
+                        onClicked: {
+                            UiCues.play("tap");
+                            win.openNew();
+                        }
                     }
                 }
 
@@ -386,7 +444,6 @@ BarPopup {
                     Layout.fillWidth: true
                     Layout.leftMargin: 4
                     Layout.rightMargin: 4
-                    thickness: 8
                     value: Tasks.dueCount > 0 ? (Tasks.dueCount - Tasks.pendingCount) / Tasks.dueCount : 0
                     activeColor: Tasks.pendingCount === 0 && Tasks.dueCount > 0 ? Colors.tertiary : Colors.primary
                     opacity: listHeader.opacity
@@ -405,28 +462,42 @@ BarPopup {
                     readonly property real rowH: 68
                     readonly property int selIndex: win.shownList.findIndex(t => t.id === win.selectedId)
 
-                    // selected row: its two edges ride separate springs, so it stretches toward the
-                    // row it moves to (parented to the content item so it scrolls with the rows)
+                    // selected row: its two edges ride separate 100 Hz SpringValues, so it stretches toward
+                    // the row it moves to (parented to the content item so it scrolls with the rows)
                     Rectangle {
                         id: blob
                         parent: list.contentItem
                         readonly property real topT: Math.max(0, list.selIndex) * (list.rowH + 2)
-                        property real topE: topT
-                        property real bottomE: topT + list.rowH
                         property bool movingDown: true
                         property real lastTop: topT
                         onTopTChanged: {
                             movingDown = topT > lastTop;
                             lastTop = topT;
-                            topE = topT;
-                            bottomE = topT + list.rowH;
+                            if (win.stage === 0) {
+                                blobTopSv.value = topT;
+                                blobBottomSv.value = topT + list.rowH;
+                            }
                         }
-                        Behavior on topE { Spring { speed: blob.movingDown ? "default" : "fast" } }
-                        Behavior on bottomE { Spring { speed: blob.movingDown ? "fast" : "default" } }
+                        Component.onCompleted: {
+                            blobTopSv.value = topT;
+                            blobBottomSv.value = topT + list.rowH;
+                        }
+                        SpringValue {
+                            id: blobTopSv
+                            target: blob.topT
+                            stiffness: blob.movingDown ? 340 : 580
+                            ratio: 0.84
+                        }
+                        SpringValue {
+                            id: blobBottomSv
+                            target: blob.topT + list.rowH
+                            stiffness: blob.movingDown ? 580 : 340
+                            ratio: 0.84
+                        }
                         z: -1
-                        y: topE
+                        y: blobTopSv.value
                         width: list.width
-                        height: Math.max(8, bottomE - topE)
+                        height: Math.max(8, blobBottomSv.value - blobTopSv.value)
                         radius: Motion.shapeLarge
                         color: Colors.secondary_container
                         visible: opacity > 0.01
@@ -447,7 +518,7 @@ BarPopup {
                         horizontalAlignment: Text.AlignHCenter
                     }
 
-                    delegate: Clickable {
+                    delegate: Item {
                         id: row
                         required property int index
                         readonly property var t: win.shownList[index]
@@ -455,12 +526,25 @@ BarPopup {
                         readonly property bool isDone: !!t && Tasks.isDone(t, Tasks.todayKey)
                         readonly property bool dragging: !!t && t.id === win.dragId
                         readonly property int streak: t ? Tasks.streak(t) : 0
+                        readonly property bool isFirst: index === 0
+                        readonly property bool isLast: index === win.shownList.length - 1
+                        readonly property color contentColor: selected ? Colors.on_secondary_container : Colors.on_surface
 
                         // rises in when the panel opens; rows made later (a new task) rise in on their own
                         property bool born: false
                         readonly property bool shownNow: born || win.stage >= Math.min(index, 4) + 2
-                        property real appear: shownNow ? 1 : 0
-                        Behavior on appear { Spring { speed: "default" } }
+                        SpringValue {
+                            id: rowAppearSv
+                            target: row.shownNow ? 1 : 0
+                            stiffness: 380
+                            ratio: 0.8
+                        }
+                        SpringValue {
+                            id: rowScaleSv
+                            target: (0.94 + 0.06 * rowAppearSv.value) * (row.dragging ? 1.04 : 1)
+                            stiffness: 520
+                            ratio: 0.8
+                        }
                         Component.onCompleted: if (win.stage >= 6) bornTimer.start()
                         Timer {
                             id: bornTimer
@@ -471,18 +555,45 @@ BarPopup {
                             target: win
                             function onStageChanged() { if (win.stage === 0) row.born = false; }
                         }
-                        opacity: Math.max(0, Math.min(1, appear * 1.6))
-                        scale: (0.94 + 0.06 * appear) * (dragging ? 1.04 : 1)
-                        Behavior on scale { Spring { speed: "fast" } }
+                        opacity: Math.max(0, Math.min(1, rowAppearSv.value * 1.6))
+                        scale: rowScaleSv.value
                         z: dragging ? 3 : 0
-                        transform: Translate { y: (1 - row.appear) * 16 }
+                        transform: Translate { y: (1 - rowAppearSv.value) * 16 }
 
                         width: list.width
                         height: list.rowH
-                        restRadius: Motion.shapeLarge
-                        pressedRadius: Motion.shapeSmall
-                        contentColor: selected ? Colors.on_secondary_container : Colors.on_surface
-                        onClicked: if (t) win.selectedId = t.id
+
+                        // Expressive connected card background (fades out when selected so gliding blob shows)
+                        SegmentedItem {
+                            anchors.fill: parent
+                            first: row.isFirst
+                            last: row.isLast
+                            hovered: rowClick.containsMouse
+                            pressed: rowClick.pressed
+                            dragged: row.dragging
+                            selected: row.selected
+                            color: row.selected ? "transparent" : Colors.surface
+
+                            StateLayer {
+                                hovered: rowClick.containsMouse
+                                pressed: rowClick.pressed
+                                dragged: row.dragging
+                                tint: row.contentColor
+                            }
+                        }
+
+                        MouseArea {
+                            id: rowClick
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                if (row.t) {
+                                    UiCues.play("tap");
+                                    win.selectedId = row.t.id;
+                                }
+                            }
+                        }
 
                         RowLayout {
                             anchors.fill: parent
@@ -527,7 +638,7 @@ BarPopup {
                             }
                             ColumnLayout {
                                 Layout.fillWidth: true
-                                spacing: 0
+                                spacing: 1
                                 StyledText {
                                     Layout.fillWidth: true
                                     role: "bodyLarge"
@@ -554,6 +665,7 @@ BarPopup {
                                     }
                                     Collapse {
                                         horizontal: true
+                                        frameSpring: true
                                         open: !!row.t && Tasks.remindsOf(row.t).length > 0
                                         Icon {
                                             anchors.verticalCenter: parent.verticalCenter
@@ -564,6 +676,7 @@ BarPopup {
                                     }
                                     Collapse {
                                         horizontal: true
+                                        frameSpring: true
                                         open: !!row.t && Tasks.remindsOf(row.t).length > 0
                                         StyledText {
                                             anchors.verticalCenter: parent.verticalCenter
@@ -574,27 +687,64 @@ BarPopup {
                                     }
                                 }
                             }
-                            // today's check: round while open, squarer once done (checkable shape morph)
+                            // today's check: expressive cookie9 medallion when done, calm circle when open
                             Collapse {
                                 horizontal: true
+                                frameSpring: true
                                 open: !win.viewArchived
-                                IconButton {
-                                    icon: "check"
-                                    style: "filled"
-                                    checkable: true
-                                    checked: row.isDone
-                                    color: row.isDone ? Tasks.accentFor(row.t) : Colors.surface_container_highest
-                                    contentColor: row.isDone ? Tasks.onAccentFor(row.t) : Colors.on_surface_variant
-                                    onClicked: if (row.t) Tasks.toggleDone(row.t.id, Tasks.todayKey)
+                                Item {
+                                    implicitWidth: 38
+                                    implicitHeight: 38
+                                    SpringValue {
+                                        id: checkPressSv
+                                        target: checkMouse.pressed ? 0.88 : checkMouse.containsMouse ? 1.06 : 1.0
+                                        stiffness: 600
+                                        ratio: 0.75
+                                    }
+                                    ShapeBadge {
+                                        anchors.centerIn: parent
+                                        width: 36
+                                        height: 36
+                                        scale: checkPressSv.value
+                                        shapeRest: "circle"
+                                        shapeActive: "cookie9"
+                                        active: row.isDone
+                                        calmRest: true
+                                        color: row.isDone ? Tasks.accentFor(row.t) : Colors.surface_container_highest
+                                        Icon {
+                                            anchors.centerIn: parent
+                                            size: 18
+                                            name: "check"
+                                            color: row.isDone ? Tasks.onAccentFor(row.t) : Colors.on_surface_variant
+                                        }
+                                    }
+                                    MouseArea {
+                                        id: checkMouse
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: {
+                                            if (row.t) {
+                                                UiCues.play(row.isDone ? "toggle_off" : "toggle_on");
+                                                Tasks.toggleDone(row.t.id, Tasks.todayKey);
+                                            }
+                                        }
+                                    }
+                                    Tooltip {
+                                        hovered: checkMouse.containsMouse
+                                        text: row.isDone ? "Undo today" : "Mark done"
+                                    }
                                 }
                             }
                             Collapse {
                                 horizontal: true
+                                frameSpring: true
                                 open: win.viewArchived
                                 IconButton {
                                     icon: "unarchive"
                                     style: "tonal"
                                     onClicked: if (row.t) Tasks.archive(row.t.id, false)
+                                    Tooltip { text: "Restore task" }
                                 }
                             }
                         }
@@ -609,6 +759,7 @@ BarPopup {
                     spacing: 8
                     Collapse {
                         horizontal: true
+                        frameSpring: true
                         open: Tasks.archivedList.length > 0 || win.viewArchived
                         Chip {
                             kind: "filter"
@@ -632,7 +783,10 @@ BarPopup {
                     Switch {
                         showIcons: false
                         checked: Tasks.weeklyRecap
-                        onToggled: Tasks.setWeeklyRecap(!Tasks.weeklyRecap)
+                        onToggled: {
+                            UiCues.play(Tasks.weeklyRecap ? "toggle_off" : "toggle_on");
+                            Tasks.setWeeklyRecap(!Tasks.weeklyRecap);
+                        }
                     }
                 }
             }
@@ -651,11 +805,13 @@ BarPopup {
                     spacing: 8
                     Collapse {
                         horizontal: true
+                        frameSpring: true
                         open: Tasks.count > 0
                         IconButton {
                             icon: "arrow_back"
                             style: "tonal"
                             onClicked: win.page = "list"
+                            Tooltip { text: "Back"; below: true }
                         }
                     }
                     StyledText {
@@ -663,17 +819,33 @@ BarPopup {
                         Layout.leftMargin: Tasks.count > 0 ? 0 : 4
                         role: "headlineSmall"
                         emphasized: true
+                        preset: "editorial"
                         text: win.editingId ? "Edit task" : (Tasks.count === 0 ? "Your first task" : "New task")
                     }
                 }
 
-                TextField {
-                    id: nameField
+                Flickable {
+                    id: formScroll
                     Layout.fillWidth: true
-                    label: "Task name"
-                    leadingIcon: "checklist"
-                    onAccepted: win.saveForm()
-                }
+                    Layout.fillHeight: true
+                    clip: true
+                    contentWidth: width
+                    contentHeight: formFields.implicitHeight
+                    boundsBehavior: Flickable.StopAtBounds
+                    flickableDirection: Flickable.VerticalFlick
+
+                    ColumnLayout {
+                        id: formFields
+                        width: formScroll.width
+                        spacing: 10
+
+                        TextField {
+                            id: nameField
+                            Layout.fillWidth: true
+                            label: "Task name"
+                            leadingIcon: "checklist"
+                            onAccepted: win.saveForm()
+                        }
 
                 // repeat
                 RowLayout {
@@ -716,8 +888,13 @@ BarPopup {
                             pressedRadius: Motion.shapeSmall
                             color: on ? Colors.primary : Colors.surface_container_highest
                             contentColor: on ? Colors.on_primary : Colors.on_surface_variant
-                            scale: pressed ? 0.9 : hovered ? 1.06 : 1
-                            Behavior on scale { Spring { speed: "fast" } }
+                            SpringValue {
+                                id: dayBtnScaleSv
+                                target: dayBtn.pressed ? 0.9 : dayBtn.hovered ? 1.06 : 1
+                                stiffness: 600
+                                ratio: 0.78
+                            }
+                            scale: dayBtnScaleSv.value
                             onClicked: win.formDays = win.formDays.map((d, i) => i === index ? !d : d)
                             StyledText {
                                 anchors.centerIn: parent
@@ -749,21 +926,33 @@ BarPopup {
                             text: win.formTarget === 1 ? "Just tick it" : "Tap a day to count up to " + win.formTarget
                         }
                     }
-                    IconButton { icon: "remove"; style: "tonal"; size: "xs"; enabled: win.formTarget > 1; onClicked: win.formTarget -= 1 }
+                    IconButton {
+                        icon: "remove"; style: "tonal"; size: "xs"; enabled: win.formTarget > 1; onClicked: win.formTarget -= 1
+                        Tooltip { text: "Decrease target" }
+                    }
                     RollingDigits {
                         Layout.preferredWidth: implicitWidth + 6
                         role: "headlineSmall"
+                        preset: "clock"
                         text: String(win.formTarget)
                     }
-                    IconButton { icon: "add"; style: "tonal"; size: "xs"; enabled: win.formTarget < 99; onClicked: win.formTarget += 1 }
+                    IconButton {
+                        icon: "add"; style: "tonal"; size: "xs"; enabled: win.formTarget < 99; onClicked: win.formTarget += 1
+                        Tooltip { text: "Increase target" }
+                    }
                 }
 
                 // reminders: any number of times a day
                 Rectangle {
                     Layout.fillWidth: true
-                    implicitHeight: remindCol.implicitHeight + 24
-                    Behavior on implicitHeight { Spring { speed: "default" } }
-                    radius: Motion.shapeLarge
+                    SpringValue {
+                        id: remindHeightSv
+                        target: remindCol.implicitHeight + 24
+                        stiffness: 400
+                        ratio: 0.84
+                    }
+                    implicitHeight: remindHeightSv.value
+                    radius: Motion.shapeLargeIncreased
                     color: Colors.surface_container_high
                     clip: true
 
@@ -794,68 +983,86 @@ BarPopup {
                         }
 
                         // time chips: pick one to edit it with the stepper below, or add another
-                        Flow {
+                        Collapse {
                             Layout.fillWidth: true
-                            spacing: 6
-                            visible: opacity > 0.02
-                            opacity: win.formRemind ? 1 : 0
-                            Layout.preferredHeight: win.formRemind ? implicitHeight : 0
-                            Behavior on opacity { Fade {} }
-                            Behavior on Layout.preferredHeight { Spring { speed: "default" } }
-                            Repeater {
-                                model: win.formReminds
-                                delegate: Chip {
-                                    required property string modelData
-                                    required property int index
-                                    kind: "input"
-                                    text: modelData
-                                    selected: index === win.formSel
-                                    trailingIcon: "close"
-                                    onClicked: win.formSel = index
-                                    onTrailingClicked: win.removeTime(index)
+                            frameSpring: true
+                            open: win.formRemind
+                            Flow {
+                                width: parent.width
+                                spacing: 6
+                                Repeater {
+                                    model: win.formReminds
+                                    delegate: Chip {
+                                        required property string modelData
+                                        required property int index
+                                        kind: "input"
+                                        text: modelData
+                                        selected: index === win.formSel
+                                        trailingIcon: "close"
+                                        onClicked: win.formSel = index
+                                        onTrailingClicked: win.removeTime(index)
+                                    }
                                 }
-                            }
-                            Collapse {
-                                horizontal: true
-                                open: win.formReminds.length < 4
-                                Chip {
-                                    kind: "assist"
-                                    icon: "add"
-                                    text: "Add time"
-                                    onClicked: win.addTime()
+                                Collapse {
+                                    horizontal: true
+                                    frameSpring: true
+                                    open: win.formReminds.length < 4
+                                    Chip {
+                                        kind: "assist"
+                                        icon: "add"
+                                        text: "Add time"
+                                        onClicked: win.addTime()
+                                    }
                                 }
                             }
                         }
 
-                        Row {
-                            Layout.alignment: Qt.AlignHCenter
-                            spacing: 6
-                            visible: opacity > 0.02
-                            opacity: win.formRemind && win.formReminds.length > 0 ? 1 : 0
-                            Layout.preferredHeight: win.formRemind && win.formReminds.length > 0 ? 44 : 0
-                            Behavior on opacity { Fade {} }
-                            Behavior on Layout.preferredHeight { Spring { speed: "default" } }
+                        Collapse {
+                            Layout.fillWidth: true
+                            frameSpring: true
+                            open: win.formRemind && win.formReminds.length > 0
+                            Item {
+                                implicitHeight: 44
+                                Row {
+                                    anchors.centerIn: parent
+                                    spacing: 6
 
-                            IconButton { icon: "remove"; style: "tonal"; size: "xs"; anchors.verticalCenter: parent.verticalCenter; onClicked: win.setSelTime(win.selHour - 1, win.selMinute) }
-                            RollingDigits {
-                                anchors.verticalCenter: parent.verticalCenter
-                                role: "headlineMedium"
-                                text: win.pad(win.selHour)
+                                    IconButton {
+                                        icon: "remove"; style: "tonal"; size: "xs"; anchors.verticalCenter: parent.verticalCenter; onClicked: win.setSelTime(win.selHour - 1, win.selMinute)
+                                        Tooltip { text: "Previous hour" }
+                                    }
+                                    RollingDigits {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        role: "headlineMedium"
+                                        preset: "clock"
+                                        text: win.pad(win.selHour)
+                                    }
+                                    IconButton {
+                                        icon: "add"; style: "tonal"; size: "xs"; anchors.verticalCenter: parent.verticalCenter; onClicked: win.setSelTime(win.selHour + 1, win.selMinute)
+                                        Tooltip { text: "Next hour" }
+                                    }
+                                    StyledText {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        role: "headlineSmall"
+                                        emphasized: true
+                                        text: ":"
+                                    }
+                                    IconButton {
+                                        icon: "remove"; style: "tonal"; size: "xs"; anchors.verticalCenter: parent.verticalCenter; onClicked: win.setSelTime(win.selHour, win.selMinute - 5)
+                                        Tooltip { text: "Previous 5 min" }
+                                    }
+                                    RollingDigits {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        role: "headlineMedium"
+                                        preset: "clock"
+                                        text: win.pad(win.selMinute)
+                                    }
+                                    IconButton {
+                                        icon: "add"; style: "tonal"; size: "xs"; anchors.verticalCenter: parent.verticalCenter; onClicked: win.setSelTime(win.selHour, win.selMinute + 5)
+                                        Tooltip { text: "Next 5 min" }
+                                    }
+                                }
                             }
-                            IconButton { icon: "add"; style: "tonal"; size: "xs"; anchors.verticalCenter: parent.verticalCenter; onClicked: win.setSelTime(win.selHour + 1, win.selMinute) }
-                            StyledText {
-                                anchors.verticalCenter: parent.verticalCenter
-                                role: "headlineSmall"
-                                emphasized: true
-                                text: ":"
-                            }
-                            IconButton { icon: "remove"; style: "tonal"; size: "xs"; anchors.verticalCenter: parent.verticalCenter; onClicked: win.setSelTime(win.selHour, win.selMinute - 5) }
-                            RollingDigits {
-                                anchors.verticalCenter: parent.verticalCenter
-                                role: "headlineMedium"
-                                text: win.pad(win.selMinute)
-                            }
-                            IconButton { icon: "add"; style: "tonal"; size: "xs"; anchors.verticalCenter: parent.verticalCenter; onClicked: win.setSelTime(win.selHour, win.selMinute + 5) }
                         }
 
                         RowLayout {
@@ -897,8 +1104,8 @@ BarPopup {
                         }
                     }
                 }
-
-                Item { Layout.fillHeight: true }
+                    }
+                }
 
                 RowLayout {
                     Layout.fillWidth: true
@@ -925,8 +1132,8 @@ BarPopup {
             id: card
             Layout.fillWidth: true
             Layout.fillHeight: true
-            radius: Motion.shapeLarge
-            color: Colors.surface_container_high
+            radius: Motion.shapeLargeIncreased
+            color: Colors.surface
             clip: true
 
             // nothing yet: a dim sample heatmap and a hint
@@ -966,166 +1173,195 @@ BarPopup {
             ColumnLayout {
                 id: detail
                 anchors.fill: parent
-                anchors.margins: 16
-                spacing: 12
+                anchors.margins: 14
+                spacing: 10
                 visible: !!win.task
                 opacity: !win.task ? 0 : Math.max(0, Math.min(1, win.swapP * 1.6))
                 transform: Translate { y: (1 - win.swapP) * 22 }
 
-                // header
-                RowLayout {
-                    id: detailHeader
+                // Vivid color-blocked hero header slab (tertiary_container when done today, primary_container otherwise)
+                Rectangle {
+                    id: heroCard
+                    readonly property color heroFg: win.doneToday ? Colors.on_tertiary_container : Colors.on_primary_container
+                    readonly property color heroSub: Qt.alpha(heroFg, 0.78)
                     Layout.fillWidth: true
-                    spacing: 12
-                    property real appear: win.stage >= 1 ? 1 : 0
-                    Behavior on appear { Spring { speed: "default" } }
-                    opacity: Math.max(0, Math.min(1, appear * 1.6))
+                    implicitHeight: heroCol.implicitHeight + 28
+                    radius: Motion.shapeLargeIncreased
+                    color: win.doneToday ? Colors.tertiary_container : Colors.primary_container
+                    Behavior on color { ColorFade {} }
+                    opacity: Math.max(0, Math.min(1, detailHeaderSv.value * 1.6))
+                    transform: Translate { y: (1 - detailHeaderSv.value) * 12 }
 
-                    Item {
-                        Layout.preferredWidth: 56
-                        Layout.preferredHeight: 56
-                        TaskAvatar {
-                            id: bigAvatar
-                            anchors.fill: parent
-                            task: win.task
-                            done: win.doneToday
-                            // swells while a milestone celebration plays
-                            badgeScale: 1 + 0.25 * Math.sin(win.partyP * Math.PI)
-                        }
-                        // milestone burst
-                        Repeater {
-                            model: 10
-                            delegate: MorphShape {
-                                required property int index
-                                readonly property real ang: index / 10 * Math.PI * 2
-                                readonly property real dist: 30 + 46 * win.partyP
-                                width: 10
-                                height: 10
-                                shape: index % 3 === 0 ? "sunny" : index % 3 === 1 ? "cookie9" : "cookie4"
-                                fromShape: shape
-                                color: index % 2 === 0 ? Colors.tertiary : Colors.primary
-                                x: 28 + Math.cos(ang) * dist - 5
-                                y: 28 + Math.sin(ang) * dist - 5
-                                scale: win.partyP >= 1 ? 0 : 1 - 0.6 * win.partyP
-                                opacity: win.partyP >= 1 ? 0 : 1 - win.partyP * win.partyP
-                                z: 5
-                            }
-                        }
-                    }
                     ColumnLayout {
-                        Layout.fillWidth: true
-                        spacing: 0
-                        StyledText {
-                            Layout.fillWidth: true
-                            role: "titleLarge"
-                            emphasized: true
-                            elide: Text.ElideRight
-                            text: win.task ? win.task.name : ""
-                        }
-                        StyledText {
-                            Layout.fillWidth: true
-                            role: "bodyMedium"
-                            color: Colors.on_surface_variant
-                            elide: Text.ElideRight
-                            text: {
-                                if (!win.task)
-                                    return "";
-                                let s = Tasks.daysLabel(win.task);
-                                if (Tasks.targetOf(win.task) > 1)
-                                    s += " · " + Tasks.targetOf(win.task) + " a day";
-                                const r = Tasks.remindsOf(win.task);
-                                if (r.length > 0)
-                                    s += " · " + r.join(", ");
-                                const n = Tasks.sessionsOf(win.task, Tasks.todayKey);
-                                if (n > 0)
-                                    s += " · " + n + (n === 1 ? " session" : " sessions") + " today";
-                                return s;
-                            }
-                        }
-                    }
-                    IconButton {
-                        icon: "edit"
-                        style: "tonal"
-                        onClicked: win.openEdit(win.task)
-                    }
-                    IconButton {
-                        icon: win.task && win.task.archived ? "unarchive" : "inventory_2"
-                        style: "tonal"
-                        onClicked: if (win.task) Tasks.archive(win.task.id, !win.task.archived)
-                    }
-                    // delete asks twice: the button widens into a red "Delete" for three seconds
-                    Button {
-                        icon: "delete"
-                        text: win.confirmDelete ? "Delete" : ""
-                        style: "tonal"
-                        color: win.confirmDelete ? Colors.error : Colors.secondary_container
-                        contentColor: win.confirmDelete ? Colors.on_error : Colors.on_secondary_container
-                        onClicked: win.armDelete()
-                    }
-                }
+                        id: heroCol
+                        anchors.fill: parent
+                        anchors.margins: 14
+                        spacing: 12
 
-                // stats
-                RowLayout {
-                    id: statsRow
-                    Layout.fillWidth: true
-                    spacing: 8
-                    property real appear: win.stage >= 2 ? 1 : 0
-                    Behavior on appear { Spring { speed: "default" } }
-                    opacity: Math.max(0, Math.min(1, appear * 1.6))
-                    transform: Translate { y: (1 - statsRow.appear) * 14 }
-
-                    Repeater {
-                        model: win.task ? [
-                            { icon: "local_fire_department", label: "Streak", value: Tasks.streak(win.task), suffix: " d", tone: 0 },
-                            { icon: "star", label: "Best", value: Tasks.bestStreak(win.task), suffix: " d", tone: 1 },
-                            { icon: "trending_up", label: "30 days", value: Tasks.rate30(win.task), suffix: "%", tone: 2 }
-                        ] : []
-                        delegate: Rectangle {
-                            id: tile
-                            required property var modelData
+                        // Top row: avatar + title/schedule + actions
+                        RowLayout {
                             Layout.fillWidth: true
-                            Layout.preferredWidth: 1
-                            implicitHeight: 64
-                            radius: Motion.shapeLarge
-                            color: Colors.surface_container_highest
+                            spacing: 12
 
-                            Row {
-                                anchors.centerIn: parent
-                                spacing: 10
-                                ShapeBadge {
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    width: 32
-                                    height: 32
-                                    shapeRest: tile.modelData.tone === 0 ? "sunny" : tile.modelData.tone === 1 ? "cookie4" : "cookie9"
-                                    spinning: tile.modelData.tone === 0 && tile.modelData.value > 0 && win.isOpen
-                                    color: tile.modelData.tone === 0 ? Colors.tertiary_container : tile.modelData.tone === 1 ? Colors.primary_container : Colors.secondary_container
-                                    Icon {
-                                        anchors.centerIn: parent
-                                        size: 18
-                                        name: tile.modelData.icon
-                                        color: tile.modelData.tone === 0 ? Colors.on_tertiary_container : tile.modelData.tone === 1 ? Colors.on_primary_container : Colors.on_secondary_container
+                            Item {
+                                Layout.preferredWidth: 56
+                                Layout.preferredHeight: 56
+                                TaskAvatar {
+                                    id: bigAvatar
+                                    anchors.fill: parent
+                                    task: win.task
+                                    done: win.doneToday
+                                    // swells while a milestone celebration plays
+                                    badgeScale: 1 + 0.25 * Math.sin(win.partyP * Math.PI)
+                                }
+                                // milestone burst
+                                Repeater {
+                                    model: 10
+                                    delegate: MorphShape {
+                                        required property int index
+                                        readonly property real ang: index / 10 * Math.PI * 2
+                                        readonly property real dist: 30 + 46 * win.partyP
+                                        width: 10
+                                        height: 10
+                                        shape: index % 3 === 0 ? "sunny" : index % 3 === 1 ? "cookie9" : "cookie4"
+                                        fromShape: shape
+                                        color: index % 2 === 0 ? Colors.tertiary : Colors.primary
+                                        x: 28 + Math.cos(ang) * dist - 5
+                                        y: 28 + Math.sin(ang) * dist - 5
+                                        scale: win.partyP >= 1 ? 0 : 1 - 0.6 * win.partyP
+                                        opacity: win.partyP >= 1 ? 0 : 1 - win.partyP * win.partyP
+                                        z: 5
                                     }
                                 }
-                                Column {
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    spacing: 0
+                            }
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 1
+                                StyledText {
+                                    Layout.fillWidth: true
+                                    role: "titleLarge"
+                                    emphasized: true
+                                    color: heroCard.heroFg
+                                    elide: Text.ElideRight
+                                    text: win.task ? win.task.name : ""
+                                }
+                                StyledText {
+                                    Layout.fillWidth: true
+                                    role: "bodyMedium"
+                                    color: heroCard.heroSub
+                                    elide: Text.ElideRight
+                                    text: {
+                                        if (!win.task)
+                                            return "";
+                                        let s = Tasks.daysLabel(win.task);
+                                        if (Tasks.targetOf(win.task) > 1)
+                                            s += " · " + Tasks.targetOf(win.task) + " a day";
+                                        const r = Tasks.remindsOf(win.task);
+                                        if (r.length > 0)
+                                            s += " · " + r.join(", ");
+                                        const n = Tasks.sessionsOf(win.task, Tasks.todayKey);
+                                        if (n > 0)
+                                            s += " · " + n + (n === 1 ? " session" : " sessions") + " today";
+                                        return s;
+                                    }
+                                }
+                            }
+                            IconButton {
+                                icon: "edit"
+                                style: "tonal"
+                                color: Qt.alpha(heroCard.heroFg, 0.14)
+                                contentColor: heroCard.heroFg
+                                onClicked: win.openEdit(win.task)
+                                Tooltip { below: true; text: "Edit" }
+                            }
+                            IconButton {
+                                icon: win.task && win.task.archived ? "unarchive" : "inventory_2"
+                                style: "tonal"
+                                color: Qt.alpha(heroCard.heroFg, 0.14)
+                                contentColor: heroCard.heroFg
+                                onClicked: if (win.task) Tasks.archive(win.task.id, !win.task.archived)
+                                Tooltip { below: true; text: win.task && win.task.archived ? "Unarchive" : "Archive" }
+                            }
+                            // delete asks twice: for three seconds the button turns error-red and says so
+                            IconButton {
+                                id: deleteBtn
+                                icon: "delete"
+                                style: "tonal"
+                                color: win.confirmDelete ? Colors.error : Qt.alpha(heroCard.heroFg, 0.14)
+                                contentColor: win.confirmDelete ? Colors.on_error : heroCard.heroFg
+                                onClicked: win.armDelete()
+                                Tooltip {
+                                    below: true
+                                    hovered: deleteBtn.hovered || win.confirmDelete
+                                    delay: win.confirmDelete ? 0 : 500
+                                    text: win.confirmDelete ? "Click again to delete" : "Delete"
+                                }
+                            }
+                        }
+
+                        // Embedded sculpted stat pills inside the hero slab
+                        RowLayout {
+                            id: statsRow
+                            Layout.fillWidth: true
+                            spacing: 8
+                            opacity: Math.max(0, Math.min(1, statsRowSv.value * 1.6))
+                            transform: Translate { y: (1 - statsRowSv.value) * 10 }
+
+                            Repeater {
+                                model: win.task ? [
+                                    { icon: "local_fire_department", shape: "cookie4", label: "Streak", value: Tasks.streak(win.task), suffix: " d", tone: 0 },
+                                    { icon: "star", shape: "clover4", label: "Best", value: Tasks.bestStreak(win.task), suffix: " d", tone: 1 },
+                                    { icon: "trending_up", shape: "circle", label: "30 days", value: Tasks.rate30(win.task), suffix: "%", tone: 2 }
+                                ] : []
+                                delegate: Rectangle {
+                                    id: tile
+                                    required property var modelData
+                                    Layout.fillWidth: true
+                                    Layout.preferredWidth: 1
+                                    implicitHeight: 56
+                                    radius: Motion.shapeMedium
+                                    color: Colors.surface_container_lowest
+
                                     Row {
-                                        RollingDigits {
-                                            role: "titleLarge"
-                                            text: String(tile.modelData.value)
+                                        anchors.centerIn: parent
+                                        spacing: 8
+                                        ShapeBadge {
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            width: 30
+                                            height: 30
+                                            shapeRest: tile.modelData.shape
+                                            shapeActive: tile.modelData.shape
+                                            spinning: tile.modelData.tone === 0 && tile.modelData.value > 0 && win.isOpen
+                                            color: tile.modelData.tone === 0 ? Colors.tertiary_container : tile.modelData.tone === 1 ? Colors.primary_container : Colors.secondary_container
+                                            Icon {
+                                                anchors.centerIn: parent
+                                                size: 16
+                                                name: tile.modelData.icon
+                                                color: tile.modelData.tone === 0 ? Colors.on_tertiary_container : tile.modelData.tone === 1 ? Colors.on_primary_container : Colors.on_secondary_container
+                                            }
                                         }
-                                        StyledText {
-                                            anchors.bottom: parent.bottom
-                                            anchors.bottomMargin: 2
-                                            role: "labelLarge"
-                                            color: Colors.on_surface_variant
-                                            text: tile.modelData.suffix
+                                        Column {
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            spacing: 0
+                                            Row {
+                                                RollingDigits {
+                                                    role: "titleMedium"
+                                                    text: String(tile.modelData.value)
+                                                }
+                                                StyledText {
+                                                    anchors.bottom: parent.bottom
+                                                    anchors.bottomMargin: 1
+                                                    role: "labelMedium"
+                                                    color: Colors.on_surface_variant
+                                                    text: tile.modelData.suffix
+                                                }
+                                            }
+                                            StyledText {
+                                                role: "labelSmall"
+                                                color: Colors.on_surface_variant
+                                                text: tile.modelData.label
+                                            }
                                         }
-                                    }
-                                    StyledText {
-                                        role: "labelMedium"
-                                        color: Colors.on_surface_variant
-                                        text: tile.modelData.label
                                     }
                                 }
                             }
@@ -1133,69 +1369,92 @@ BarPopup {
                     }
                 }
 
-                // heatmap window controls
-                RowLayout {
+                // Grounded heatmap module card
+                Rectangle {
                     Layout.fillWidth: true
-                    spacing: 4
-                    StyledText {
-                        Layout.fillWidth: true
-                        Layout.leftMargin: 4
-                        role: "titleMedium"
-                        emphasized: true
-                        text: heat.cells.length > 0
-                            ? Qt.formatDate(heat.cells[0].date, "MMM yyyy") + "  –  " + Qt.formatDate(heat.cells[heat.cells.length - 1].date, "MMM yyyy")
-                            : ""
-                    }
-                    // the day picked on the heatmap, as on the immersion panel
-                    Collapse {
-                        horizontal: true
-                        open: win.dayPick !== ""
-                        Chip {
-                            id: dayChip
-                            kind: "input"
-                            icon: "check"
-                            trailingIcon: "close"
-                            text: win.dayPick !== "" ? Qt.formatDate(Tasks.dateOf(win.dayPick), "ddd d MMM") : ""
-                            onTrailingClicked: win.dayPick = ""
-                            onClicked: win.dayPick = ""
-                            Appear { shown: dayChip.visible; lift: 0; from: 0.7 }
+                    implicitHeight: heatCardCol.implicitHeight + 20
+                    radius: Motion.shapeLargeIncreased
+                    color: Colors.surface_container_highest
+
+                    ColumnLayout {
+                        id: heatCardCol
+                        anchors.fill: parent
+                        anchors.margins: 10
+                        spacing: 8
+
+                        // heatmap window controls
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 4
+                            StyledText {
+                                Layout.fillWidth: true
+                                Layout.leftMargin: 4
+                                role: "titleSmall"
+                                emphasized: true
+                                text: heat.cells.length > 0
+                                    ? Qt.formatDate(heat.cells[0].date, "MMM yyyy") + "  –  " + Qt.formatDate(heat.cells[heat.cells.length - 1].date, "MMM yyyy")
+                                    : ""
+                            }
+                            // the day picked on the heatmap, as on the immersion panel
+                            Collapse {
+                                horizontal: true
+                                frameSpring: true
+                                open: win.dayPick !== ""
+                                Chip {
+                                    id: dayChip
+                                    kind: "input"
+                                    icon: "check"
+                                    trailingIcon: "close"
+                                    text: win.dayPick !== "" ? Qt.formatDate(Tasks.dateOf(win.dayPick), "ddd d MMM") : ""
+                                    onTrailingClicked: win.dayPick = ""
+                                    onClicked: win.dayPick = ""
+                                    Appear { shown: dayChip.visible; lift: 0; from: 0.7; frameSpring: true }
+                                }
+                            }
+                            IconButton {
+                                icon: "chevron_left"; style: "tonal"; size: "xs"; onClicked: win.back += 1
+                                Tooltip { text: "Earlier" }
+                            }
+                            IconButton {
+                                icon: "chevron_right"; style: "tonal"; size: "xs"; enabled: win.back > 0; onClicked: win.back -= 1
+                                Tooltip { text: "Later" }
+                            }
+                            IconButton {
+                                id: helpBtn
+                                icon: "help"
+                                size: "xs"
+                                checkable: true
+                                checked: win.helpOpen
+                                onClicked: win.toggleHelp()
+                                Tooltip { text: "Shortcuts & help" }
+                            }
+                        }
+
+                        DayMarkPicker {
+                            Layout.fillWidth: true
+                            key: win.dayPick !== "" ? win.dayPick : Tasks.todayKey
+                        }
+
+                        HeatmapGrid {
+                            id: heat
+                            Layout.alignment: Qt.AlignHCenter
+                            weeks: 20
+                            task: win.task
+                            endOffset: win.back * 4
+                            // a click selects the day (the list under it ticks); right-click keeps its note / count / rest menu
+                            selectMode: true
+                            selectedKey: win.dayPick
+                            onDaySelected: key => win.dayPick = win.dayPick === key ? "" : key
+                            onDayMenu: (cell, x, y, size) => win.openDay(cell, x, y, size)
+                            // the entrance wave plays as the panel finishes opening
+                            Connections {
+                                target: win
+                                function onStageChanged() { if (win.stage === 3) heat.replay(); }
+                            }
+                            opacity: win.stage >= 3 ? 1 : 0
+                            Behavior on opacity { Fade { speed: "default" } }
                         }
                     }
-                    IconButton { icon: "chevron_left"; style: "tonal"; size: "xs"; onClicked: win.back += 1 }
-                    IconButton { icon: "chevron_right"; style: "tonal"; size: "xs"; enabled: win.back > 0; onClicked: win.back -= 1 }
-                    IconButton {
-                        id: helpBtn
-                        icon: "help"
-                        size: "xs"
-                        checkable: true
-                        checked: win.helpOpen
-                        onClicked: win.toggleHelp()
-                    }
-                }
-
-                DayMarkPicker {
-                    Layout.fillWidth: true
-                    key: win.dayPick !== "" ? win.dayPick : Tasks.todayKey
-                }
-
-                HeatmapGrid {
-                    id: heat
-                    Layout.alignment: Qt.AlignHCenter
-                    weeks: 20
-                    task: win.task
-                    endOffset: win.back * 4
-                    // a click selects the day (the list under it ticks); right-click keeps its note / count / rest menu
-                    selectMode: true
-                    selectedKey: win.dayPick
-                    onDaySelected: key => win.dayPick = win.dayPick === key ? "" : key
-                    onDayMenu: (cell, x, y, size) => win.openDay(cell, x, y, size)
-                    // the entrance wave plays as the panel finishes opening
-                    Connections {
-                        target: win
-                        function onStageChanged() { if (win.stage === 3) heat.replay(); }
-                    }
-                    opacity: win.stage >= 3 ? 1 : 0
-                    Behavior on opacity { Fade { speed: "default" } }
                 }
 
                 // the days, newest first, or the one picked above; each can be ticked here
@@ -1212,6 +1471,7 @@ BarPopup {
 
                 Collapse {
                     open: !!win.task && !win.task.archived
+                    frameSpring: true
                     Layout.fillWidth: true
                     Button {
                         id: markBtn
@@ -1222,10 +1482,8 @@ BarPopup {
                             : Tasks.targetOf(win.task) > 1 ? "Add one · " + Tasks.countOf(win.task, Tasks.todayKey) + " of " + Tasks.targetOf(win.task) : "Mark today done"
                         color: win.doneToday ? Colors.secondary_container : Tasks.accentFor(win.task)
                         contentColor: win.doneToday ? Colors.on_secondary_container : Tasks.onAccentFor(win.task)
-                        property real appear: win.stage >= 4 ? 1 : 0
-                        Behavior on appear { Spring { speed: "default" } }
-                        opacity: Math.max(0, Math.min(1, appear * 1.6))
-                        scale: 0.9 + 0.1 * appear
+                        opacity: Math.max(0, Math.min(1, markBtnSv.value * 1.6))
+                        scale: 0.9 + 0.1 * markBtnSv.value
                         onClicked: win.markToday()
                     }
                 }
@@ -1280,10 +1538,15 @@ BarPopup {
                 y: Math.max(8, Math.min(win.helpY + 8, card.height - height - 8))
                 transformOrigin: Item.TopRight
                 opacity: win.helpOpen ? 1 : 0
-                scale: win.helpOpen ? 1 : 0.6
+                SpringValue {
+                    id: helpScaleSv
+                    target: win.helpOpen ? 1 : 0.6
+                    stiffness: 520
+                    ratio: 0.8
+                }
+                scale: helpScaleSv.value
                 visible: opacity > 0.02
                 Behavior on opacity { Fade {} }
-                Behavior on scale { Spring { speed: "fast" } }
 
                 MouseArea { anchors.fill: parent }
 
@@ -1373,22 +1636,23 @@ BarPopup {
                 id: dayPop
                 readonly property real pw: 252
                 readonly property real ph: dayCol.implicitHeight + 24
+                readonly property real targetX: Math.max(8, Math.min(card.width - pw - 8, win.dayX + win.daySize / 2 - pw / 2))
+                readonly property real targetY: win.dayY + win.daySize + 10 + ph > card.height - 8 ? win.dayY - ph - 10 : win.dayY + win.daySize + 10
+                SpringValue { id: dayScaleSv; target: win.dayOpen ? 1 : 0.6; stiffness: 440; ratio: 0.8 }
+                SpringValue { id: dayXSv; target: dayPop.targetX; stiffness: 520; ratio: 0.82 }
+                SpringValue { id: dayYSv; target: dayPop.targetY; stiffness: 520; ratio: 0.82 }
                 z: 10
                 width: pw
                 height: ph
                 radius: Motion.shapeLarge
                 color: Colors.surface_container_highest
-                x: Math.max(8, Math.min(card.width - pw - 8, win.dayX + win.daySize / 2 - pw / 2))
-                y: win.dayY + win.daySize + 10 + ph > card.height - 8 ? win.dayY - ph - 10 : win.dayY + win.daySize + 10
+                x: dayXSv.value
+                y: dayYSv.value
                 transformOrigin: Item.Center
                 opacity: win.dayOpen ? 1 : 0
-                scale: win.dayOpen ? 1 : 0.6
+                scale: dayScaleSv.value
                 visible: win.dayOpen || opacity > 0.02
                 Behavior on opacity { Fade {} }
-                Behavior on scale { Spring {} }
-                // opening another day while one is up glides across (the first open lands in place)
-                Behavior on x { enabled: dayPop.opacity > 0.5; Spring { speed: "fast" } }
-                Behavior on y { enabled: dayPop.opacity > 0.5; Spring { speed: "fast" } }
 
                 MouseArea { anchors.fill: parent }
 
@@ -1407,7 +1671,10 @@ BarPopup {
                             emphasized: true
                             text: win.dayKey ? Qt.formatDate(Tasks.dateOf(win.dayKey), "ddd, d MMM") : ""
                         }
-                        IconButton { icon: "close"; size: "xs"; onClicked: win.closeDay() }
+                        IconButton {
+                            icon: "close"; size: "xs"; onClicked: win.closeDay()
+                            Tooltip { text: "Close" }
+                        }
                     }
 
                     TextField {
@@ -1421,6 +1688,7 @@ BarPopup {
                     // count tasks: step the day's count
                     Collapse {
                         open: win.dayCount
+                        frameSpring: true
                         Layout.fillWidth: true
                         RowLayout {
                             spacing: 8
@@ -1435,6 +1703,7 @@ BarPopup {
                                 size: "xs"
                                 enabled: !!win.task && Tasks.countOf(win.task, win.dayKey) > 0
                                 onClicked: Tasks.setCount(win.task.id, win.dayKey, Tasks.countOf(win.task, win.dayKey) - 1)
+                                Tooltip { text: "Decrease count" }
                             }
                             RollingDigits {
                                 Layout.preferredWidth: implicitWidth + 4
@@ -1451,6 +1720,7 @@ BarPopup {
                                 style: "tonal"
                                 size: "xs"
                                 onClicked: Tasks.setCount(win.task.id, win.dayKey, Tasks.countOf(win.task, win.dayKey) + 1)
+                                Tooltip { text: "Increase count" }
                             }
                         }
                     }

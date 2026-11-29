@@ -91,7 +91,7 @@ Item {
             Appear { delay: 40 + dotSlot.index * 35; lift: 4; from: 0.4 }
             Rectangle {
                 anchors.fill: parent
-                radius: 3.5
+                radius: Motion.shapeFull
                 color: dotSlot.index === graph.dropAt ? graph.dropColor : graph.color
                 Behavior on color { ColorFade {} }
                 // the last dot is the particle: it only shows where the pitch goes next

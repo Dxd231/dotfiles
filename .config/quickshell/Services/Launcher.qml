@@ -16,6 +16,8 @@ Singleton {
     id: svc
 
     property var dock: null
+    // emitted by AppLauncherView's switcher pill; Modules/ClipboardManager listens and opens itself
+    signal switchToClipboard()
 
     // ---- frecency store (the file predates this service; launchCounts is the old all-time tally)
     readonly property real halfLife: 7 * 24 * 3600 * 1000
@@ -35,7 +37,64 @@ Singleton {
             property var launches: ({})
             // `>` history, newest first
             property var commands: []
+            // lowercased desktop IDs hidden from launcher search & home grid
+            property var hidden: []
         }
+    }
+
+    function normId(entryOrId) {
+        if (!entryOrId)
+            return "";
+        const raw = typeof entryOrId === "string" ? entryOrId : (entryOrId.id ?? "");
+        return String(raw).replace(/\.desktop$/, "").toLowerCase();
+    }
+    function isHidden(entryOrId) {
+        const id = svc.normId(entryOrId);
+        return id !== "" && Array.isArray(data.hidden) && data.hidden.includes(id);
+    }
+    function hideApp(entryOrId) {
+        const id = svc.normId(entryOrId);
+        if (id === "")
+            return;
+        const cur = Array.isArray(data.hidden) ? data.hidden : [];
+        if (cur.includes(id))
+            return;
+        data.hidden = cur.concat([id]);
+    }
+    function unhideApp(entryOrId) {
+        const id = svc.normId(entryOrId);
+        if (id === "" || !Array.isArray(data.hidden))
+            return;
+        const next = data.hidden.filter(x => x !== id);
+        if (next.length !== data.hidden.length)
+            data.hidden = next;
+    }
+    function forgetLaunch(entryOrId) {
+        if (!entryOrId)
+            return;
+        const raw = typeof entryOrId === "string" ? entryOrId : String(entryOrId.id ?? "");
+        const norm = svc.normId(entryOrId);
+        const keys = new Set([raw, norm, norm + ".desktop"].filter(k => k !== ""));
+        let changed = false;
+        const nextL = Object.assign({}, data.launches || {});
+        for (const k of keys) {
+            if (k in nextL) {
+                delete nextL[k];
+                changed = true;
+            }
+        }
+        if (changed)
+            data.launches = nextL;
+        let cChanged = false;
+        const nextC = Object.assign({}, data.launchCounts || {});
+        for (const k of keys) {
+            if (k in nextC) {
+                delete nextC[k];
+                cChanged = true;
+            }
+        }
+        if (cChanged)
+            data.launchCounts = nextC;
     }
 
     // old counts carry over as if last used two weeks ago, so they still rank but fresh use wins
@@ -61,6 +120,10 @@ Singleton {
     function lastLaunch(id) {
         const l = data.launches[id];
         return l ? l.last : 0;
+    }
+    function launchCount(id) {
+        const l = data.launches[id];
+        return l ? (l.count || 0) : 0;
     }
     function recordLaunch(id) {
         if (!id)
@@ -125,18 +188,40 @@ Singleton {
         for (const k of Object.keys(svc._icons))
             delete svc._icons[k];
     }
+    function entryById(id) {
+        const s = String(id || "");
+        if (!s)
+            return null;
+        return DesktopEntries.byId(s)
+            ?? DesktopEntries.byId(s.replace(/\.desktop$/, ""))
+            ?? DesktopEntries.byId(s + ".desktop")
+            ?? null;
+    }
+    function toplevelByAddress(addr) {
+        const want = String(addr || "");
+        if (!want)
+            return null;
+        for (const t of Hyprland.toplevels.values)
+            if (String(t.address || "") === want)
+                return t;
+        return null;
+    }
     function appResult(e, score) {
         const game = svc.isGame(e);
         return {
             key: "app:" + e.id,
             kind: game ? "game" : "app",
             section: game ? "Games" : "Apps",
-            title: e.name,
-            subtitle: e.genericName || e.comment || "",
-            iconName: e.icon || "",
+            title: String(e.name || ""),
+            subtitle: String(e.genericName || e.comment || ""),
+            iconName: String(e.icon || ""),
             glyph: game ? "sports_esports" : "apps",
-            entry: e,
-            actions: svc.actionsOf(e),
+            entryId: String(e.id || ""),
+            actions: svc.actionsOf(e).map(a => ({
+                id: String(a.id || ""),
+                name: String(a.name || ""),
+                icon: String(a.icon || "")
+            })),
             score: score
         };
     }
@@ -145,16 +230,21 @@ Singleton {
         return Array.from(e && e.actions ? e.actions : []);
     }
     function actionResult(e, a, score) {
+        const entryId = typeof e === "string" ? e : String(e && (e.id ?? e.entryId) || "");
+        const actionId = typeof a === "string" ? a : String(a && a.id || "");
+        const title = typeof a === "string" ? a : String(a && a.name || "");
+        const subtitle = typeof e === "string" ? "" : String(e && (e.name ?? e.title) || "");
+        const iconName = String((a && a.icon) || (e && (e.icon ?? e.iconName)) || "");
         return {
-            key: "act:" + e.id + ":" + a.id,
+            key: "act:" + entryId + ":" + actionId,
             kind: "action",
             section: "Actions",
-            title: a.name,
-            subtitle: e.name,
-            iconName: a.icon || e.icon || "",
+            title: title,
+            subtitle: subtitle,
+            iconName: iconName,
             glyph: "bolt",
-            entry: e,
-            action: a,
+            entryId: entryId,
+            actionId: actionId,
             score: score
         };
     }
@@ -163,8 +253,6 @@ Singleton {
     function iconFor(r) {
         if (!r)
             return "";
-        if (r.kind === "window")
-            return svc.iconSource(svc.dock ? svc.dock.iconForApp(r.appId, r.toplevel, r.title) : r.appId.toLowerCase());
         return svc.iconSource(r.iconName);
     }
 
@@ -184,9 +272,10 @@ Singleton {
             section: "Windows",
             title: title,
             subtitle: where + " · " + appId,
-            iconName: "",
+            iconName: String(svc.dock ? svc.dock.iconForApp(appId, t, title) : appId.toLowerCase()),
             glyph: "select_window",
-            toplevel: t,
+            address: String(t.address || ""),
+            workspaceId: t.workspace?.id ?? 0,
             appId: appId,
             score: score
         };
@@ -355,7 +444,8 @@ Singleton {
         { key: "emoji", char: ":", label: "Emoji", icon: "mood", hint: "Find an emoji", empty: "No emoji", ready: true },
         { key: "files", char: "/", label: "Files", icon: "folder", hint: "Find a file", empty: "No files", ready: true },
         { key: "calc", char: "=", label: "Calculate", icon: "calculate", hint: "Calculate or convert", empty: "Type a sum or a conversion", ready: true },
-        { key: "windows", char: "@", label: "Windows", icon: "select_window", hint: "Search open windows", empty: "No windows", ready: true }
+        { key: "windows", char: "@", label: "Windows", icon: "select_window", hint: "Search open windows", empty: "No windows", ready: true },
+        { key: "clipboard", char: ",", label: "Clipboard", icon: "content_paste", hint: "Search clipboard history", empty: "No matching clips", ready: true }
     ]
     readonly property var readyModes: svc.modes.filter(m => m.ready)
     function modeFor(ch) {
@@ -397,6 +487,8 @@ Singleton {
         }
         if (modeKey === "emoji")
             svc._emojiWanted = true;
+        if (modeKey === "clipboard" && !Clipboard.loaded)
+            Clipboard.refresh();
     }
 
     // without `=`, only a plain sum ("2^10*3") or a conversion ("5 km to mi") counts, so app names with
@@ -613,13 +705,30 @@ Singleton {
         const uses = e => freq[e.emoji.replace(/️/g, "")] || 0;
         const tokens = q.split(/\s+/).filter(t => t.length > 0);
         const out = [];
+        if (tokens.length === 0) {
+            const seen = new Set();
+            for (const e of svc.emojiList) {
+                const n = uses(e);
+                if (n > 0) {
+                    out.push(svc.emojiResult(e, n));
+                    seen.add(e.hexcode);
+                }
+            }
+            out.sort((a, b) => b.score - a.score);
+            if (out.length < 49) {
+                for (const e of svc.emojiList) {
+                    if (out.length >= 49)
+                        break;
+                    if (!seen.has(e.hexcode)) {
+                        seen.add(e.hexcode);
+                        out.push(svc.emojiResult(e, 0));
+                    }
+                }
+            }
+            return out.slice(0, 63);
+        }
         for (const e of svc.emojiList) {
             const n = uses(e);
-            if (tokens.length === 0) {
-                if (n > 0)
-                    out.push(svc.emojiResult(e, n));
-                continue;
-            }
             const label = e.label.toLowerCase();
             const w = svc.words(label);
             let s = label === q ? 5000 : label.startsWith(q) ? 4000 : tokens.every(t => w.some(x => x.startsWith(t) || (t.length > 3 && x.startsWith(t.replace(/e$/, ""))))) ? 3000 : label.includes(q) ? 2000 : 0;
@@ -627,7 +736,7 @@ Singleton {
                 out.push(svc.emojiResult(e, s + Math.min(500, n * 20)));
         }
         out.sort((a, b) => b.score - a.score);
-        return out.slice(0, 60);
+        return out.slice(0, 63);
     }
 
     // `>`: what's typed first, then matching history
@@ -669,8 +778,8 @@ Singleton {
     }
 
     // ---- empty query: the dock's pins, topped up with the most used apps, then the latest launches
-    // that aren't in the grid already
-    readonly property int gridSize: 12
+    // that aren't in the grid already (1 Hero + 5x2 Bento tiles)
+    readonly property int gridSize: 11
     readonly property int recentSize: 5
     function entryForPin(p) {
         const raw = String(p.raw || p.id || "");
@@ -679,12 +788,13 @@ Singleton {
     }
     readonly property var home: {
         data.launches;
+        data.hidden;
         const pins = svc.dock ? svc.dock.pinned : [];
         const seen = new Set();
         const grid = [];
         for (const p of pins) {
             const e = svc.entryForPin(p);
-            if (!e || seen.has(e.id) || grid.length >= svc.gridSize)
+            if (!e || svc.isHidden(e) || seen.has(e.id) || grid.length >= svc.gridSize)
                 continue;
             seen.add(e.id);
             grid.push(svc.appResult(e, 0));
@@ -711,13 +821,27 @@ Singleton {
     }
 
     // ---- query -> results
-    property var apps: [...DesktopEntries.applications.values].filter(e => e.name && !e.noDisplay)
+    property var allApps: [...DesktopEntries.applications.values].filter(e => e.name && !e.noDisplay)
+    readonly property var apps: {
+        data.hidden;
+        return svc.allApps ? svc.allApps.filter(e => !svc.isHidden(e)) : [];
+    }
+    readonly property var hiddenEntries: {
+        data.hidden;
+        return svc.allApps ? svc.allApps.filter(e => svc.isHidden(e)).sort((a, b) => a.name.localeCompare(b.name)).map(e => ({
+            id: String(e.id || ""),
+            name: String(e.name || ""),
+            icon: String(e.icon || "")
+        })) : [];
+    }
+    readonly property int hiddenCount: Array.isArray(svc.hiddenEntries) ? svc.hiddenEntries.length : 0
 
     readonly property var caps: ({ Apps: 40, Games: 10, Actions: 6, Windows: 8 })
 
     // `modeKey` is the active prefix mode ("" = everything)
     function search(query, modeKey) {
         data.launches; // re-rank after a launch
+        data.hidden; // update when apps are hidden/restored
         const raw = String(query || "").trim();
         const q = raw.toLowerCase();
         switch (modeKey) {
@@ -733,6 +857,8 @@ Singleton {
             return svc.searchEmoji(q);
         case "files":
             return svc.searchFiles(raw);
+        case "clipboard":
+            return svc.searchClipboard(q);
         }
         let out;
         if (q === "") {
@@ -788,10 +914,55 @@ Singleton {
         }
         // ties (all of them when nothing is typed) go by workspace, special workspaces last
         const ws = r => {
-            const id = r.toplevel.workspace?.id ?? 0;
+            const id = r.workspaceId ?? 0;
             return id < 0 ? 1e6 - id : id;
         };
         out.sort((a, b) => b.score !== a.score ? b.score - a.score : ws(a) - ws(b));
+        return out;
+    }
+
+    // `,`: clipboard history (pins first, then recent clips); Enter pastes, Shift+Enter copies only
+    function clipResult(e) {
+        const facts = (e.kind === "video" || e.kind === "file") ? Clipboard.factsFor(e) : null;
+        const glyph = ({ link: "link", color: "palette", image: "image", video: "movie", file: "description", binary: "description" })[e.kind] ?? "notes";
+        const thumb = e.kind === "image" ? Clipboard.imageFor(e)
+            : (e.kind === "video" && facts && facts.thumb ? "file://" + facts.thumb : Clipboard.pictureOf(e, facts));
+        return {
+            key: "clip:" + e.key,
+            kind: "clip",
+            section: e.pinned ? "Pinned" : "Clipboard",
+            title: Clipboard.titleOf(e, facts),
+            subtitle: Clipboard.metaOf(e, facts),
+            iconName: "",
+            glyph: glyph,
+            clip: e,
+            clipKind: e.kind,
+            clipColor: e.kind === "color" ? Clipboard.colorOf(e.preview) : "",
+            clipThumb: thumb,
+            pinned: !!e.pinned,
+            score: 0
+        };
+    }
+    function searchClipboard(q) {
+        const tokens = q.split(/\s+/).filter(t => t.length > 0);
+        const pinned = new Set(Clipboard.pins.map(p => p.kind + "\n" + p.preview));
+        const all = [];
+        for (const p of Clipboard.pins)
+            all.push(p);
+        for (const e of Clipboard.entries)
+            if (!pinned.has(e.kind + "\n" + e.preview))
+                all.push(e);
+        const out = [];
+        for (const e of all) {
+            if (tokens.length > 0) {
+                const hay = [e.preview, e.name || "", e.kind, e.kind === "image" ? "image picture " + e.w + "x" + e.h : ""].join(" ").toLowerCase();
+                if (!tokens.every(t => hay.includes(t)))
+                    continue;
+            }
+            out.push(svc.clipResult(e));
+            if (out.length >= 40)
+                break;
+        }
         return out;
     }
 
@@ -816,7 +987,7 @@ Singleton {
             return { "text/uri-list": svc.fileUri(r.path) + "\r\n", "text/plain": r.path };
         case "app":
         case "game": {
-            const p = svc.desktopFile(r.entry);
+            const p = svc.desktopFile(r.entryId);
             return p ? { "text/uri-list": svc.fileUri(p) + "\r\n", "text/plain": p } : null;
         }
         case "calc":
@@ -825,6 +996,8 @@ Singleton {
             return { "text/plain": r.emoji };
         case "web":
             return { "text/uri-list": r.url + "\r\n", "text/plain": r.url };
+        case "clip":
+            return r.clip && (r.clipKind === "text" || r.clipKind === "link" || r.clipKind === "color") ? { "text/plain": r.clip.preview } : null;
         }
         return null;
     }
@@ -838,8 +1011,9 @@ Singleton {
     // DesktopEntry doesn't say where its file is: the application folders are listed once (and after an
     // install), the first folder in XDG order winning, keyed like the entry ids (sub/dir/x.desktop -> sub-dir-x)
     property var _desktopFiles: ({})
-    function desktopFile(e) {
-        return svc._desktopFiles[String(e && e.id || "").replace(/\.desktop$/, "")] || "";
+    function desktopFile(entryOrId) {
+        const raw = typeof entryOrId === "string" ? entryOrId : (entryOrId && entryOrId.id || "");
+        return svc._desktopFiles[String(raw).replace(/\.desktop$/, "")] || "";
     }
     function scanDesktopFiles() {
         if (!desktopProc.running)
@@ -872,30 +1046,43 @@ Singleton {
             return false;
         switch (r.kind) {
         case "app":
-        case "game":
+        case "game": {
             if (alt) {
-                svc.togglePin(r.entry);
+                svc.togglePin(r.entryId);
                 return false;
             }
-            svc.recordLaunch(r.entry.id);
-            r.entry.execute();
+            const e = svc.entryById(r.entryId);
+            if (!e)
+                return false;
+            svc.recordLaunch(e.id);
+            e.execute();
             return true;
-        case "action":
-            svc.recordLaunch(r.entry.id);
-            r.action.execute();
+        }
+        case "action": {
+            const e = svc.entryById(r.entryId);
+            if (!e)
+                return false;
+            const a = svc.actionsOf(e).find(x => String(x.id || "") === r.actionId);
+            if (!a)
+                return false;
+            svc.recordLaunch(e.id);
+            a.execute();
             return true;
-        case "window":
+        }
+        case "window": {
             // a minimized window goes back through the dock; otherwise raised too, like Mission Control, so
             // a floating window left under another one doesn't lose focus again to follow_mouse
-            if (svc.dock && svc.dock.isMinimized(r.toplevel)) {
-                svc.dock.focusToplevel(r.toplevel);
-            } else {
-                const a = String(r.toplevel.address);
+            const t = svc.toplevelByAddress(r.address);
+            if (t && svc.dock && svc.dock.isMinimized(t)) {
+                svc.dock.focusToplevel(t);
+            } else if (r.address) {
+                const a = String(r.address);
                 const addr = a.startsWith("0x") ? a : "0x" + a;
                 Hyprland.dispatch('hl.dsp.window.alter_zorder({ mode = "top", window = "address:' + addr + '" })');
                 Hyprland.dispatch('hl.dsp.focus({ window = "address:' + addr + '" })');
             }
             return true;
+        }
         case "calc":
             svc.copy(alt ? r.subtitle + " = " + r.value : r.value, "Answer");
             return true;
@@ -918,25 +1105,30 @@ Singleton {
             else
                 Quickshell.execDetached(["xdg-open", r.path]);
             return true;
+        case "clip":
+            Clipboard.copy(r.clip, !alt);
+            return true;
         }
         return false;
     }
 
-    function dockId(e) {
-        return String(e.id || "").replace(/\.desktop$/, "").toLowerCase();
+    function dockId(entryOrId) {
+        return svc.normId(entryOrId);
     }
-    function isPinned(e) {
-        return !!e && !!svc.dock && svc.dock.isPinned(svc.dockId(e));
+    function isPinned(entryOrId) {
+        const cleanId = svc.dockId(entryOrId);
+        return cleanId !== "" && !!svc.dock && svc.dock.isPinned(cleanId);
     }
-    function togglePin(e) {
-        if (!e || !e.id)
+    function togglePin(entryOrId) {
+        const raw = typeof entryOrId === "string" ? entryOrId : String(entryOrId && entryOrId.id || "");
+        if (!raw)
             return;
-        const cleanId = svc.dockId(e);
+        const cleanId = svc.dockId(raw);
         if (svc.dock) {
             if (svc.dock.isPinned(cleanId))
                 svc.dock.unpin(cleanId);
             else
-                svc.dock.pin(cleanId, String(e.id).replace(/\.desktop$/, ""));
+                svc.dock.pin(cleanId, raw.replace(/\.desktop$/, ""));
         } else {
             Quickshell.execDetached(["qs", "ipc", "call", "dock", "pin", cleanId]);
         }

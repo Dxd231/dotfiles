@@ -5,7 +5,7 @@ import qs.Services
 import "Format.js" as Format
 
 // The gallery layout (Finder's Cmd+4): the focused item big, a filmstrip under it. The filmstrip is an M3
-// carousel (docs/m3e.md "Carousel"): every item keeps one height and only its mask width changes with the
+// carousel (docs/m3e/components.md "Carousel"): every item keeps one height and only its mask width changes with the
 // distance from the focus (hero 132, medium 92, small 56, then a 40 px sliver), the picture staying put
 // and the mask cropping it; gaps 8. The focus glides on a spring, so the strip stretches and squeezes as it
 // moves. The hero is the shared FilePreview, fed by the window's Peek. ←/→ (and the wheel) step through the
@@ -48,6 +48,8 @@ Item {
     readonly property real smallW: 56 * _k
     readonly property real sliverW: 40 * _k
     readonly property int slots: 25
+    // what an empty slot shows (one object, so a slot staying empty doesn't count as a change)
+    readonly property var _none: ({ name: "", path: "", kind: "file", mtime: 0, size: 0, dir: false, link: false, hidden: false })
 
     readonly property var entry: tab.entryAt(tab.currentIndex)
 
@@ -122,6 +124,11 @@ Item {
     }
 
     // ---- the hero
+    Elevation {
+        anchors.fill: hero
+        level: 1
+        radius: hero.radius
+    }
     Rectangle {
         id: hero
         x: 16
@@ -129,7 +136,7 @@ Item {
         width: parent.width - 32
         height: Math.max(0, (root.roomy ? caption.y - 12 : root.stripShown ? strip.y - 12 : root.height - root.bottomPad) - y)
         radius: Motion.shapeExtraLarge
-        color: Colors.surface_container_high
+        color: Colors.surface_container
         clip: true
         // the hero is the click target for the empty parts too
         MouseArea {
@@ -176,20 +183,43 @@ Item {
         Behavior on opacity { Fade {} }
         x: 28
         width: parent.width - 56
-        spacing: 2
-        SwapText {
+        spacing: 4
+        Row {
             width: parent.width
-            role: "titleMedium"
-            emphasized: true
-            elide: Text.ElideMiddle
-            value: root.entry ? root.entry.name : ""
+            spacing: 8
+            SwapText {
+                anchors.verticalCenter: parent.verticalCenter
+                width: Math.max(0, parent.width - (indexPill.visible ? indexPill.width + parent.spacing : 0))
+                role: "titleMedium"
+                emphasized: true
+                elide: Text.ElideMiddle
+                value: root.entry ? root.entry.name : ""
+            }
+            Rectangle {
+                id: indexPill
+                visible: root.tab.count > 1
+                anchors.verticalCenter: parent.verticalCenter
+                height: 24
+                width: indexText.implicitWidth + 20
+                radius: height / 2
+                color: Colors.primary_container
+                StyledText {
+                    id: indexText
+                    anchors.centerIn: parent
+                    role: "labelMedium"
+                    preset: "clock"
+                    emphasized: true
+                    color: Colors.on_primary_container
+                    text: (root.tab.currentIndex + 1) + " / " + root.tab.count
+                }
+            }
         }
         SwapText {
             width: parent.width
             role: "labelMedium"
             color: Colors.on_surface_variant
             elide: Text.ElideRight
-            value: root.entry ? Format.kindName(root.entry.kind) + (root.entry.dir ? "" : "  ·  " + Format.size(root.entry.size)) + "  ·  " + Format.date(root.entry.mtime) + (root.tab.count > 1 ? "  ·  " + (root.tab.currentIndex + 1) + " of " + root.tab.count : "") : ""
+            value: root.entry ? Format.kindName(root.entry.kind) + (root.entry.dir ? "" : "  ·  " + Format.size(root.entry.size)) + "  ·  " + Format.date(root.entry.mtime) : ""
         }
     }
 
@@ -197,13 +227,13 @@ Item {
     // while it is in the window and only far-off ones change hands
     Item {
         id: strip
-        y: root.height - root.bottomPad - height
+        y: root.height - root.bottomPad - root.stripH
         opacity: root.stripShown ? 1 : 0
         visible: opacity > 0.01
         Behavior on opacity { Fade {} }
         x: 16
         width: parent.width - 32
-        height: root.stripH
+        height: root.stripH + 10
         clip: true
 
         Repeater {
@@ -213,17 +243,23 @@ Item {
                 required property int index
                 readonly property int base: Math.floor(root.pos) - 12
                 readonly property int at: base + (((index - base) % root.slots) + root.slots) % root.slots
-                readonly property var e: at >= 0 && at < root.tab.count ? root.tab.entryAt(at) : null
+                // hidden: no entries, so the strip's thumbnails don't follow every folder change
+                readonly property var e: root.shown && at >= 0 && at < root.tab.count ? root.tab.entryAt(at) : null
                 readonly property var g: root.geometry(at, root.pos)
                 readonly property bool selected: !!e && root.tab.selection[e.path] === true
+                readonly property bool focused: Math.abs(at - root.pos) < 0.5
+                property real morphR: focused ? Motion.shapeExtraLarge : Motion.shapeMedium
+                Behavior on morphR { Spring { speed: "fast" } }
                 visible: !!e && g.x + g.w > -4 && g.x < strip.width + 4
                 x: g.x
                 width: Math.max(1, g.w)
-                height: root.stripH
+                height: root.stripH + 10
                 Thumb {
-                    anchors.fill: parent
-                    entry: slot.e || ({ name: "", path: "", kind: "file", mtime: 0, size: 0, dir: false, link: false, hidden: false })
-                    radius: Math.min(Motion.shapeExtraLarge, slot.width / 2)
+                    width: parent.width
+                    height: root.stripH
+                    entry: slot.e || root._none
+                    hovered: hit.containsMouse
+                    radius: Math.min(slot.morphR, slot.width / 2)
                     glyphSize: Math.round(Math.min(slot.width, root.stripH) * 0.4)
                     big: true
                     opacity: slot.e && slot.e.hidden ? 0.55 : 1
@@ -234,9 +270,21 @@ Item {
                         radius: parent.radius
                     }
                 }
+                Rectangle {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    y: root.stripH + 5
+                    width: slot.focused ? 24 : 0
+                    height: 4
+                    radius: 2
+                    color: Colors.primary
+                    opacity: slot.focused ? 1 : 0
+                    Behavior on width { Spring { speed: "fast" } }
+                    Behavior on opacity { Fade {} }
+                }
                 MouseArea {
                     id: hit
-                    anchors.fill: parent
+                    width: parent.width
+                    height: root.stripH
                     hoverEnabled: true
                     acceptedButtons: Qt.LeftButton | Qt.MiddleButton | Qt.RightButton
                     property point from

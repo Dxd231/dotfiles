@@ -30,6 +30,12 @@ Rectangle {
     Connections {
         target: win.tab
         function onListed(travel) {
+            // a new folder opens at its top, or straight at the item it came back to (the last folder's scroll
+            // kept under a new listing made the view fill every row from there up, hundreds of tiles at once)
+            if (travel !== 0) {
+                win.view.restore(0);
+                win._land();
+            }
             // a new folder slides in from the side it came from and fades up; the same one just fades
             slide.jump(travel * 36);
             slide.target = 0;
@@ -41,10 +47,46 @@ Rectangle {
             if (win.dragOver)
                 Qt.callLater(() => win._hover(win.dragAt.x, win.dragAt.y));
         }
+        function onFeedingChanged() {
+            if (!win.tab.feeding && win._landing)
+                win._land();
+        }
         function onRenamingChanged() {
             if (win.tab.renaming === "")
                 win.refocus();
         }
+    }
+    // the type a listing uses, set once at the start with Japanese and Vietnamese in it (and the text pages'
+    // small mono): the first folder with such names otherwise loaded the fallback fonts mid-frame (50-70 ms)
+    readonly property string _warmText: "東方天空璋 漢字 ひらがな カタカナ 〜～　｜ Tiếng Việt ệặữỗờạ"
+    Item {
+        visible: false
+        Repeater {
+            model: ["labelLarge", "labelMedium", "labelSmall", "bodyMedium", "titleMedium", "headlineMedium", "headlineLarge"]
+            delegate: Item {
+                id: warm
+                required property string modelData
+                StyledText { role: warm.modelData; text: win._warmText }
+                StyledText { role: warm.modelData; emphasized: true; text: win._warmText }
+            }
+        }
+        Repeater {
+            model: [6, 7, 8, 9, 10]
+            delegate: Item {
+                id: warmPage
+                required property int modelData
+                Text { font.family: Typography.familyMono; font.pixelSize: warmPage.modelData; text: win._warmText }
+                Text { font.family: Typography.family; font.pixelSize: warmPage.modelData; text: win._warmText }
+            }
+        }
+    }
+    // a new folder lands on the item it opens on (going up: the folder we came out of) at once, when the feed
+    // has reached it
+    property bool _landing: false
+    function _land() {
+        _landing = tab.feeding;
+        if (!_landing && tab.currentIndex >= 0 && view.reveal)
+            view.reveal(tab.currentIndex, true);
     }
     // switching tabs: the old tab keeps its scroll, the new one gets its own back and slides in from the side
     // its pill sits on
@@ -75,7 +117,7 @@ Rectangle {
     Component.onCompleted: _shownTab = tab
 
     // the line under the headline: what is in the folder, what a filter keeps, or how a search is going
-    readonly property string status: {
+    readonly property string statusPrimary: {
         const t = tab, n = t.treeOn ? t.listing.length : t.count;  // the tree's open folder rows aren't counted
         if (t.deepActive) {
             const where = t.scope === "home" ? "Home" : t.name;
@@ -87,9 +129,19 @@ Rectangle {
             return n + " of " + t.listing.length + (t.listing.length === 1 ? " item" : " items");
         if (t.isRecents)
             return (n === 1 ? "1 file" : n + " files") + " opened lately";
+        if (t.isDevice)
+            return (n === 1 ? "1 item" : n + " items") + " received from " + t.deviceName;
         if (t.isTag)
             return (n === 1 ? "1 item" : n + " items") + " tagged “" + t.tagName + "”";
-        return (n === 1 ? "1 item" : n + " items") + (t.total > 0 ? "  ·  " + Format.size(t.free) + " free" : "");
+        return n === 1 ? "1 item" : n + " items";
+    }
+    readonly property bool showFreeSpace: !tab.deepActive && !tab.filtering && !tab.isVirtual && tab.total > 0
+    readonly property string status: statusPrimary + (showFreeSpace ? "  ·  " + Format.size(tab.free) + " free" : "")
+
+    // a LocalSend device's icon by its fingerprint (nearby or remembered)
+    function _deviceIcon(fp) {
+        const d = Nearby.devices.find(x => x.fingerprint === fp) || Nearby.known.find(x => x.fingerprint === fp);
+        return Nearby.iconOf(d ? d.deviceType : "");
     }
 
     // ---- preview: the selected item (or the open folder) for the preview pane and Quick Look
@@ -203,6 +255,7 @@ Rectangle {
             width: previewW.value
             height: parent.height - 24
             visible: width > 0.5
+            onQuickAction: (action, path) => win.runQuickAction(action, [path])
         }
 
         // the content pane
@@ -235,8 +288,8 @@ Rectangle {
                 }
             }
 
-            // the surface's one emphasized element: the folder's place glyph on a 9-sided cookie, which turns
-            // one lobe on its spring each time the folder changes
+            // the surface's one emphasized element: the folder's place glyph on a semantic symmetric M3E shape,
+            // which morphs by place type and turns 40° on its spring each time the folder changes
             Item {
                 id: hero
                 x: 28
@@ -248,10 +301,26 @@ Rectangle {
                 readonly property bool _tagged: win.tab.isTag && Tags.keyOf(win.tab.tagName) !== ""
                 readonly property color fill: _tagged ? Tags.colorOf(win.tab.tagName) : Colors.primary_container
                 readonly property color ink: _tagged ? (fill.hslLightness > 0.6 ? "#1d1b16" : "white") : Colors.on_primary_container
+                readonly property string shape: {
+                    const t = win.tab, p = t.path;
+                    if (p === Places.home)
+                        return "clover4";
+                    if (t.isRecents)
+                        return "sunny";
+                    if (t.isTag)
+                        return "flower";
+                    if (t.inTrash)
+                        return "burst";
+                    if (t.isDevice)
+                        return "softBurst";
+                    return "cookie9";
+                }
                 readonly property string icon: {
                     const t = win.tab, p = t.path;
                     if (t.isRecents)
                         return "schedule";
+                    if (t.isDevice)
+                        return win._deviceIcon(t.deviceFp);
                     if (t.isTag)
                         return "label";
                     if (t.inTrash)
@@ -279,10 +348,13 @@ Rectangle {
                     ratio: 0.6
                     epsilon: 0.05
                 }
-                MorphShape {
+                ShapeBadge {
                     anchors.fill: parent
-                    shape: "cookie9"
-                    spin: heroSpin.value - 90
+                    calmRest: false
+                    ownHover: false
+                    shapeRest: hero.shape
+                    shapeActive: hero.shape
+                    turn: heroSpin.value
                     color: hero.fill
                 }
                 Icon {
@@ -309,7 +381,7 @@ Rectangle {
                 x: hero.x + hero.width + 16
                 y: 20 + tabs.height
                 width: parent.width - 28 - x
-                spacing: 2
+                spacing: 4
                 SwapText {
                     id: headName
                     // under a search that took the whole row it keeps its last width and fades away (the path
@@ -317,7 +389,7 @@ Rectangle {
                     width: parent.width - (searchBar.over && searchBar.active ? (searchBar.collapsed ? 40 : 216) : searchBar.width) - 16
                     opacity: searchBar.over && searchBar.active ? 0 : 1
                     Behavior on opacity { Fade {} }
-                    role: "headlineMedium"
+                    role: "headlineLarge"
                     emphasized: true
                     elide: Text.ElideMiddle
                     value: win.tab.name
@@ -330,13 +402,52 @@ Rectangle {
                 }
                 Row {
                     id: statusRow
-                    spacing: 12
-                    SwapText {
-                        id: statusText
+                    spacing: 8
+                    Rectangle {
+                        id: statusPill
                         anchors.verticalCenter: parent.verticalCenter
-                        role: "labelLarge"
-                        color: Colors.on_surface_variant
-                        value: win.status
+                        height: 26
+                        width: statusText.implicitWidth + 24
+                        radius: height / 2
+                        color: Colors.surface_container_high
+                        clip: true
+                        SwapText {
+                            id: statusText
+                            x: 12
+                            anchors.verticalCenter: parent.verticalCenter
+                            role: "labelMedium"
+                            emphasized: true
+                            color: Colors.on_surface
+                            value: win.statusPrimary
+                        }
+                    }
+                    Rectangle {
+                        id: freePill
+                        visible: win.showFreeSpace
+                        anchors.verticalCenter: parent.verticalCenter
+                        height: 26
+                        width: freeRow.implicitWidth + 24
+                        radius: height / 2
+                        color: Colors.secondary_container
+                        Row {
+                            id: freeRow
+                            anchors.centerIn: parent
+                            spacing: 6
+                            Icon {
+                                anchors.verticalCenter: parent.verticalCenter
+                                name: "hard_drive"
+                                size: 14
+                                color: Colors.on_secondary_container
+                            }
+                            StyledText {
+                                anchors.verticalCenter: parent.verticalCenter
+                                role: "labelMedium"
+                                preset: "clock"
+                                emphasized: true
+                                color: Colors.on_secondary_container
+                                text: Format.size(win.tab.free) + " free"
+                            }
+                        }
                     }
                     // typing filtered this folder only: one tap walks the folders below too
                     Clickable {
@@ -363,9 +474,10 @@ Rectangle {
                             StyledText {
                                 anchors.verticalCenter: parent.verticalCenter
                                 role: "labelLarge"
+                                preset: "badge"
                                 color: deepAsk.contentColor
                                 // a narrow headline keeps the short word, so the chip stays inside the pane
-                                text: statusText.implicitWidth + 12 + 230 > header.width ? "Subfolders" : "Search subfolders"
+                                text: statusPill.width + 12 + 230 > header.width ? "Subfolders" : "Search subfolders"
                             }
                             KeyCap {
                                 anchors.verticalCenter: parent.verticalCenter
@@ -383,13 +495,12 @@ Rectangle {
                         Behavior on opacity { Fade {} }
                     }
                 }
-                Item { width: 1; height: 6 }
+                Item { width: 1; height: 4 }
                 PathBar {
                     id: path
                     tab: win.tab
                     dropKey: win.dropKey
-                    x: -12
-                    width: parent.width + 12
+                    width: parent.width
                     onGo: p => win.tab.go(p, "in")
                     onDone: win.refocus()
                 }
@@ -416,8 +527,8 @@ Rectangle {
                 readonly property bool over: headName.implicitWidth + 16 + _beside > header.width
                 openWidth: over ? header.width : _beside
                 x: header.x + header.width - width
-                // centred on the name's 36 px line
-                y: header.y - 2
+                // centred on the name's 40 px line
+                y: header.y
                 z: 5
                 onRelease: win.refocus()
                 onShortcut: e => win.handleKey(e)
@@ -544,28 +655,31 @@ Rectangle {
                     opacity: kind !== "" ? 1 : 0
                     visible: opacity > 0.01
                     Behavior on opacity { Fade { speed: "default" } }
-                    Rectangle {
+                    // nothing here: a still ghost (the empty-state shape); a problem: a rounded square, morphing between
+                    Item {
                         anchors.horizontalCenter: parent.horizontalCenter
                         width: 96
                         height: 96
-                        radius: Motion.shapeExtraLarge
-                        color: note.kind === "empty" || note.kind === "none" ? Colors.surface_container_high : Colors.error_container
-                        Icon {
-                            anchors.centerIn: parent
-                            name: note.kind === "empty" ? (win.tab.isTag ? "label" : win.tab.isRecents ? "schedule" : "folder_open") : note.kind === "none" ? "search_off" : note.kind === "missing" ? "build" : "folder_off"
-                            size: 44
-                            color: note.kind === "empty" || note.kind === "none" ? Colors.on_surface_variant : Colors.on_error_container
-                        }
                         Appear { shown: note.kind !== ""; frameSpring: true }
+                        ShapeIcon {
+                            readonly property bool calm: note.kind === "empty" || note.kind === "none"
+                            anchors.fill: parent
+                            shape: calm ? "ghostish" : "square"
+                            color: calm ? Colors.surface_container_high : Colors.error_container
+                            icon: note.kind === "empty" ? (win.tab.isTag ? "label" : win.tab.isRecents ? "schedule" : win.tab.isDevice ? win._deviceIcon(win.tab.deviceFp) : "folder_open") : note.kind === "none" ? "search_off" : note.kind === "missing" ? "build" : "folder_off"
+                            iconSize: 44
+                            iconColor: calm ? Colors.on_surface_variant : Colors.on_error_container
+                        }
                     }
                     StyledText {
                         anchors.horizontalCenter: parent.horizontalCenter
                         role: "titleMedium"
+                        preset: "editorial"
                         emphasized: note.kind !== "empty" && note.kind !== "none"
                         text: note.kind === "none" ? "Nothing matches" : note.kind === "missing" ? "The file helper isn't installed"
                             : note.kind === "error" ? (/os error 13/.test(win.tab.error) ? "You can't open this folder"
                                                      : /os error 2\b/.test(win.tab.error) ? "This folder doesn't exist" : "This folder can't be read")
-                            : win.tab.isRecents ? "Nothing opened lately" : win.tab.isTag ? "Nothing is tagged “" + win.tab.tagName + "”" : "This folder is empty"
+                            : win.tab.isRecents ? "Nothing opened lately" : win.tab.isDevice ? "Nothing received from " + win.tab.deviceName + " yet" : win.tab.isTag ? "Nothing is tagged “" + win.tab.tagName + "”" : "This folder is empty"
                     }
                     StyledText {
                         anchors.horizontalCenter: parent.horizontalCenter
@@ -633,6 +747,7 @@ Rectangle {
         anchorPoint: Qt.point(pane.x + pane.width / 2, pane.y + pane.height - 16 - 64 - 8)
         onClosed: open = false
         onOpenChanged: if (!open) win.refocus()
+        onHelpRequested: helpSheet.open()
     }
 
     LayoutMenu {
@@ -671,6 +786,30 @@ Rectangle {
         onClosed: win.refocus()
     }
 
+    // Image Convert & Resize modal dialog
+    ImageToolCard {
+        id: imageToolCard
+        anchors.fill: parent
+        z: 150
+        onClosed: win.refocus()
+    }
+
+    // Remove Background model selector dialog
+    RemoveBgCard {
+        id: removeBgCard
+        anchors.fill: parent
+        z: 150
+        onClosed: win.refocus()
+    }
+
+    // Video Tools modal dialog (Convert / Extract Audio / GIF / Trim)
+    VideoToolCard {
+        id: videoToolCard
+        anchors.fill: parent
+        z: 150
+        onClosed: win.refocus()
+    }
+
     // Go to folder (Ctrl+Shift+G): a path card with folder completion; it takes the keys while it is open
     GoToCard {
         id: goTo
@@ -704,6 +843,14 @@ Rectangle {
         onShownChanged: if (!shown) win.refocus()
     }
 
+    // Keyboard shortcuts & help cheat sheet (? or F1, or View menu)
+    HelpSheet {
+        id: helpSheet
+        anchors.fill: parent
+        z: 205
+        onClosed: win.refocus()
+    }
+
     // "this name is taken" during a copy or move: over everything (Quick Look and the menus give way to it)
     ConflictDialog {
         id: conflict
@@ -712,6 +859,7 @@ Rectangle {
         onShownChanged: {
             if (shown) {
                 look.shown = false;
+                helpSheet.shown = false;
                 menu.open = false;
                 itemMenu.open = false;
             } else {
@@ -752,13 +900,16 @@ Rectangle {
         // a seam between the Favorites: folders only (asked of the helper as the drag comes in)
         if (t.pin)
             return ps.every(p => Ops.isDir[p] === true && Places.canPin(p)) ? "pin" : "";
+        // a LocalSend device in the sidebar: send them (a copy, never a move)
+        if (t.device !== undefined)
+            return "send";
         // a tag in the sidebar: tag them (unless they all have it)
         if (t.tag !== undefined)
             return ps.every(p => _hasTag(p, t.tag)) ? "" : "tag";
         if (t.trash || Places.trash !== "" && (t.path === Places.trash || t.path.startsWith(Places.trash + "/")))
             return ps.every(p => Ops._dir(p) === Places.trash) ? "" : "trash";
-        // Recents and a tag's files are lists, not folders: nothing is dropped in
-        if (t.path === Places.recents || Tags.isTagPath(t.path))
+        // Recents, a tag's files and a device's are lists, not folders: nothing is dropped in
+        if (t.path === Places.recents || Tags.isTagPath(t.path) || Nearby.isDevicePath(t.path))
             return "";
         for (const p of ps)
             if (t.path === p || t.path.startsWith(p + "/"))
@@ -784,6 +935,8 @@ Rectangle {
             return "Add to Favorites";
         if (dropMode === "tag")
             return "Tag “" + t.tag + "”";
+        if (dropMode === "send")
+            return "Send to " + t.label;
         if (dragPaths.every(p => Ops._dir(p) === t.path))
             return "Duplicate";
         return (dropMode === "move" ? "Move to " : "Copy to ") + t.label;
@@ -954,13 +1107,15 @@ Rectangle {
                 }
                 return;
             }
-            drop.accept(mode === "copy" || mode === "pin" || mode === "tag" ? Qt.CopyAction : Qt.MoveAction);
+            drop.accept(mode === "copy" || mode === "pin" || mode === "tag" || mode === "send" ? Qt.CopyAction : Qt.MoveAction);
             win._droppedHere = true;
             const shown = win.tab;
             if (mode === "pin")
                 Places.pin(paths, t.at);
             else if (mode === "tag")
                 Tags.edit(paths, [t.tag], []);
+            else if (mode === "send")
+                Nearby.send(t.device, paths);
             else
                 Ops.drop(paths, t.path, mode, shown, r => {
                 // what landed in the open folder comes up selected
@@ -989,15 +1144,15 @@ Rectangle {
                 drag.accepted = false;
             return;
         }
-        drag.accept(win.dropMode === "copy" || win.dropMode === "pin" ? Qt.CopyAction : Qt.MoveAction);
+        drag.accept(win.dropMode === "copy" || win.dropMode === "pin" || win.dropMode === "send" ? Qt.CopyAction : Qt.MoveAction);
     }
 
     DropCue {
         z: 205
         at: win.dragAt
         // once the disks are known (a moment on a new target), so it never says Copy and then Move
-        shown: win.dragOver && win.dropText !== "" && (win.dropMode === "trash" || win.dropMode === "pin" || win.dragForced !== "" || Ops.devs[win.dropTarget.path] !== undefined)
-        icon: win.dropMode === "trash" ? "delete" : win.dropMode === "pin" ? "bookmark_add" : win.dropMode === "copy" ? "file_copy" : "drive_file_move"
+        shown: win.dragOver && win.dropText !== "" && (win.dropMode === "trash" || win.dropMode === "pin" || win.dropMode === "send" || win.dragForced !== "" || Ops.devs[win.dropTarget.path] !== undefined)
+        icon: win.dropMode === "trash" ? "delete" : win.dropMode === "pin" ? "bookmark_add" : win.dropMode === "send" ? "send" : win.dropMode === "copy" ? "file_copy" : "drive_file_move"
         text: win.dropText
     }
 
@@ -1061,17 +1216,22 @@ Rectangle {
         const e = t.entryAt(t.currentIndex);
         const one = n === 1 && e;
         const g = [];
-        // the main card keeps the everyday actions; the rarer ones sit on More ▸ (docs/m3e.md "Menus")
+        // the main card keeps the everyday actions; the rarer ones sit on More ▸ (docs/m3e/components.md "Menus")
         const openG = [{ id: "open", text: n > 1 ? "Open " + n + " items" : "Open", icon: "open_in_new", key: "Enter" }];
         if (one && t.scattered)
             openG.push({ id: "reveal", text: "Show in folder", icon: "folder_open" });
         if (one)
             openG.push({ id: "look", text: "Quick Look", icon: "visibility", key: "Space" });
+        const sel = t.entries.filter(x => t.isSelected(x.path));
+        if (!t.inTrash && !t.scattered) {
+            const qa = _quickActionGroups(sel);
+            if (qa.length)
+                openG.push({ id: "quickactions", text: "Quick Actions", icon: "auto_awesome", items: qa });
+        }
         openG.push({ id: "info", text: "Get Info", icon: "info", key: "Ctrl I" });
         if (!t.inTrash)
             openG.push({ id: "share", text: "Send to device…", icon: "send" });
         g.push(openG);
-        const sel = t.entries.filter(x => t.isSelected(x.path));
         const finish = () => {
             if (t !== win.tab)
                 return;
@@ -1121,7 +1281,30 @@ Rectangle {
                 if (list.length)
                     openG.splice(1, 0, { id: "openwith", text: "Open with", icon: "apps", apps: list });
                 win.itemPaths = ps;
-                finish();
+                // Windows programs: Run with ▸ the Protons, Wine, Bottles, then Wine's own tools
+                if (!ps.every(p => Fs.isWindows(p))) {
+                    finish();
+                    return;
+                }
+                Fs.request({ op: "runners" }, rr => {
+                    const rows = (rr.runners || []).slice().sort((a, b) => !!b.default - !!a.default).map(x => ({ id: "run:" + x.id, text: x.name, icon: x.id === "bottles" ? "wine_bar" : "play_arrow", note: x.default ? "Default" : "" }));
+                    const groups = [rows, [{ id: "wintool:winecfg", text: "Wine settings", icon: "settings" }, { id: "wintool:winetricks", text: "Winetricks", icon: "build" }]];
+                    const put = () => {
+                        if (rows.length)
+                            openG.splice(list.length ? 2 : 1, 0, { id: "runwith", text: "Run with", icon: "play_circle", items: groups });
+                        finish();
+                    };
+                    // one program: a shortcut in the app launcher (added, or taken out again)
+                    if (ps.length !== 1) {
+                        put();
+                        return;
+                    }
+                    Fs.request({ op: "shortcut", action: "state", path: ps[0] }, s => {
+                        groups.push([s.exists ? { id: "shortcut:remove", text: "Remove from launcher", icon: "remove_from_queue" }
+                                              : { id: "shortcut:add", text: "Add to launcher", icon: "add_to_queue" }]);
+                        put();
+                    });
+                });
             });
             return;
         }
@@ -1130,6 +1313,74 @@ Rectangle {
     }
     // the files the item menu's Open with acts on
     property var itemPaths: []
+    function _quickActionGroups(sel) {
+        if (MediaTools.canQuickImage(sel)) {
+            const groups = [];
+            const g1 = [];
+            if (MediaTools.hasMagick)
+                g1.push({ id: "qa:img_convert", text: "Convert image…", icon: "transform" });
+            if (MediaTools.hasRembg)
+                g1.push({ id: "qa:img_rmbg", text: "Remove background…", icon: "auto_awesome" });
+            if (g1.length)
+                groups.push(g1);
+            if (MediaTools.hasMagick) {
+                groups.push([
+                    { id: "qa:img_rot_left", text: "Rotate left", icon: "rotate_left" },
+                    { id: "qa:img_rot_right", text: "Rotate right", icon: "rotate_right" },
+                    { id: "qa:img_flip_h", text: "Flip horizontal", icon: "flip" },
+                    { id: "qa:img_flip_v", text: "Flip vertical", icon: "swap_horiz" }
+                ]);
+                groups.push([
+                    { id: "qa:img_optimize", text: "Optimize", icon: "compress" },
+                    { id: "qa:img_pdf", text: "Create PDF", icon: "picture_as_pdf" }
+                ]);
+            }
+            return groups;
+        }
+        if (MediaTools.canQuickVideo(sel)) {
+            return [
+                [
+                    { id: "qa:vid_convert", text: "Convert video…", icon: "movie" },
+                    { id: "qa:vid_trim", text: "Trim video…", icon: "content_cut" }
+                ],
+                [
+                    { id: "qa:vid_audio", text: "Extract audio (MP3)", icon: "music_note" },
+                    { id: "qa:vid_gif", text: "Make GIF…", icon: "gif" }
+                ]
+            ];
+        }
+        return [];
+    }
+    function runQuickAction(qaId, paths) {
+        const t = tab;
+        const ps = paths && paths.length ? paths : (win.itemPaths.length ? win.itemPaths : t.selectedPaths());
+        if (!ps.length)
+            return;
+        if (qaId === "img_rmbg")
+            removeBgCard.show(ps, t);
+        else if (qaId === "img_rot_left")
+            MediaTools.run("img_rotate", ps, { dir: "left" }, t);
+        else if (qaId === "img_rot_right")
+            MediaTools.run("img_rotate", ps, { dir: "right" }, t);
+        else if (qaId === "img_flip_h")
+            MediaTools.run("img_flip", ps, { axis: "horizontal" }, t);
+        else if (qaId === "img_flip_v")
+            MediaTools.run("img_flip", ps, { axis: "vertical" }, t);
+        else if (qaId === "img_optimize")
+            MediaTools.run("img_optimize", ps, {}, t);
+        else if (qaId === "img_pdf")
+            MediaTools.run("img_pdf", ps, {}, t);
+        else if (qaId === "vid_audio")
+            MediaTools.run("vid_audio", ps, { format: MediaTools.audioFormat }, t);
+        else if (qaId === "img_convert")
+            imageToolCard.show(ps, t);
+        else if (qaId === "vid_convert")
+            videoToolCard.show(ps, "convert", t);
+        else if (qaId === "vid_gif")
+            videoToolCard.show(ps, "gif", t);
+        else if (qaId === "vid_trim")
+            videoToolCard.show(ps, "trim", t);
+    }
     function _showMenu(groups, at, up) {
         // a menu already open closes first, then the new one grows from the new point
         itemMenu.open = false;
@@ -1169,6 +1420,12 @@ Rectangle {
             _showMenu(g, at, false);
             return;
         }
+        if (place.kind === "device") {
+            g.push([{ id: "place-newtab", text: "Open in new tab", icon: "tab" }]);
+            g.push([{ id: "place-forget", text: "Forget device", icon: "eject" }]);
+            _showMenu(g, at, false);
+            return;
+        }
         if (place.kind === "section") {
             const hidden = Places.prefs.hiddenPlaces || [];
             g.push(Places.builtins.map(b => ({ id: "show:" + b.path, text: b.name, icon: hidden.indexOf(b.path) < 0 ? "check_box" : "check_box_outline_blank" })));
@@ -1189,12 +1446,23 @@ Rectangle {
             Tags.toggle(t.entries.filter(x => t.isSelected(x.path)), id.slice(4));
         } else if (id.startsWith("app:")) {
             Ops.openWith(id.slice(4), win.itemPaths);
+        } else if (id.startsWith("run:")) {
+            win.itemPaths.forEach(p => Fs.runWindows(p, id.slice(4), ""));
+        } else if (id.startsWith("shortcut:")) {
+            Ops.shortcut(win.itemPaths[0], id.slice(9) === "add");
+        } else if (id.startsWith("wintool:")) {
+            // open winecfg/winetricks on this program's Proton prefix
+            Fs.runWindows(win.itemPaths[0] || "", "", id.slice(8));
+        } else if (id.startsWith("qa:")) {
+            win.runQuickAction(id.slice(3), win.itemPaths);
         } else if (id === "tags") {
             tagCard.show(t, t.selectedPaths(), itemMenu.at, itemMenu.up);
         } else if (id === "share") {
             shareCard.show(t.selectedPaths(), itemMenu.at, itemMenu.up);
         } else if (id === "place-tagrename") {
             side.renaming = _place.path;
+        } else if (id === "place-forget") {
+            Nearby.forget(_place.device);
         } else if (id === "place-tagdelete") {
             Tags.remove(_place.name);
         } else if (id.startsWith("tagcolor:")) {
@@ -1309,6 +1577,13 @@ Rectangle {
             }
             return;
         }
+        // Help cheat sheet is modal: Esc, F1 or ? closes it
+        if (helpSheet.shown) {
+            if (e.key === Qt.Key_Escape || e.key === Qt.Key_F1 || e.key === Qt.Key_Question)
+                helpSheet.close();
+            e.accepted = true;
+            return;
+        }
         // Get Info is modal: Esc or Ctrl+I closes it, the rest waits (its name field takes its own keys)
         if (info.shown) {
             if (e.key === Qt.Key_Escape || ctrl && e.key === Qt.Key_I)
@@ -1400,6 +1675,8 @@ Rectangle {
             t.openTerminal();
         else if ((ctrl && e.key === Qt.Key_R) || e.key === Qt.Key_F5)
             t.reload(false);
+        else if (e.key === Qt.Key_F1 || (e.key === Qt.Key_Question && !ctrl && !alt && typed.text === ""))
+            helpSheet.open();
         else if (e.key === Qt.Key_F2)
             t.startRename();
         else if (ctrl && e.key === Qt.Key_I)

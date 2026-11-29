@@ -20,6 +20,10 @@ QtObject {
     readonly property var springStandardSlowSpatial: springOf(300, 0.9)
     // A landing bounce (a card popping into place, a badge turning in): lively, overshoots a couple of times.
     readonly property var springLanding: ({ "spring": 3.4, "damping": 0.18 })
+    // The same landing bounce for Components/SpringValue (stiffness = spring / 0.016, ratio from damping):
+    // shape morphs kicked 0 -> 1 and feedback kicks springing back to rest.
+    readonly property real landingStiffness: 212
+    readonly property real landingRatio: 0.38
 
     // ---- Cubic-bezier equivalents of the springs (for timed/sequenced animations) ----
     readonly property var expressiveFastSpatial: [0.42, 1.67, 0.21, 0.90, 1, 1]

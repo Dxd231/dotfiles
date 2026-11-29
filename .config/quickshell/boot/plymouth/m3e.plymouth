@@ -1,0 +1,10 @@
+[Plymouth Theme]
+Name=m3e
+Description=M3 Expressive splash from the Quickshell shell: blurred wallpaper, contained loading indicator, flat progress bar
+ModuleName=script
+
+[script]
+ImageDir=/usr/share/plymouth/themes/m3e
+ScriptFile=/usr/share/plymouth/themes/m3e/m3e.script
+# the mkinitcpio hook copies this face into the initramfs as Plymouth.ttf (live message lines)
+Font=Google Sans Bold 20

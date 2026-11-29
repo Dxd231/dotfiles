@@ -1,8 +1,10 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import QtQuick.Layouts
 import Quickshell
 import Quickshell.Hyprland
 import Quickshell.Wayland
+import Quickshell.Widgets
 import qs
 import qs.Components
 import qs.Services
@@ -30,6 +32,37 @@ PanelWindow {
     readonly property int count: apps.length
     readonly property int index: count > 0 ? (((steps + offset) % count) + count) % count : 0
     readonly property var current: count > 0 ? apps[index] : null
+    readonly property var previewWin: {
+        if (!current || !current.wins || current.wins.length === 0)
+            return null;
+        const live = current.wins.find(t => t && t.address && !Desktop.isMinimized(t.address));
+        return live || current.wins[0];
+    }
+    readonly property bool previewAway: !!previewWin && Desktop.isMinimized(previewWin.address)
+    readonly property bool previewHidden: !!previewWin && Desktop.isHidden(previewWin.address)
+    readonly property string previewTitle: {
+        if (!current)
+            return "";
+        const t = previewWin ? dock.windowTitleOf(previewWin) : "";
+        return (t && t.length > 0) ? t : current.name;
+    }
+    readonly property var wsKanji: ["一", "二", "三", "四", "五", "六", "七", "八", "九", "十"]
+    readonly property string previewWsLabel: {
+        if (!previewWin)
+            return "";
+        if (previewHidden)
+            return "Hidden";
+        if (previewAway) {
+            const from = Desktop.minimizedFrom(previewWin.address);
+            return from > 0 ? ("Min · " + (wsKanji[from - 1] || String(from))) : "Minimized";
+        }
+        if (!previewWin.workspace)
+            return "";
+        const n = String(previewWin.workspace.name || previewWin.workspace.id || "");
+        if (n.startsWith("special:"))
+            return "S";
+        return wsKanji[Number(n) - 1] || n;
+    }
     property bool shown: false
     readonly property int holdMs: 120
 
@@ -215,113 +248,356 @@ PanelWindow {
     readonly property int tile: 96
     readonly property int pad: 12
     readonly property int gap: 4
+    readonly property int previewW: 440
+    readonly property int previewH: 276
+
+    SpringValue {
+        id: cardScaleS
+        target: win.shown ? 1 : 0.9
+        stiffness: win.shown ? 380 : 800
+        ratio: win.shown ? 0.8 : 0.6
+        epsilon: 0.002
+    }
+    SpringValue {
+        id: previewPopS
+        target: 1
+        stiffness: 700
+        ratio: 0.72
+        epsilon: 0.001
+    }
 
     Column {
         id: card
         anchors.centerIn: parent
-        spacing: 8
+        spacing: 12
         opacity: win.shown ? 1 : 0
         Behavior on opacity { Fade {} }
-        scale: win.shown ? 1 : 0.9
-        Behavior on scale { Spring { speed: win.shown ? "default" : "fast" } }
+        scale: cardScaleS.value
 
-        // the icon toolbar: a full-round pill that follows its content
-        Rectangle {
-            id: bar
+        // live window preview stage above the icon toolbar (fixed geometry so layout never shifts)
+        Item {
             anchors.horizontalCenter: parent.horizontalCenter
-            width: row.width + 2 * win.pad
-            height: win.tile + 2 * win.pad
-            radius: height / 2
-            color: Colors.surface_container_high
+            width: win.previewW
+            height: win.previewH
+            visible: win.count > 0
 
-            // the selection: a tonal shape that glides to the chosen app and changes shape on every step
-            MorphShape {
-                id: blob
-                readonly property var shapes: ["cookie9", "sunny", "cookie4", "softBurst"]
-                property int turn: 0
-                property bool springy: true
-                width: win.tile
-                height: win.tile
-                y: win.pad
-                x: win.pad + win.index * (win.tile + win.gap)
-                Behavior on x { enabled: win.shown; Spring {} }
-                shape: shapes[turn % shapes.length]
-                fromShape: shape
-                color: Colors.primary_container
-                Behavior on morph { enabled: blob.springy; Spring { speed: "default" } }
-                visible: win.count > 0
+            Elevation {
+                anchors.fill: previewCard
+                radius: previewCard.radius
+                level: 3
             }
-            Connections {
-                target: win
-                function onIndexChanged() {
-                    blob.fromShape = blob.shape;
-                    blob.turn += 1;
-                    blob.springy = false;
-                    blob.morph = 0;
-                    blob.springy = true;
-                    blob.morph = 1;
+
+            ClippingRectangle {
+                id: previewCard
+                anchors.fill: parent
+                radius: Motion.shapeExtraLarge
+                color: Colors.surface_container_highest
+
+                ScreencopyView {
+                    id: previewView
+                    anchors.fill: parent
+                    scale: previewPopS.value
+                    captureSource: win.shown && win.previewWin && !win.previewAway ? win.previewWin.wayland : null
+                    live: win.shown && !!win.previewWin && !win.previewAway
+                    paintCursor: false
+                    constraintSize: Qt.size(win.previewW * 2, win.previewH * 2)
                 }
-            }
 
-            Row {
-                id: row
-                x: win.pad
-                y: win.pad
-                spacing: win.gap
-                Repeater {
-                    model: win.apps
-                    delegate: Item {
-                        id: cell
-                        required property var modelData
-                        required property int index
-                        readonly property bool selected: index === win.index
-                        // every window parked: hidden or minimized
-                        readonly property bool away: modelData.wins.every(t => Desktop.isMinimized(t.address))
-                        width: win.tile
-                        height: win.tile
+                // fallback stage for minimized, hidden, or offscreen windows without a live frame
+                Column {
+                    anchors.centerIn: parent
+                    anchors.verticalCenterOffset: -20
+                    spacing: 10
+                    opacity: previewView.hasContent ? 0 : 1
+                    visible: opacity > 0
+                    Behavior on opacity { Fade {} }
 
-                        Appear { shown: win.shown; delay: Math.min(cell.index, 8) * 22; from: 0.7 }
+                    ShapeBadge {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        width: 84
+                        height: 84
+                        shapeRest: "cookie9"
+                        calmRest: false
+                        color: Colors.secondary_container
+                        scale: previewPopS.value
 
                         Image {
                             anchors.centerIn: parent
-                            anchors.verticalCenterOffset: -4
-                            width: 56
-                            height: 56
-                            sourceSize: Qt.size(112, 112)
-                            source: cell.modelData.icon
+                            width: 48
+                            height: 48
+                            sourceSize: Qt.size(96, 96)
+                            fillMode: Image.PreserveAspectFit
+                            source: win.current ? win.current.icon : ""
                             smooth: true
-                            opacity: cell.away ? 0.45 : 1
-                            Behavior on opacity { Fade {} }
-                            scale: cell.selected ? 1.1 : 1
-                            Behavior on scale { Spring {} }
+                        }
+                    }
+
+                    Rectangle {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        visible: win.previewAway
+                        width: awayLbl.implicitWidth + 20
+                        height: 24
+                        radius: Motion.shapeFull
+                        color: Colors.surface_container_high
+
+                        StyledText {
+                            id: awayLbl
+                            anchors.centerIn: parent
+                            role: "labelSmall"
+                            emphasized: true
+                            color: Colors.on_surface_variant
+                            text: win.previewHidden ? "Hidden" : "Minimized"
+                        }
+                    }
+                }
+
+                // flat bottom scrim title bar (zero gradient)
+                Rectangle {
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.bottom: parent.bottom
+                    height: 48
+                    color: Qt.alpha(Colors.surface_container_lowest, 0.88)
+
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 12
+                        anchors.rightMargin: 12
+                        spacing: 10
+
+                        ShapeBadge {
+                            Layout.preferredWidth: 28
+                            Layout.preferredHeight: 28
+                            shapeRest: "cookie9"
+                            calmRest: false
+                            color: Colors.primary_container
+
+                            Image {
+                                anchors.centerIn: parent
+                                width: 16
+                                height: 16
+                                sourceSize: Qt.size(32, 32)
+                                fillMode: Image.PreserveAspectFit
+                                source: win.current ? win.current.icon : ""
+                                smooth: true
+                            }
                         }
 
-                        // one dot per window (up to three), faint for a parked one
-                        Row {
-                            anchors.horizontalCenter: parent.horizontalCenter
-                            anchors.bottom: parent.bottom
-                            anchors.bottomMargin: 10
-                            spacing: 3
-                            Repeater {
-                                model: cell.modelData.wins.slice(0, 3)
-                                delegate: Rectangle {
-                                    required property var modelData
-                                    width: 4
-                                    height: 4
-                                    radius: 2
-                                    color: cell.selected ? Colors.on_primary_container : Colors.on_surface_variant
-                                    opacity: Desktop.isMinimized(modelData?.address) ? 0.38 : 1
-                                    Behavior on opacity { Fade {} }
-                                    Behavior on color { ColorFade {} }
+                        SwapText {
+                            Layout.fillWidth: true
+                            role: "titleSmall"
+                            emphasized: true
+                            jp: true
+                            color: Colors.on_surface
+                            elide: Text.ElideRight
+                            value: win.previewTitle
+                        }
+
+                        Rectangle {
+                            visible: !!win.current && win.current.wins.length > 1
+                            Layout.preferredWidth: winCountRow.implicitWidth + 14
+                            Layout.preferredHeight: 24
+                            radius: Motion.shapeFull
+                            color: Colors.secondary_container
+
+                            Row {
+                                id: winCountRow
+                                anchors.centerIn: parent
+                                spacing: 4
+
+                                Icon {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    name: "filter_none"
+                                    size: 13
+                                    color: Colors.on_secondary_container
+                                }
+                                StyledText {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    role: "labelSmall"
+                                    emphasized: true
+                                    color: Colors.on_secondary_container
+                                    text: win.current ? String(win.current.wins.length) : ""
                                 }
                             }
                         }
 
-                        MouseArea {
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            onEntered: win.pick(cell.index)
-                            onClicked: win.choose(cell.index)
+                        Rectangle {
+                            visible: win.previewWsLabel.length > 0
+                            Layout.preferredWidth: wsLbl.implicitWidth + 16
+                            Layout.preferredHeight: 24
+                            radius: Motion.shapeFull
+                            color: win.previewAway ? Colors.surface_container_high : Colors.tertiary_container
+
+                            StyledText {
+                                id: wsLbl
+                                anchors.centerIn: parent
+                                role: "labelSmall"
+                                emphasized: true
+                                jp: true
+                                color: win.previewAway ? Colors.on_surface_variant : Colors.on_tertiary_container
+                                text: win.previewWsLabel
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // the icon toolbar: a full-round pill that follows its content
+        Item {
+            anchors.horizontalCenter: parent.horizontalCenter
+            width: bar.width
+            height: bar.height
+
+            Elevation {
+                anchors.fill: bar
+                radius: bar.radius
+                level: 3
+            }
+            Rectangle {
+                id: bar
+                width: row.width + 2 * win.pad
+                height: win.tile + 2 * win.pad
+                radius: height / 2
+                color: Colors.surface_container_high
+
+                SpringValue {
+                    id: blobXS
+                    target: win.pad + win.index * (win.tile + win.gap)
+                    instant: !win.shown
+                    stiffness: 800
+                    ratio: 0.6
+                }
+                SpringValue {
+                    id: blobMorphS
+                    target: 1
+                    stiffness: 380
+                    ratio: 0.8
+                    epsilon: 0.002
+                }
+                SpringValue {
+                    id: blobScaleS
+                    target: 1
+                    stiffness: 700
+                    ratio: 0.6
+                    epsilon: 0.002
+                }
+                SpringValue {
+                    id: blobRotS
+                    target: blob.turn * 15
+                    instant: !win.shown
+                    stiffness: 380
+                    ratio: 0.8
+                    epsilon: 0.1
+                }
+
+                // the selection: a tonal shape that glides to the chosen app and morphs/rotates on every step
+                MorphShape {
+                    id: blob
+                    readonly property var shapes: ["cookie9", "sunny", "cookie4", "softBurst"]
+                    property int turn: 0
+                    width: win.tile
+                    height: win.tile
+                    y: win.pad
+                    x: blobXS.value
+                    scale: blobScaleS.value
+                    rotation: blobRotS.value
+                    shape: shapes[turn % shapes.length]
+                    fromShape: shape
+                    color: Colors.primary_container
+                    morph: blobMorphS.value
+                    visible: win.count > 0
+                }
+                Connections {
+                    target: win
+                    function onIndexChanged() {
+                        blob.fromShape = blob.shape;
+                        blob.turn += 1;
+                        blobMorphS.jump(0);
+                        blobMorphS.target = 1;
+                        blobScaleS.jump(0.88);
+                        blobScaleS.target = 1;
+                        previewPopS.jump(0.96);
+                        previewPopS.target = 1;
+                        if (win.shown)
+                            UiCues.play("tap");
+                    }
+                }
+
+                Row {
+                    id: row
+                    x: win.pad
+                    y: win.pad
+                    spacing: win.gap
+                    Repeater {
+                        model: win.apps
+                        delegate: Item {
+                            id: cell
+                            required property var modelData
+                            required property int index
+                            readonly property bool selected: index === win.index
+                            // every window parked: hidden or minimized
+                            readonly property bool away: modelData.wins.every(t => Desktop.isMinimized(t.address))
+                            width: win.tile
+                            height: win.tile
+
+                            Appear { shown: win.shown; delay: Math.min(cell.index, 8) * 22; from: 0.7; frameSpring: true }
+
+                            SpringValue {
+                                id: iconScaleS
+                                target: cell.selected ? 1.14 : 0.94
+                                stiffness: 800
+                                ratio: 0.6
+                                epsilon: 0.002
+                            }
+                            Image {
+                                anchors.centerIn: parent
+                                anchors.verticalCenterOffset: -4
+                                width: 56
+                                height: 56
+                                sourceSize: Qt.size(112, 112)
+                                source: cell.modelData.icon
+                                smooth: true
+                                opacity: cell.away ? (cell.selected ? 0.72 : 0.36) : (cell.selected ? 1 : 0.62)
+                                Behavior on opacity { Fade {} }
+                                scale: iconScaleS.value
+                            }
+
+                            // one dot per window (up to three), active pill flourish on focused app
+                            Row {
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                anchors.bottom: parent.bottom
+                                anchors.bottomMargin: 10
+                                spacing: 3
+                                Repeater {
+                                    model: cell.modelData.wins.slice(0, 3)
+                                    delegate: Rectangle {
+                                        id: dot
+                                        required property var modelData
+                                        required property int index
+                                        SpringValue {
+                                            id: dotWS
+                                            target: (cell.selected && dot.index === 0) ? 14 : 4
+                                            stiffness: 700
+                                            ratio: 0.7
+                                        }
+                                        width: dotWS.value
+                                        height: 4
+                                        radius: Motion.shapeFull
+                                        color: cell.selected ? Colors.on_primary_container : Colors.on_surface_variant
+                                        opacity: Desktop.isMinimized(modelData?.address) ? 0.38 : 1
+                                        Behavior on opacity { Fade {} }
+                                        Behavior on color { ColorFade {} }
+                                    }
+                                }
+                            }
+
+                            MouseArea {
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                onEntered: win.pick(cell.index)
+                                onClicked: win.choose(cell.index)
+                            }
                         }
                     }
                 }
@@ -329,36 +605,56 @@ PanelWindow {
         }
 
         // the chosen app's name, and the keys that act on it
-        Rectangle {
+        Item {
             anchors.horizontalCenter: parent.horizontalCenter
-            width: info.width + 2 * 20
-            height: 44
-            radius: height / 2
-            color: Colors.surface_container_high
-            Behavior on width { Spring { speed: "fast" } }
+            width: infoPill.width
+            height: infoPill.height
 
-            Row {
-                id: info
-                anchors.centerIn: parent
-                spacing: 16
+            Elevation {
+                anchors.fill: infoPill
+                radius: infoPill.radius
+                level: 2
+            }
+            SpringValue {
+                id: infoWS
+                target: info.implicitWidth + 40
+                stiffness: 800
+                ratio: 0.6
+            }
+            Rectangle {
+                id: infoPill
+                width: infoWS.value
+                height: 42
+                radius: height / 2
+                color: Colors.surface_container_high
+                clip: true
 
-                SwapText {
-                    anchors.verticalCenter: parent.verticalCenter
-                    role: "titleSmall"
-                    emphasized: true
-                    value: win.current ? win.current.name : ""
-                }
                 Row {
+                    id: info
+                    anchors.left: parent.left
+                    anchors.leftMargin: 20
                     anchors.verticalCenter: parent.verticalCenter
-                    spacing: 6
-                    KeyCap { anchors.verticalCenter: parent.verticalCenter; text: "↓" }
-                    StyledText { anchors.verticalCenter: parent.verticalCenter; role: "labelMedium"; color: Colors.on_surface_variant; text: "Windows" }
-                    Item { width: 6; height: 1 }
-                    KeyCap { anchors.verticalCenter: parent.verticalCenter; text: "Q" }
-                    StyledText { anchors.verticalCenter: parent.verticalCenter; role: "labelMedium"; color: Colors.on_surface_variant; text: "Quit" }
-                    Item { width: 6; height: 1 }
-                    KeyCap { anchors.verticalCenter: parent.verticalCenter; text: "H" }
-                    StyledText { anchors.verticalCenter: parent.verticalCenter; role: "labelMedium"; color: Colors.on_surface_variant; text: "Hide" }
+                    spacing: 16
+
+                    SwapText {
+                        anchors.verticalCenter: parent.verticalCenter
+                        role: "titleSmall"
+                        emphasized: true
+                        jp: true
+                        value: win.current ? win.current.name : ""
+                    }
+                    Row {
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: 6
+                        KeyCap { anchors.verticalCenter: parent.verticalCenter; text: "↓" }
+                        StyledText { anchors.verticalCenter: parent.verticalCenter; role: "labelMedium"; color: Colors.on_surface_variant; text: "Windows" }
+                        Item { width: 6; height: 1 }
+                        KeyCap { anchors.verticalCenter: parent.verticalCenter; text: "Q" }
+                        StyledText { anchors.verticalCenter: parent.verticalCenter; role: "labelMedium"; color: Colors.on_surface_variant; text: "Quit" }
+                        Item { width: 6; height: 1 }
+                        KeyCap { anchors.verticalCenter: parent.verticalCenter; text: "H" }
+                        StyledText { anchors.verticalCenter: parent.verticalCenter; role: "labelMedium"; color: Colors.on_surface_variant; text: "Hide" }
+                    }
                 }
             }
         }

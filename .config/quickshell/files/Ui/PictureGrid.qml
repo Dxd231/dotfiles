@@ -1,4 +1,5 @@
 import QtQuick
+import Quickshell
 import qs
 import qs.Components
 import qs.Services
@@ -48,7 +49,52 @@ Item {
         }
         return 1;
     }
+    readonly property bool live: shown
+
+    // A new listing's rows come in a few a frame, fading and rising into place (the views on Tab's model get
+    // the same through its feed): every row built at once took over 100 ms. The rows are indices in a
+    // ScriptModel, so a relayout that keeps the count changes nothing and a longer one only appends.
+    property int _rowsIn: 0
+    property bool rowsFeeding: false
+    ScriptModel {
+        id: rowModel
+        values: {
+            const n = root.rowsFeeding ? Math.min(root.rows.length, root._rowsIn) : root.rows.length;
+            const out = new Array(n);
+            for (let i = 0; i < n; i++)
+                out[i] = i;
+            return out;
+        }
+    }
+    FrameAnimation {
+        running: root.rowsFeeding
+        // a long frame: one row next, else two
+        onTriggered: {
+            root._rowsIn += frameTime > 0.014 ? 1 : 2;
+            if (root._rowsIn >= root.rows.length)
+                root.rowsFeeding = false;
+        }
+    }
+    Connections {
+        target: root.tab
+        function onListed(travel) {
+            if (!root.live || root.rows.length <= 1)
+                return;
+            root._rowsIn = 1;
+            root.rowsFeeding = true;
+        }
+    }
+    onLiveChanged: relayout()
     function relayout() {
+        // hidden: no rows, so no tiles get built on every folder change
+        if (!live) {
+            if (rows.length) {
+                rects = [];
+                rows = [];
+                contentH = 0;
+            }
+            return;
+        }
         const es = tab.entries, W = Math.max(120, list.width - 2 * pad);
         const target = Math.max(150, Math.min(250, W / 4));
         const rs = new Array(es.length), rw = [];
@@ -84,9 +130,10 @@ Item {
     onWidthChanged: _soon.restart()
     Connections {
         target: root.tab
+        // at the end of the change: a new folder's listing lands before its layout is picked, and leaving the
+        // pictures for another layout used to build rows of the new folder's files here, never shown
         function onEntriesChanged() {
-            root.relayout();
-            root._ask();
+            Qt.callLater(root._entriesChanged);
         }
     }
     Connections {
@@ -99,6 +146,10 @@ Item {
         onTriggered: root.relayout()
     }
     onShownChanged: if (shown) _ask()
+    function _entriesChanged() {
+        relayout();
+        _ask();
+    }
     function _ask() {
         if (shown)
             Media.wantDims(tab.entries);
@@ -201,7 +252,7 @@ Item {
     ListView {
         id: list
         anchors.fill: parent
-        model: root.rows.length
+        model: rowModel
         spacing: root.gap
         topMargin: 4
         bottomMargin: 96
@@ -294,8 +345,8 @@ Item {
             y: band.area.y
             width: band.area.width
             height: band.area.height
-            radius: Motion.shapeSmall
-            color: Qt.alpha(Colors.primary, 0.16)
+            radius: Motion.shapeMedium
+            color: Qt.alpha(Colors.primary, 0.22)
             opacity: band.dragging ? 1 : 0
             visible: opacity > 0.01
             Behavior on opacity { Fade {} }
@@ -307,6 +358,20 @@ Item {
             readonly property var row: root.rows[index] || { y: 0, h: 0, from: 0, to: -1 }
             width: list.width
             height: row.h
+            property real _in: 1
+            opacity: _in
+            transform: Translate { y: (1 - rowItem._in) * 16 }
+            NumberAnimation {
+                id: arrive
+                target: rowItem
+                property: "_in"
+                from: 0
+                to: 1
+                duration: Motion.medium2
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: Motion.emphasizedDecelerate
+            }
+            Component.onCompleted: if (root.rowsFeeding) arrive.restart()
             Repeater {
                 model: Math.max(0, rowItem.row.to - rowItem.row.from + 1)
                 delegate: PicTile {
@@ -344,6 +409,11 @@ Item {
                 }
             }
         }
+    }
+
+    ScrollBar {
+        view: list
+        bottomInset: 16
     }
 
     // select every tile the band touches (on top of what was there when it started, with Ctrl/Shift)

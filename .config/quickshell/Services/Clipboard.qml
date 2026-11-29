@@ -17,6 +17,8 @@ Singleton {
 
     // set by shell.qml: the "Copied to clipboard" snackbar
     property var toast: null
+    // emitted by ClipboardManagerView's switcher pill; Modules/AppLauncher listens and opens itself
+    signal switchToLauncher()
 
     readonly property string cacheDir: Paths.cache + "/clipboard"
     readonly property string pinDir: Paths.state + "/clipboard"
@@ -24,6 +26,7 @@ Singleton {
     // ---- history
     property var entries: []
     property bool loaded: false
+    property string _lastRawList: ""
     // ids already seen, to tell a fresh copy from a re-list
     property var _known: ({})
     property bool _baseline: false
@@ -183,12 +186,91 @@ Singleton {
             return Qt.rgba(+m[2] / 255, +m[3] / 255, +m[4] / 255, a);
         return Qt.hsla((+m[2] % 360) / 360, +m[3] / 100, +m[4] / 100, a);
     }
+    // formatted representations of a CSS colour string for the cinema swatch preview
+    function colorFormats(s) {
+        const c = Qt.color(svc.colorOf(s));
+        if (!c || Qt.colorEqual(c, "transparent"))
+            return { hex: String(s || "").trim(), rgb: "", hsl: "", light: true };
+        const r = Math.round(c.r * 255), g = Math.round(c.g * 255), b = Math.round(c.b * 255);
+        const h2 = n => n.toString(16).padStart(2, "0").toUpperCase();
+        const hex = "#" + h2(r) + h2(g) + h2(b);
+        const hue = c.hslHue < 0 ? 0 : Math.round(c.hslHue * 360);
+        const sat = Math.round(c.hslSaturation * 100);
+        const lig = Math.round(c.hslLightness * 100);
+        // relative luminance for crisp contrast on the swatch
+        const lum = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+        return {
+            hex: hex,
+            rgb: "rgb(" + r + ", " + g + ", " + b + ")",
+            hsl: "hsl(" + hue + "°, " + sat + "%, " + lig + "%)",
+            light: lum > 0.55
+        };
+    }
     function uriDecode(s) {
         try {
             return decodeURIComponent(s);
         } catch (err) {
             return s;
         }
+    }
+
+    // ---- text analysis & shared filtering / per-filter counts
+    function textStats(text) {
+        const s = String(text || "");
+        const trimmed = s.trim();
+        const chars = trimmed.length;
+        const words = trimmed === "" ? 0 : trimmed.split(/\s+/).length;
+        const lines = trimmed === "" ? 0 : s.replace(/\r\n/g, "\n").split("\n").length;
+        const isCode = /\n[ \t]{2,}\S|[{};]\s*\n|^\s*(import|def|function|const|let|class|#include|fn|pub|use)\b/m.test(s);
+        const isShort = chars > 0 && chars <= 140 && lines <= 3 && !isCode;
+        return { chars: chars, words: words, lines: lines, isShort: isShort, isCode: isCode };
+    }
+    function inFilter(e, filterKey) {
+        if (!e)
+            return false;
+        switch (filterKey) {
+        case "text":
+            return e.kind === "text" || e.kind === "color" || e.kind === "binary";
+        case "link":
+            return e.kind === "link";
+        case "image":
+            return e.kind === "image" || !!e.picture;
+        case "video":
+            return e.kind === "video" || e.kind === "file";
+        }
+        return true;
+    }
+    function matches(e, tokens) {
+        if (!e)
+            return false;
+        if (!tokens || tokens.length === 0)
+            return true;
+        const hay = [e.preview, e.name || "", e.kind, e.kind === "image" ? "image picture " + e.w + "x" + e.h : ""].join(" ").toLowerCase();
+        return tokens.every(t => hay.includes(t));
+    }
+    function countsFor(query) {
+        const tokens = String(query || "").trim().toLowerCase().split(/\s+/).filter(t => t.length > 0);
+        const pinned = new Set(svc.pins.map(p => p.kind + "\n" + p.preview));
+        const counts = { all: 0, text: 0, link: 0, image: 0, video: 0 };
+        const tally = e => {
+            if (!svc.matches(e, tokens))
+                return;
+            counts.all++;
+            if (svc.inFilter(e, "text"))
+                counts.text++;
+            if (svc.inFilter(e, "link"))
+                counts.link++;
+            if (svc.inFilter(e, "image"))
+                counts.image++;
+            if (svc.inFilter(e, "video"))
+                counts.video++;
+        };
+        for (const p of svc.pins)
+            tally(p);
+        for (const e of svc.entries)
+            if (!pinned.has(e.kind + "\n" + e.preview))
+                tally(e);
+        return counts;
     }
 
     function refresh() {
@@ -203,7 +285,13 @@ Singleton {
         }
     }
     function listed(text) {
-        const parsed = String(text).split("\n").filter(l => l.length > 0).map(svc.parse).filter(e => e !== null);
+        const rawText = String(text);
+        if (svc.loaded && rawText === svc._lastRawList && svc.pendingDeletes.length === 0 && !deleteProc.running) {
+            svc.removing = ({});
+            return;
+        }
+        svc._lastRawList = rawText;
+        const parsed = rawText.split("\n").filter(l => l.length > 0).map(svc.parse).filter(e => e !== null);
 
         // first-seen times; ids that left the history drop out of the file
         const old = times.timestamps || {};
@@ -404,6 +492,52 @@ Singleton {
         Quickshell.execDetached(["sh", "-c", script, "sh", e.pinned ? e.file : e.id]);
         if (!paste && svc.toast)
             svc.toast.showToast(e.kind === "video" ? "Video copied" : e.kind === "file" ? "File copied" : e.kind === "image" ? "Image copied" : "Copied to clipboard");
+    }
+    function copyText(text, label) {
+        const s = String(text ?? "");
+        if (s === "")
+            return;
+        svc._selfCopyAt = Date.now();
+        Quickshell.execDetached(["wl-copy", "-t", "text/plain;charset=utf-8", "--", s]);
+        if (svc.toast)
+            svc.toast.showToast((label || "Text") + " copied");
+    }
+
+    // ---- edit image in Satty (copies the edited result back to the clipboard)
+    function canEdit(e) {
+        if (!e)
+            return false;
+        if (e.kind === "image")
+            return e.pinned ? !!e.file : !!e.id;
+        if (e.kind === "file" && e.picture) {
+            const f = svc.factsFor(e);
+            return !!f && f.exists !== false && !!f.path;
+        }
+        return false;
+    }
+    function edit(e) {
+        if (!svc.canEdit(e))
+            return;
+        const sattyArgs = ["--early-exit", "--copy-command", "wl-copy", "--actions-on-enter", "save-to-clipboard", "--actions-on-enter", "exit"];
+        let path = "";
+        if (e.kind === "image") {
+            if (e.pinned)
+                path = e.file;
+            else if (svc.media[e.id] && svc.media[e.id].file)
+                path = svc.media[e.id].file;
+        } else {
+            const f = svc.factsFor(e);
+            path = f ? f.path : "";
+        }
+        if (path) {
+            Quickshell.execDetached(["satty", "--filename", path].concat(sattyArgs));
+        } else {
+            Quickshell.execDetached([
+                "sh", "-c",
+                'cliphist decode "$1" | satty --filename - --early-exit --copy-command wl-copy --actions-on-enter save-to-clipboard --actions-on-enter exit',
+                "sh", e.id
+            ]);
+        }
     }
 
     // ---- pins

@@ -3,7 +3,7 @@ import qs
 import qs.Components
 import qs.Services
 
-// Where you are, as breadcrumb chips with chevrons (M3 has no breadcrumb; docs/m3e.md "Breadcrumbs"): a
+// Where you are, as breadcrumb chips with chevrons (M3 has no breadcrumb; docs/m3e/components.md "Breadcrumbs"): a
 // folder under home starts at a Home chip, the current folder is in `primary`. Clicking a chip goes there;
 // clicking the empty part or Ctrl+L turns the bar into a field to type a path (Finder's Go to Folder).
 Item {
@@ -27,7 +27,7 @@ Item {
             const c = it.chip;
             const p = mapToItem(c, x, y);
             if (p.x >= 0 && p.y >= 0 && p.x < c.width && p.y < c.height)
-                return { key: "crumb:" + it.modelData.path, path: it.modelData.path, label: it.modelData.icon === "computer" ? "Computer" : it.modelData.label,
+                return { key: "crumb:" + it.modelData.path, path: it.modelData.path, label: it.modelData.path === "/" ? "Computer" : it.modelData.label,
                          spring: !it.last, here: it.last };
         }
         return null;
@@ -40,6 +40,10 @@ Item {
         const out = [];
         if (tab.isRecents)
             return [{ label: "Recents", path: p, icon: "schedule" }];
+        if (tab.isDevice) {
+            const d = Nearby.known.find(x => x.fingerprint === tab.deviceFp) || Nearby.devices.find(x => x.fingerprint === tab.deviceFp);
+            return [{ label: tab.deviceName, path: p, icon: Nearby.iconOf(d ? d.deviceType : "") }];
+        }
         if (tab.isTag)
             return [{ label: tab.tagName, path: p, icon: "label", tint: Tags.colorOf(tab.tagName) }];
         let base, rest;
@@ -118,7 +122,7 @@ Item {
         Row {
             id: chips
             height: parent.height
-            spacing: 0
+            spacing: 2
             Repeater {
                 id: crumbsRep
                 model: bar.crumbs
@@ -130,7 +134,7 @@ Item {
                     readonly property alias chip: chip
                     readonly property bool dropping: bar.dropKey === "crumb:" + modelData.path
                     height: chips.height
-                    spacing: 0
+                    spacing: 2
                     Icon {
                         visible: crumb.index > 0
                         anchors.verticalCenter: parent.verticalCenter
@@ -143,7 +147,9 @@ Item {
                         anchors.verticalCenter: parent.verticalCenter
                         height: 32
                         width: inner.implicitWidth + 24
-                        contentColor: crumb.dropping ? Colors.on_primary_container : crumb.last ? Colors.primary : Colors.on_surface_variant
+                        restRadius: height / 2
+                        color: crumb.last ? Colors.primary_container : Colors.surface_container_high
+                        contentColor: crumb.dropping || crumb.last ? Colors.on_primary_container : Colors.on_surface_variant
                         // a drag over this chip: a primary_container fill swells in (Appear owns the chip's own scale)
                         Rectangle {
                             anchors.fill: parent
@@ -179,7 +185,7 @@ Item {
                                 anchors.verticalCenter: parent.verticalCenter
                                 role: "labelLarge"
                                 emphasized: crumb.last
-                                text: crumb.modelData.icon === "computer" ? "Computer" : crumb.modelData.label
+                                text: crumb.modelData.path === "/" ? "Computer" : crumb.modelData.label
                                 color: chip.contentColor
                             }
                         }

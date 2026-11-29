@@ -6,16 +6,17 @@ import qs
 import qs.Components
 import qs.Services
 
-// M3 snackbar: inverse-surface, 4px corners, 48px single line, level 3.
+// M3 Expressive snackbar built on ExpressiveToast: inverse-surface full pill, level 3 elevation,
+// morphing check ShapeBadge, optional inverse action button, swipe-to-dismiss, and UiCues feedback.
 // Bottom-left so it never covers the dock.
 Scope {
     id: toast
 
     property string message: "Copied to clipboard"
     property bool shown: false
-    // flips on every copy so the badge morphs each time, and kicks the bar when one lands while it shows
+    // flips on every copy so the badge morphs each time
     property bool tick: false
-    // an optional text button on the right (e.g. Undo); `action` runs when it is pressed
+    // an optional action button on the right (e.g. Undo); `action` runs when pressed
     property string actionText: ""
     property var action: null
 
@@ -25,20 +26,10 @@ Scope {
         action = callback || null;
         hideTimer.interval = holdMs > 0 ? holdMs : actionText !== "" ? 4500 : 2000;
         if (shown)
-            bar.pulse = 1;
+            et.pulse();
         shown = true;
         tick = !tick;
-        badge.badgeScale = 1.3;
-        badgeBack.restart();
         hideTimer.restart();
-    }
-    Timer {
-        id: badgeBack
-        interval: 110
-        onTriggered: {
-            badge.badgeScale = 1;
-            bar.pulse = 0;
-        }
     }
 
     Timer {
@@ -53,105 +44,54 @@ Scope {
         anchors.bottom: true
         anchors.left: true
         // above the pinned dock (it claims no exclusive zone)
-        margins.bottom: 24 + Desktop.dockReserve
-        margins.left: 24
+        margins.bottom: 12 + Desktop.dockReserve
+        margins.left: 8
         exclusiveZone: 0
-        visible: toast.shown || bar.opacity > 0
-        implicitWidth: 560 + 16 + 16 // the widest the bar gets plus headroom: its width springs, the window does not
-        implicitHeight: 48 + 16
+        visible: et.visibleOnScreen
+        implicitWidth: 560 + 48
+        implicitHeight: 48 + 36
         color: "transparent"
-        // click-through, except over the bar while it carries a button
+        // click-through when bare; interactive (button + swipe-to-dismiss) when carrying an action
         mask: toast.actionText !== "" ? actionRegion : emptyRegion
         Region { id: emptyRegion }
-        Region { id: actionRegion; item: bar }
+        Region { id: actionRegion; item: et.surfaceItem }
 
-        Elevation {
-            anchors.fill: bar
-            radius: bar.radius
-            level: 3
-            opacity: bar.opacity
-            scale: bar.scale
-            transform: Translate { y: bar.rise }
-        }
-
-        Rectangle {
-            id: bar
-            x: 8
-            y: 8
-            property real _w: Math.max(288, Math.min(560, row.implicitWidth + 32))
-            Behavior on _w { Spring { speed: "fast" } }
-            width: Math.max(0, _w)
-            height: 48
-            radius: Motion.shapeExtraSmall
-            color: Colors.inverse_surface
-            // rises from below the edge on a spring; a repeat copy pulses it
-            property real pulse: 0
-            property real rise: toast.shown ? 0 : 28
-            Behavior on pulse { Spring { speed: "fast" } }
-            opacity: toast.shown ? 1 : 0
-            transformOrigin: Item.Bottom
-            scale: (toast.shown ? 1 : 0.85) * (1 + 0.04 * pulse)
-            Behavior on opacity { Fade { speed: "default" } }
-            Behavior on scale { Spring { speed: "default" } }
-            Behavior on rise { Spring { speed: "default" } }
-            transform: Translate { y: bar.rise }
-
-            Row {
-                id: row
-                anchors.verticalCenter: parent.verticalCenter
-                x: 8
-                spacing: 12
-                // the check sits on a shape that morphs and pops on every copy
-                ShapeBadge {
-                    id: badge
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: 32
-                    height: 32
-                    shapeRest: "cookie4"
-                    shapeActive: "clover4"
-                    active: toast.tick
-                    color: Colors.inverse_primary
-                    Icon {
-                        anchors.centerIn: parent
-                        name: "check"
-                        size: 20
-                        color: Colors.inverse_surface
-                    }
-                }
-                SwapText {
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: Math.min(implicitWidth, toast.actionText !== "" ? 360 : 480)
-                    role: "bodyMedium"
-                    color: Colors.inverse_on_surface
-                    elide: Text.ElideRight
-                    value: toast.message
-                }
-                Clickable {
-                    opacity: toast.actionText !== "" ? 1 : 0
-                    visible: opacity > 0
-                    Behavior on opacity { Fade {} }
-                    anchors.verticalCenter: parent.verticalCenter
-                    height: 32
-                    width: actionLabel.implicitWidth + 24
-                    restRadius: height / 2
-                    pressedRadius: Motion.shapeSmall
-                    contentColor: Colors.inverse_primary
-                    onClicked: {
-                        const cb = toast.action;
-                        toast.action = null;
-                        toast.shown = false;
-                        if (cb)
-                            cb();
-                    }
-                    StyledText {
-                        id: actionLabel
-                        anchors.centerIn: parent
-                        role: "labelLarge"
-                        emphasized: true
-                        color: Colors.inverse_primary
-                        text: toast.actionText
-                    }
-                }
+        ExpressiveToast {
+            id: et
+            x: 16
+            y: 12
+            shown: toast.shown
+            compact: true
+            pillHeight: 48
+            badgeSize: 32
+            minCardWidth: 264
+            maxCardWidth: 540
+            containerColor: Colors.inverse_surface
+            contentColor: Colors.inverse_on_surface
+            badgeColor: Colors.inverse_primary
+            badgeIconColor: Colors.inverse_surface
+            icon: "check"
+            shapeRest: "cookie4"
+            shapeActive: "clover4"
+            badgeActive: toast.tick
+            title: toast.message
+            titleEmphasized: false
+            actionLabel: toast.actionText
+            actionStyle: "inverse"
+            swipeable: toast.actionText !== ""
+            riseFrom: 20
+            onActionClicked: {
+                const cb = toast.action;
+                toast.action = null;
+                hideTimer.stop();
+                toast.shown = false;
+                if (cb)
+                    cb();
+            }
+            onDismissed: {
+                hideTimer.stop();
+                toast.action = null;
+                toast.shown = false;
             }
         }
     }

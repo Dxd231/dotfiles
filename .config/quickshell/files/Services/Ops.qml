@@ -35,8 +35,9 @@ Singleton {
     property int _seq: 0
     property int _job: 0
 
-    function say(text, entry) {
-        snack = { text: text, action: entry ? "Undo" : "", entry: entry || null, seq: ++_seq };
+    // `act`: a button other than Undo, { label, run, sticky } (sticky: stays until replaced)
+    function say(text, entry, act) {
+        snack = { text: text, action: entry ? "Undo" : act ? act.label : "", entry: entry || null, act: act || null, seq: ++_seq };
     }
     function dismiss() {
         snack = null;
@@ -184,6 +185,59 @@ Singleton {
     }
     function duplicate(paths, done) {
         transfer("copy", { items: paths.map(p => ({ from: p, to: p })) }, done, { verb: "Duplicated" });
+    }
+    // ---- media quick actions (helper tools.rs): image convert/rmbg/rotate/flip/optimize/pdf, video convert/audio/gif/trim.
+    // Undo moves outputs to Trash and restores any replaced originals.
+    function mediaTool(action, paths, opts, done) {
+        if (!paths || !paths.length)
+            return 0;
+        const job = ++_job;
+        const j = Object.assign({}, jobs);
+        j[job] = { job: job, mode: action, done: 0, total: 0, index: 0, count: paths.length, name: _name(paths[0]) };
+        jobs = j;
+        Fs.request({ op: "tools", job: job, action: action, paths: paths, opts: opts || {} }, r => {
+            const left = Object.assign({}, jobs);
+            delete left[job];
+            jobs = left;
+            const made = r.done || [];
+            const rep = r.replaced || [];
+            if (made.length) {
+                const to = made.map(d => _name(d.to));
+                const one = "“" + to[0] + "”";
+                const n = made.length;
+                let label;
+                if (action === "img_pdf")
+                    label = "Created " + one;
+                else if (action === "img_rmbg")
+                    label = n === 1 ? "Removed background → " + one : "Removed background from " + n + " images";
+                else if (action === "img_rotate")
+                    label = "Rotated " + (n === 1 ? one : n + " images");
+                else if (action === "img_flip")
+                    label = "Flipped " + (n === 1 ? one : n + " images");
+                else if (action === "img_optimize")
+                    label = "Optimized " + (n === 1 ? one : n + " images");
+                else if (action === "vid_audio")
+                    label = n === 1 ? "Extracted " + one : "Extracted audio from " + n + " videos";
+                else if (action === "vid_gif")
+                    label = n === 1 ? "Created " + one : "Created " + n + " GIFs";
+                else if (action === "vid_trim")
+                    label = "Trimmed " + (n === 1 ? one : n + " videos");
+                else
+                    label = "Converted " + (n === 1 ? one : n + " items");
+                const undone = rep.length
+                    ? "Restored " + (rep.length === 1 ? "original" : rep.length + " originals")
+                    : "Moved " + (n === 1 ? one : "the results") + " to the Trash";
+                const e = _push({ kind: "tool", done: made, replaced: rep, label: label, undone: undone });
+                say(r.error ? label + ". " + _errors(r) : r.cancelled ? label + ", then stopped" : label, e);
+            } else if (r.error) {
+                say(_errors(r));
+            } else if (r.cancelled) {
+                say("Cancelled");
+            }
+            if (done)
+                done(r);
+        });
+        return job;
     }
     function cancel(job) {
         Fs.request({ op: "cancel", job: job });
@@ -353,6 +407,20 @@ Singleton {
         });
     }
 
+    // ---- a Windows program's shortcut in the app launcher (a .desktop the helper writes); undo does the opposite
+    function shortcut(path, add, quiet) {
+        Fs.request({ op: "shortcut", action: add ? "add" : "remove", path: path }, r => {
+            if (r.error) {
+                say(r.error);
+                return;
+            }
+            if (quiet)
+                return;
+            const e = _push({ kind: "shortcut", path: path, added: add, undone: add ? "Removed from the launcher" : "Back in the launcher" });
+            say(add ? "Added “" + r.name + "” to the launcher" : "Removed “" + r.name + "” from the launcher", e);
+        });
+    }
+
     // ---- undo: the latest step, or `entry` when it is still the latest
     function undo(entry) {
         const e = entry || history[history.length - 1];
@@ -370,7 +438,7 @@ Singleton {
         };
         if (e.kind === "trash") {
             Fs.request({ op: "restore", items: e.items }, back("Put back " + _count(e.items.length, "“" + _name(e.items[0].from) + "”")));
-        } else if (e.kind === "copy" || e.kind === "mkdir" || e.kind === "archive") {
+        } else if (e.kind === "copy" || e.kind === "mkdir" || e.kind === "archive" || e.kind === "tool") {
             const paths = e.kind === "mkdir" ? [e.path] : e.done.map(d => d.to);
             const said = back(e.kind === "mkdir" ? "Removed the new folder" : e.undone || "Moved the " + (paths.length === 1 ? "copy" : "copies") + " to the Trash");
             // what a replace sent to the Trash comes back once the copies are out of its way
@@ -391,6 +459,9 @@ Singleton {
             say(e.undone);
         } else if (e.kind === "tags") {
             Tags.restore(e, back(e.undone));
+        } else if (e.kind === "device") {
+            Nearby.restore(e.fingerprint, e.entry);
+            say(e.undone);
         } else if (e.kind === "chmod") {
             Fs.request({ op: "chmod_put", modes: e.before }, r => {
                 back("Permissions put back")(r);
@@ -401,6 +472,9 @@ Singleton {
                 back("Default app put back")(r);
                 ops.defaultsChanged();
             });
+        } else if (e.kind === "shortcut") {
+            shortcut(e.path, !e.added, true);
+            say(e.undone);
         } else if (e.kind === "rename") {
             Fs.request({ op: "rename", path: e.path, name: e.name }, back("Renamed back to “" + e.name + "”"));
         }
@@ -419,7 +493,20 @@ Singleton {
             } else if (o.event === "conflict") {
                 if (ops.jobs[o.job])
                     ops.conflicts = ops.conflicts.concat([Object.assign({ seq: ++ops._seq }, o)]);
+            } else if (o.event === "winrun_waiting") {
+                // Proton holds a new run until the last program in its prefix has quit (a launcher left behind)
+                ops.say("Waiting on another Windows program", null, { label: "Force close", sticky: true, run: () => {
+                    ops.say("Closing it…");
+                    Fs.request({ op: "winkill", prefix: o.prefix || "", path: o.path || "" }, r => { if (r.error) ops.say(r.error); });
+                } });
+            } else if (o.event === "winrun_ready") {
+                ops.say("Starting “" + o.name + "”…");
+            } else if (o.event === "winrun_failed") {
+                ops.say("“" + (o.path ? ops._name(o.path) : "Wine") + "” quit: " + String(o.error).replace(/^qs-winrun: /, ""));
             }
+        }
+        function onLaunching(name) {
+            ops.say("Starting “" + name + "”…");
         }
     }
 }

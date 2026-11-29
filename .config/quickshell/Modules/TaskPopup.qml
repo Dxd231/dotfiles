@@ -20,6 +20,12 @@ Scope {
     function toggle() { panel.toggle(); }
     function show() { panel.show(); }
     function hide() { panel.hide(); }
+    function compose() {
+        panel.run(v => {
+            v.show();
+            v.openNew();
+        });
+    }
     // open on the next task still to do today (middle-click on the bar chip)
     function openPending() { panel.run(v => v.openPending()); }
 

@@ -28,11 +28,22 @@ Item {
     signal renamed(string text)
     signal renameCancelled()
 
+    readonly property real cornerRadius: hit.pressed ? Motion.shapeMedium : tile.selected || tile.dropping || hit.containsMouse ? Motion.shapeExtraLarge : Motion.shapeLarge
+    readonly property real pictureRadius: tile.selected || tile.dropping ? Motion.shapeLarge : cornerRadius
+    z: tile.dropping ? 4 : hit.containsMouse ? 3 : tile.selected ? 2 : 0
+
     Rectangle {
         id: card
         z: 1
         anchors.fill: parent
-        radius: Motion.shapeLarge
+        SpringValue {
+            id: cardR
+            target: tile.cornerRadius
+            stiffness: 750
+            ratio: 0.8
+            epsilon: 0.2
+        }
+        radius: cardR.value
         color: tile.dropping ? Colors.primary_container : tile.selected ? Colors.secondary_container : "transparent"
         Behavior on color { ColorFade { speed: "fast" } }
         opacity: tile.cut ? 0.5 : 1
@@ -47,12 +58,18 @@ Item {
         }
         SpringValue {
             id: lift
-            target: hit.pressed ? 0.97 : 1
-            stiffness: 800
-            ratio: 0.6
+            target: tile.dropping ? 1.05 : hit.pressed ? 0.96 : hit.containsMouse ? 1.04 : 1
+            stiffness: 750
+            ratio: 0.58
             epsilon: 0.001
         }
         scale: lift.value
+
+        Elevation {
+            anchors.fill: pic
+            level: hit.containsMouse || tile.dropping ? 2 : 0
+            radius: pic.radius
+        }
 
         Thumb {
             id: pic
@@ -64,8 +81,14 @@ Item {
             big: true
             hovered: hit.containsMouse
             dropping: tile.dropping
-            radius: tile.selected || tile.dropping ? Motion.shapeMedium : Motion.shapeLarge
-            Behavior on radius { Spring { speed: "fast" } }
+            SpringValue {
+                id: picR
+                target: tile.pictureRadius
+                stiffness: 750
+                ratio: 0.8
+                epsilon: 0.2
+            }
+            radius: picR.value
             glyphSize: Math.round(Math.min(width, height) * 0.34)
             opacity: tile.entry.hidden ? 0.55 : 1
 
@@ -76,78 +99,90 @@ Item {
                 radius: pic.radius
             }
 
-            // the name over the picture's foot
+            // the name over the picture's foot: crisp solid M3E tonal pill rising on hover/focus
             Rectangle {
                 id: foot
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.bottom: parent.bottom
-                height: Math.min(parent.height, 52)
-                radius: pic.radius
+                anchors.margins: 8
+                height: Math.min(parent.height - 16, 32)
+                radius: height / 2
                 readonly property bool on: (hit.containsMouse || tile.focused || tile.entry.dir) && !tile.renaming
-                opacity: on ? 1 : 0
-                Behavior on opacity { Fade {} }
-                gradient: Gradient {
-                    GradientStop { position: 0; color: "transparent" }
-                    GradientStop { position: 1; color: Qt.rgba(0, 0, 0, 0.62) }
+                SpringValue {
+                    id: footRise
+                    target: foot.on ? 1 : 0
+                    stiffness: 700
+                    ratio: 0.7
+                    epsilon: 0.002
                 }
+                opacity: Math.min(1, footRise.value * 1.4)
+                visible: footRise.value > 0.01
+                transform: Translate { y: (1 - footRise.value) * 8 }
+                color: Colors.inverse_surface
                 StyledText {
                     anchors.left: parent.left
                     anchors.right: parent.right
-                    anchors.bottom: parent.bottom
-                    anchors.margins: 10
+                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.leftMargin: 12
+                    anchors.rightMargin: 12
                     role: "labelMedium"
-                    color: "white"
+                    emphasized: true
+                    color: Colors.inverse_on_surface
                     elide: Text.ElideMiddle
                     textFormat: tile.words.length ? Text.StyledText : Text.PlainText
-                    text: tile.words.length ? Format.mark(tile.entry.name, tile.words, "#ffffff") : tile.entry.name
+                    text: tile.words.length ? Format.mark(tile.entry.name, tile.words, Colors.inverse_primary) : tile.entry.name
                 }
             }
 
-            // tags: their dots on a small pill in the trailing corner (always; the name shows on hover, and always on folders)
+            // tags: their dots on a crisp solid pill in the trailing corner
             Rectangle {
                 anchors.right: parent.right
                 anchors.top: parent.top
                 anchors.margins: 8
-                width: picDots.width + 12
-                height: 20
+                width: picDots.width + 14
+                height: 22
                 radius: height / 2
-                color: Colors.surface_container_high
+                color: Colors.surface_container_highest
                 visible: picDots.width > 0.5
                 opacity: Math.min(1, picDots.width / 6)
                 TagDots {
                     id: picDots
-                    x: 6
+                    x: 7
                     anchors.verticalCenter: parent.verticalCenter
                     tags: tile.entry.tags || []
-                    gap: Colors.surface_container_high
+                    gap: Colors.surface_container_highest
                 }
             }
 
-            // among several selected: a check badge in the leading corner, popping in on a spring
-            Rectangle {
+            // among several selected: a cookie9 ShapeBadge check medallion popping in on a spring
+            ShapeBadge {
                 id: check
                 x: 8
                 y: 8
-                width: 28
-                height: 28
-                radius: width / 2
+                width: 30
+                height: 30
+                shapeRest: "cookie9"
+                shapeActive: "cookie9"
+                calmRest: false
+                ownHover: false
                 color: Colors.primary
                 readonly property bool on: tile.selected && tile.multi
                 SpringValue {
                     id: pop
                     target: check.on ? 1 : 0
-                    stiffness: 900
-                    ratio: 0.6
+                    stiffness: 850
+                    ratio: 0.55
                     epsilon: 0.002
                 }
+                turn: (1 - pop.value) * -45
                 scale: pop.value
                 opacity: Math.min(1, pop.value * 2)
                 visible: pop.value > 0.01
                 Icon {
                     anchors.centerIn: parent
                     name: "check"
-                    size: 20
+                    size: 18
                     color: Colors.on_primary
                 }
             }

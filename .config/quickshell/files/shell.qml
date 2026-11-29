@@ -161,8 +161,9 @@ ShellRoot {
 
     // the first window: QS_FILES_PATH, else home (not for a picker-only start)
     Component.onCompleted: {
-        // load the desktop entries now, so the first Open with menu has app names and icons
+        // load the desktop entries and media tool capabilities now, so the first menu has them immediately
         DesktopEntries.applications;
+        MediaTools.refreshCaps();
         if (pickerOnly)
             lingerQuit.restart();
         else
@@ -291,6 +292,19 @@ ShellRoot {
         }
         function extract(): void {
             root.curTab.extractSelected();
+        }
+        function toolsCaps(): string {
+            return JSON.stringify({ ready: MediaTools.ready, magick: MediaTools.hasMagick, ffmpeg: MediaTools.hasFfmpeg, rembg: MediaTools.hasRembg, rembgModels: MediaTools.rembgCached });
+        }
+        function quickAction(action: string, optsJson: string): void {
+            const t = root.curTab;
+            if (!t)
+                return;
+            let opts = {};
+            if (optsJson) {
+                try { opts = JSON.parse(optsJson); } catch (e) {}
+            }
+            MediaTools.run(action, t.selectedPaths(), opts, t);
         }
         function key(name: string): void {
             const t = root.curTab, set = root.curSet, content = root.contentOf(set);

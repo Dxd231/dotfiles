@@ -33,9 +33,54 @@ Singleton {
     property string fetchArtist: ""
     property int activeIndex: -1
     property real timingOffset: 0.0
+    // Floating synced lyric pill (Modules/LyricPill.qml); off by default
+    property bool pillEnabled: false
     // the current line, "" when none (or in a gap)
     readonly property var activeLine: activeIndex >= 0 && activeIndex < lines.length ? lines[activeIndex] : null
     readonly property string activeText: activeLine && !activeLine.gap ? activeLine.text : ""
+    // the immediately following vocal line ("" if the next item is an instrumental gap or end of track;
+    // during a gap, previews the vocal line about to drop when singing resumes)
+    readonly property var nextLine: {
+        if (!lines || activeIndex < 0 || activeIndex + 1 >= lines.length)
+            return null;
+        const nxt = lines[activeIndex + 1];
+        return nxt && !nxt.gap && nxt.text ? nxt : null;
+    }
+    readonly property string nextText: nextLine ? nextLine.text : ""
+    // 0..1 progress through the active vocal line (or instrumental gap)
+    readonly property real lineProgress: {
+        if (!activeLine)
+            return 0;
+        if (activeLine.gap)
+            return gapProgress(activeLine);
+        const start = activeLine.time;
+        let end = activeLine.endTime;
+        if (end === undefined || end <= start) {
+            if (activeIndex + 1 < lines.length && lines[activeIndex + 1].time > start)
+                end = lines[activeIndex + 1].time;
+            else
+                end = start + Math.min(6.0, Math.max(2.5, (activeLine.text ? activeLine.text.length : 8) * 0.28 + 0.8));
+        }
+        if (!(end > start))
+            return 0;
+        return Math.max(0, Math.min(1, (position + timingOffset - start) / (end - start)));
+    }
+
+    IpcHandler {
+        target: "lyrics"
+        function toggle(): void { root.pillEnabled = !root.pillEnabled; }
+        function on(): void { root.pillEnabled = true; }
+        function off(): void { root.pillEnabled = false; }
+        function state(): string {
+            return JSON.stringify({
+                pillEnabled: root.pillEnabled,
+                hasLyrics: root.hasLyrics,
+                synced: root.synced,
+                isPlaying: root.isPlaying,
+                activeText: root.activeText
+            });
+        }
+    }
 
     signal lyricsDetected(bool detected)
 

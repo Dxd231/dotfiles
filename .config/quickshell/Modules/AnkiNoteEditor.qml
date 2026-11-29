@@ -16,6 +16,8 @@ Item {
     id: ed
 
     property real noteId: 0
+    signal remineRequested(real noteId)
+    signal previewRequested()
     // the worker's note payload ({noteId, model, fields:[{name, value}], tags, cards, pictures, fieldAudio})
     property var note: null
     property bool loading: false
@@ -28,6 +30,18 @@ Item {
     property bool showMore: false
     property bool rawDefinition: false
     property bool deleteArmed: false
+    property bool dueOpen: false
+    readonly property int currentFlag: cards.length > 0 ? (cards[0].flag || 0) : 0
+    readonly property var tagSuggestions: {
+        if (!tagField.focused)
+            return [];
+        const needle = tagField.text.trim().toLowerCase();
+        if (needle === "")
+            return [];
+        return (AnkiReview.allTags || [])
+            .filter(t => ed.tags.indexOf(t) < 0 && t.toLowerCase().includes(needle))
+            .slice(0, 8);
+    }
 
     readonly property var fieldMap: {
         const m = {};
@@ -89,6 +103,7 @@ Item {
     }
     function load() {
         deleteArmed = false;
+        dueOpen = false;
         if (noteId <= 0) {
             note = null;
             _loadedId = 0;
@@ -153,6 +168,30 @@ Item {
         tagEdits = tags.filter(x => x !== t);
     }
     function cardIds() { return cards.map(c => c.cardId); }
+    function setFlag(n) {
+        if (cards.length === 0)
+            return;
+        AnkiReview.edit("flag", { cardIds: cardIds(), flag: n }, () => ed.load());
+    }
+    function bury() {
+        if (cards.length === 0)
+            return;
+        AnkiReview.edit("bury", { cardIds: cardIds() }, () => ed.load());
+    }
+    function setDue(days) {
+        const t = days.trim();
+        if (t === "" || cards.length === 0)
+            return;
+        AnkiReview.edit("set_due", { cardIds: cardIds(), days: t }, () => {
+            ed.dueOpen = false;
+            ed.load();
+        });
+    }
+    function rebuildAjt() {
+        if (!note)
+            return;
+        AnkiReview.rebuildFurigana(note.noteId, () => ed.load());
+    }
     function toggleSuspend() {
         AnkiReview.edit(anySuspended ? "unsuspend" : "suspend", { cardIds: cardIds() }, () => ed.load());
     }
@@ -279,7 +318,8 @@ Item {
                             icon: "volume_up"
                             size: "xs"
                             style: "tonal"
-                            onClicked: AnkiReview.play(ed.wordAudio)
+                            onClicked: AnkiReview.play(ed.wordAudio, "word")
+                            Tooltip { text: "Play word audio" }
                         }
                     }
                     Flow {
@@ -310,9 +350,16 @@ Item {
                     visible: ed.picture !== ""
                     anchors.right: parent.right
                     width: 168
-                    height: Math.round(width * (pic.status === Image.Ready && pic.implicitWidth > 0
-                        ? Math.min(1.2, pic.implicitHeight / pic.implicitWidth) : 0.5625))
-                    Behavior on height { Spring { speed: "fast" } }
+                    height: picH.value
+                    SpringValue {
+                        id: picH
+                        target: Math.round(picBox.width * (pic.status === Image.Ready && pic.implicitWidth > 0
+                            ? Math.min(1.2, pic.implicitHeight / pic.implicitWidth) : 0.5625))
+                        stiffness: 800
+                        ratio: 0.6
+                        epsilon: 0.2
+                        Component.onCompleted: value = target
+                    }
                     Rectangle {
                         anchors.fill: parent
                         radius: Motion.shapeLarge
@@ -419,7 +466,7 @@ Item {
                         Rectangle {
                             implicitHeight: senses.implicitHeight + 32
                             radius: Motion.shapeLarge
-                            color: Colors.surface_container_high
+                            color: Colors.surface_container_highest
                             Column {
                                 id: senses
                                 x: 16
@@ -550,34 +597,188 @@ Item {
                     }
                 }
             }
+            Collapse {
+                width: parent.width
+                frameSpring: true
+                open: ed.tagSuggestions.length > 0
+                gap: 8
+                Flow {
+                    width: parent.width
+                    spacing: 6
+                    Repeater {
+                        model: ed.tagSuggestions
+                        Chip {
+                            required property string modelData
+                            kind: "assist"
+                            icon: "sell"
+                            text: modelData
+                            onClicked: {
+                                ed.addTag(modelData);
+                                tagField.text = "";
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ---- flag selector ----
+            Item { width: 1; height: 20 }
+            Row {
+                spacing: 10
+                StyledText {
+                    anchors.verticalCenter: parent.verticalCenter
+                    role: "labelLarge"
+                    text: "Flag"
+                    color: Colors.on_surface_variant
+                }
+                Row {
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: 4
+                    Repeater {
+                        model: [
+                            { n: 0, c: Colors.surface_container_highest, t: "None" },
+                            { n: 1, c: Colors.error, t: "Red" },
+                            { n: 2, c: Colors.tertiary, t: "Orange" },
+                            { n: 3, c: Colors.primary, t: "Green" },
+                            { n: 4, c: Colors.secondary, t: "Blue" }
+                        ]
+                        Clickable {
+                            required property var modelData
+                            readonly property bool active: ed.currentFlag === modelData.n
+                            width: 32
+                            height: 32
+                            restRadius: height / 2
+                            pressedRadius: Motion.shapeSmall
+                            color: active ? Colors.secondary_container : Colors.surface_container_high
+                            onClicked: ed.setFlag(modelData.n)
+                            Icon {
+                                visible: parent.modelData.n === 0
+                                anchors.centerIn: parent
+                                name: "block"
+                                size: 16
+                                color: parent.active ? Colors.on_secondary_container : Colors.on_surface_variant
+                            }
+                            Rectangle {
+                                visible: parent.modelData.n > 0
+                                anchors.centerIn: parent
+                                width: parent.active ? 14 : 11
+                                height: width
+                                radius: Motion.shapeFull
+                                color: parent.modelData.c
+                            }
+                            Tooltip { text: modelData.n === 0 ? "Clear flag" : modelData.t + " flag" }
+                        }
+                    }
+                }
+            }
 
             // ---- the note's cards ----
-            Item { width: 1; height: 24 }
-            Row {
-                spacing: 2
-                ConnectedButton {
-                    position: "first"
-                    implicitHeight: 40
-                    icon: ed.anySuspended ? "play_arrow" : "pause"
-                    showCheck: false
-                    text: ed.anySuspended ? "Unsuspend" : "Suspend"
-                    onClicked: ed.toggleSuspend()
+            Item { width: 1; height: 18 }
+            Flow {
+                width: parent.width
+                spacing: 6
+                Row {
+                    spacing: 2
+                    ConnectedButton {
+                        position: "first"
+                        implicitHeight: 40
+                        icon: ed.anySuspended ? "play_arrow" : "pause"
+                        showCheck: false
+                        text: ed.anySuspended ? "Unsuspend" : "Suspend"
+                        onClicked: ed.toggleSuspend()
+                    }
+                    ConnectedButton {
+                        position: "middle"
+                        implicitHeight: 40
+                        icon: "visibility_off"
+                        showCheck: false
+                        text: "Bury"
+                        onClicked: ed.bury()
+                    }
+                    ConnectedButton {
+                        position: "middle"
+                        implicitHeight: 40
+                        icon: "event"
+                        text: "Set due"
+                        selected: ed.dueOpen
+                        onClicked: {
+                            ed.dueOpen = !ed.dueOpen;
+                            if (ed.dueOpen)
+                                dueField.forceActiveFocus();
+                        }
+                    }
+                    ConnectedButton {
+                        position: "middle"
+                        implicitHeight: 40
+                        icon: "restart_alt"
+                        showCheck: false
+                        text: "Forget"
+                        onClicked: ed.forget()
+                    }
+                    ConnectedButton {
+                        position: "last"
+                        implicitHeight: 40
+                        icon: "delete"
+                        showCheck: false
+                        text: ed.deleteArmed ? "Delete note?" : "Delete"
+                        color: ed.deleteArmed ? Colors.error : Colors.secondary_container
+                        contentColor: ed.deleteArmed ? Colors.on_error : Colors.on_secondary_container
+                        onClicked: ed.remove()
+                    }
                 }
-                ConnectedButton {
-                    position: "middle"
-                    implicitHeight: 40
-                    icon: "restart_alt"
-                    text: "Forget"
-                    onClicked: ed.forget()
+                Button {
+                    visible: ed.cards.length > 0
+                    size: "s"
+                    style: "tonal"
+                    icon: "preview"
+                    text: "Preview"
+                    onClicked: ed.previewRequested()
                 }
-                ConnectedButton {
-                    position: "last"
-                    implicitHeight: 40
-                    icon: "delete"
-                    text: ed.deleteArmed ? "Delete note?" : "Delete"
-                    color: ed.deleteArmed ? Colors.error : Colors.secondary_container
-                    contentColor: ed.deleteArmed ? Colors.on_error : Colors.on_secondary_container
-                    onClicked: ed.remove()
+                Button {
+                    visible: ed.isKiku
+                    size: "s"
+                    style: "tonal"
+                    icon: "movie_edit"
+                    text: "Remine…"
+                    onClicked: if (ed.note) ed.remineRequested(ed.note.noteId)
+                }
+                Button {
+                    visible: ed.isKiku
+                    size: "s"
+                    style: "tonal"
+                    icon: "wand_stars"
+                    text: "AJT Rebuild"
+                    onClicked: ed.rebuildAjt()
+                }
+            }
+            Collapse {
+                width: parent.width
+                frameSpring: true
+                open: ed.dueOpen
+                gap: 10
+                Row {
+                    spacing: 8
+                    TextField {
+                        id: dueField
+                        compact: true
+                        implicitWidth: 200
+                        leadingIcon: "event"
+                        label: "Days (0, 1-7, 3!)"
+                        onAccepted: t => {
+                            ed.setDue(t);
+                            text = "";
+                        }
+                    }
+                    Button {
+                        anchors.verticalCenter: parent.verticalCenter
+                        size: "s"
+                        style: "filled"
+                        text: "Apply"
+                        onClicked: {
+                            ed.setDue(dueField.text);
+                            dueField.text = "";
+                        }
+                    }
                 }
             }
             Item { width: 1; height: 8 }
@@ -653,11 +854,18 @@ Item {
                 anchors.verticalCenter: parent.verticalCenter
                 width: 6
                 height: 6
-                radius: 3
+                radius: Motion.shapeFull
                 color: Colors.primary
-                scale: fb.changed ? 1 : 0
-                visible: scale > 0.01
-                Behavior on scale { Spring { speed: "fast" } }
+                scale: dotScale.value
+                visible: dotScale.value > 0.01
+                SpringValue {
+                    id: dotScale
+                    target: fb.changed ? 1 : 0
+                    stiffness: 800
+                    ratio: 0.6
+                    epsilon: 0.005
+                    Component.onCompleted: value = target
+                }
             }
         }
         Rectangle {
@@ -715,7 +923,8 @@ Item {
                 icon: "volume_up"
                 size: "xs"
                 style: "tonal"
-                onClicked: AnkiReview.play(fb.audio)
+                onClicked: AnkiReview.play(fb.audio, "sentence")
+                Tooltip { text: "Play sentence audio" }
             }
         }
     }

@@ -28,6 +28,7 @@ Item {
 
     readonly property real labelW: 22
     readonly property real monthH: 22
+    readonly property real haloPad: 6
     readonly property real step: cell + gap
     readonly property real gridW: weeks * step - gap
     readonly property real gridH: 7 * step - gap
@@ -39,7 +40,7 @@ Item {
     signal dayMenu(var cell, real x, real y, real size)
     signal daySelected(string key)
 
-    implicitWidth: labelW + gridW
+    implicitWidth: labelW + gridW + haloPad
     implicitHeight: monthH + gridH + 8 + 24
 
     // ---- model: index = column * 7 + row ----
@@ -324,7 +325,7 @@ Item {
             model: grid.monthLabels
             delegate: StyledText {
                 required property var modelData
-                x: modelData.col * grid.step
+                x: Math.min(grid.gridW - width, modelData.col * grid.step)
                 anchors.verticalCenter: parent.verticalCenter
                 role: "labelMedium"
                 emphasized: true
@@ -415,12 +416,12 @@ Item {
                 height: grid.cell
                 acceptedButtons: Qt.LeftButton | Qt.RightButton
                 enabled: !grid.ghost && exists
-                restRadius: isDone ? width / 2 : 5
-                pressedRadius: isDone ? 5 : width / 2
+                restRadius: isDone ? width / 2 : Motion.shapeExtraSmall
+                pressedRadius: isDone ? Motion.shapeExtraSmall : width / 2
                 // a day that met its goal (`star` from dayInfo) is a four-point star instead of a dot
                 readonly property color doneColor: Qt.alpha(grid.accent, [0.35, 0.55, 0.78, 1][Math.max(0, cd.level - 1)])
                 color: isDone ? (cd.star ? "transparent" : doneColor)
-                    : showSquare ? (cd.today ? Colors.secondary_container : Colors.surface_container_highest)
+                    : showSquare ? (cd.today ? Colors.tertiary_container : Colors.secondary_container)
                     : "transparent"
                 contentColor: grid.accent
                 // a click on a ticking grid kicks the cell hard; selecting only nudges it (and never on top of the hover swell)
@@ -457,8 +458,8 @@ Item {
                     anchors.centerIn: parent
                     width: 4
                     height: 4
-                    radius: 2
-                    color: Colors.surface_container_highest
+                    radius: Motion.shapeFull
+                    color: Colors.secondary_container
                 }
 
                 // count tasks: a part-way day shows how far it got
@@ -489,7 +490,7 @@ Item {
                     anchors.centerIn: parent
                     width: grid.cell * 0.62
                     height: 4
-                    radius: 2
+                    radius: Motion.shapeFull
                     color: Colors.tertiary
                 }
                 // busy day: a small dot
@@ -503,7 +504,7 @@ Item {
                     anchors.centerIn: parent
                     width: 7
                     height: 7
-                    radius: 3.5
+                    radius: Motion.shapeFull
                     color: Colors.tertiary
                 }
                 // a day with a note
@@ -518,7 +519,7 @@ Item {
                     y: 1
                     width: 5
                     height: 5
-                    radius: 2.5
+                    radius: Motion.shapeFull
                     color: cd.state === "done" ? Colors.on_primary : Colors.tertiary
                     Behavior on color { ColorFade {} }
                 }
@@ -740,8 +741,8 @@ Item {
             anchors.verticalCenter: parent.verticalCenter
             width: 12
             height: 12
-            radius: 3
-            color: Colors.surface_container_highest
+            radius: Motion.shapeFull
+            color: Colors.secondary_container
         }
         Repeater {
             model: [0.35, 0.55, 0.78, 1]
@@ -750,7 +751,7 @@ Item {
                 anchors.verticalCenter: parent.verticalCenter
                 width: 12
                 height: 12
-                radius: 6
+                radius: Motion.shapeFull
                 color: Qt.alpha(grid.accent, modelData)
             }
         }

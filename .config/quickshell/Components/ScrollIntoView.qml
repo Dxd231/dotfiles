@@ -19,9 +19,16 @@ NumberAnimation {
 
     function reveal() {
         const v = view;
-        const item = v ? v.currentItem : null;
-        if (!item || v.height <= 0)
+        if (!v || v.height <= 0)
             return;
+        const item = v.currentItem;
+        if (!item) {
+            if (v.currentIndex >= 0 && v.currentIndex < v.count) {
+                stop();
+                v.positionViewAtIndex(v.currentIndex, ListView.Contain);
+            }
+            return;
+        }
         const top = item.y - margin;
         const bottom = item.y + item.height + margin;
         let to = v.contentY;

@@ -138,7 +138,7 @@ Item {
     Rectangle {
         id: box
         width: Math.min(card.width - 32, 520)
-        height: content.implicitHeight + 16
+        height: content.implicitHeight + 24
         x: (card.width - width) / 2
         y: 72
         radius: Motion.shapeExtraLarge
@@ -164,15 +164,58 @@ Item {
 
         Column {
             id: content
-            x: 8
-            y: 8
-            width: parent.width - 16
-            spacing: 8
+            x: 12
+            y: 12
+            width: parent.width - 24
+            spacing: 10
+
+            // expressive header strip with key hints
+            Item {
+                width: parent.width
+                height: 36
+                ShapeBadge {
+                    id: headBadge
+                    anchors.left: parent.left
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 36
+                    height: 36
+                    shapeRest: "cookie9"
+                    shapeActive: "boom"
+                    active: card.error !== ""
+                    calmRest: false
+                    ownHover: false
+                    color: card.error !== "" ? Colors.error_container : Colors.primary_container
+                    Behavior on color { ColorFade {} }
+                    Icon {
+                        anchors.centerIn: parent
+                        name: card.error !== "" ? "error" : "drive_file_move"
+                        size: 18
+                        color: card.error !== "" ? Colors.on_error_container : Colors.on_primary_container
+                    }
+                }
+                StyledText {
+                    anchors.left: headBadge.right
+                    anchors.leftMargin: 10
+                    anchors.verticalCenter: parent.verticalCenter
+                    role: "titleMedium"
+                    preset: "editorial"
+                    color: card.error !== "" ? Colors.error : Colors.on_surface
+                    text: card.error !== "" ? card.error : "Go to folder"
+                }
+                Row {
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: 6
+                    KeyCap { text: "Tab" }
+                    KeyCap { text: "↵" }
+                    KeyCap { text: "Esc" }
+                }
+            }
 
             TextField {
                 id: field
                 width: parent.width
-                label: card.error !== "" ? card.error : "Go to folder"
+                label: card.error !== "" ? card.error : "Path"
                 leadingIcon: "folder_open"
                 onEdited: {
                     // a "~" or "/" typed right after a "/" starts the path over ("~/Documents/~/Mu" → "~/Mu")
@@ -205,13 +248,20 @@ Item {
             }
 
             // the folders that complete it, as a connected list
+            SpringValue {
+                id: dirsH
+                target: Math.min(list.implicitHeight, 44 * 6 + 10)
+                stiffness: 700
+                ratio: 0.85
+                epsilon: 0.5
+                instant: !card.open
+            }
             Flickable {
                 width: parent.width
-                height: Math.min(contentHeight, 44 * 6 + 10)
+                height: Math.round(dirsH.value)
                 contentHeight: list.implicitHeight
                 clip: true
                 boundsBehavior: Flickable.StopAtBounds
-                Behavior on height { Spring { speed: "fast" } }
                 Column {
                     id: list
                     width: parent.width
@@ -225,17 +275,23 @@ Item {
                             readonly property bool first: index === 0
                             readonly property bool last: index === card.dirs.length - 1
                             readonly property bool lit: card.hi === index && (card.picked || card.dirs.length === 1)
-                            readonly property real inner: pressed ? Motion.shapeSmall : hovered || lit ? Motion.shapeMedium : Motion.shapeExtraSmall
+                            SpringValue {
+                                id: innerR
+                                target: row.pressed ? Motion.shapeSmall : row.hovered || row.lit ? Motion.shapeMedium : Motion.shapeExtraSmall
+                                stiffness: 800
+                                ratio: 0.8
+                                epsilon: 0.2
+                            }
                             width: list.width
                             height: 44
                             restRadius: Motion.shapeMedium
                             pressedRadius: Motion.shapeMedium
-                            topLeftRadius: first ? Motion.shapeMedium : inner
+                            topLeftRadius: first ? Motion.shapeMedium : innerR.value
                             topRightRadius: topLeftRadius
-                            bottomLeftRadius: last ? Motion.shapeMedium : inner
+                            bottomLeftRadius: last ? Motion.shapeMedium : innerR.value
                             bottomRightRadius: bottomLeftRadius
-                            color: lit ? Colors.secondary_container : Colors.surface_container_high
-                            contentColor: lit ? Colors.on_secondary_container : Colors.on_surface
+                            color: lit ? Colors.primary_container : Colors.surface
+                            contentColor: lit ? Colors.on_primary_container : Colors.on_surface
                             Behavior on color { ColorFade {} }
                             onClicked: {
                                 card.hi = index;

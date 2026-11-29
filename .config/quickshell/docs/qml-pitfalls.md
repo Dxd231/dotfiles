@@ -1,0 +1,15 @@
+# QML pitfalls
+
+Moved from CLAUDE.md (2026-11-21). Traps that have bitten this shell; read before writing QML.
+
+- Pointer handlers don't block items below: overlay cards need a `MouseArea { anchors.fill: parent }` swallower; `TapHandler` needs `gesturePolicy: TapHandler.WithinBounds`.
+- No `on<Name>` property next to `<name>` (reads back black); use `textOn*`. FINAL props (`left`, `right`, `top`, `bottom`) can't be shadowed.
+- Never resize a visible layer-shell window per frame: fixed window + mask. Layer-shell popups get keys only after a click (`OnDemand`). Floating cards clamp x/y to their window.
+- A focus scale grows from the centre: inside a clip, inset ≥ 5 % on clipped sides.
+- A pill with a springing width: pin content left, `clip: true` (`docs/m3e/layout.md`, "Sizing a pill around its content").
+- Track PipeWire nodes by type, not bound-only properties.
+- `SpringAnimation` caps ~62 fps; use `SpringValue` for new motion.
+- A Repeater delegate's `parent` is null while it is built and torn down: `anchors.bottom: parent.bottom` there throws on every row. Position by `y` against a named item instead.
+- Unqualified names reach only the delegate/component root and the current object: a property on an unnamed in-between item is a ReferenceError for its children. Put it on an item with an id and qualify it.
+- An id inside another component is not a property of it: `notifications.history` is undefined; expose it (`property alias historyModel: history`) and use that.
+- A deferred `Qt.callLater(() => ...)` can fire after its item is destroyed ("... is not a function"); a `Timer { interval: 0 }` child dies with the item.

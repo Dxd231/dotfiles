@@ -65,7 +65,15 @@ Singleton {
 
     readonly property var aqiBand: aqi && aqi.us !== null ? band(aqi.us, [[50, "Good", "calm"], [100, "Moderate", "calm"], [150, "Unhealthy for some", "warn"],
                                                                         [200, "Unhealthy", "alert"], [300, "Very unhealthy", "alert"], [1e9, "Hazardous", "alert"]]) : null
-    readonly property var uvBand: now && now.uv !== null ? band(now.uv, [[3, "Low", "calm"], [6, "Moderate", "calm"], [8, "High", "warn"], [11, "Very high", "alert"], [1e9, "Extreme", "alert"]]) : null
+    readonly property var uvBand: now && now.uv !== null ? uvBandOf(now.uv) : null
+
+    function uvBandOf(v) {
+        return band(v, [[3, "Low", "calm"], [6, "Moderate", "calm"], [8, "High", "warn"], [11, "Very high", "alert"], [1e9, "Extreme", "alert"]]);
+    }
+    // a band's label short enough for a pill
+    function shortBand(b) {
+        return b.label === "Unhealthy for some" ? "Sensitive" : b.label === "Very unhealthy" ? "Very bad" : b.label;
+    }
 
     function band(v, table) {
         const row = table.find(r => v < r[0]) || table[table.length - 1];
@@ -89,30 +97,54 @@ Singleton {
         return v === null || v === undefined ? "–" : Math.round(v) + "°";
     }
 
-    // WMO weather code -> words, a Material Symbol and a shape from Shapes.table
+    // WMO weather code -> words, a Material Symbol, an Android Weather v4 SVG name, a shape from Shapes.table and a colour `tone` (tintOf)
     function condition(code, isDay) {
         const day = isDay !== false;
         switch (code) {
-        case 0: return { label: "Clear", icon: day ? "sunny" : "bedtime", shape: day ? "sunny" : "circle" };
-        case 1: return { label: "Mostly clear", icon: day ? "sunny" : "bedtime", shape: day ? "sunny" : "circle" };
-        case 2: return { label: "Partly cloudy", icon: day ? "partly_cloudy_day" : "partly_cloudy_night", shape: "cookie9" };
-        case 3: return { label: "Overcast", icon: "cloud", shape: "clover8" };
-        case 45: case 48: return { label: "Fog", icon: "foggy", shape: "pill" };
-        case 51: case 53: case 55: return { label: "Drizzle", icon: "rainy_light", shape: "cookie4" };
-        case 56: case 57: return { label: "Freezing drizzle", icon: "rainy_snow", shape: "cookie4" };
-        case 61: return { label: "Light rain", icon: "rainy_light", shape: "cookie4" };
-        case 63: return { label: "Rain", icon: "rainy", shape: "cookie4" };
-        case 65: return { label: "Heavy rain", icon: "rainy_heavy", shape: "cookie4" };
-        case 66: case 67: return { label: "Freezing rain", icon: "rainy_snow", shape: "cookie4" };
-        case 71: case 73: case 75: case 77: return { label: "Snow", icon: "weather_snowy", shape: "flower" };
-        case 80: return { label: "Showers", icon: "rainy_light", shape: "cookie4" };
-        case 81: case 82: return { label: "Heavy showers", icon: "rainy_heavy", shape: "cookie4" };
-        case 85: case 86: return { label: "Snow showers", icon: "weather_snowy", shape: "flower" };
-        case 95: return { label: "Thunderstorm", icon: "thunderstorm", shape: "boom" };
-        case 96: case 99: return { label: "Storm with hail", icon: "weather_hail", shape: "boom" };
+        case 0: return { label: "Clear", icon: day ? "sunny" : "bedtime", svg: day ? "sunny" : "clear_night", shape: day ? "sunny" : "circle", tone: day ? "sun" : "night" };
+        case 1: return { label: "Mostly clear", icon: day ? "sunny" : "bedtime", svg: day ? "mostly_sunny" : "clear_night", shape: day ? "sunny" : "circle", tone: day ? "sun" : "night" };
+        case 2: return { label: "Partly cloudy", icon: day ? "partly_cloudy_day" : "partly_cloudy_night", svg: day ? "partly_cloudy" : "mostly_cloudy_night", shape: "cookie9", tone: day ? "sun" : "night" };
+        case 3: return { label: "Overcast", icon: "cloud", svg: "cloudy", shape: "clover8", tone: "cloud" };
+        case 45: case 48: return { label: "Fog", icon: "foggy", svg: "mist", shape: "pill", tone: "fog" };
+        case 51: case 53: case 55: return { label: "Drizzle", icon: "rainy_light", svg: "drizzle", shape: "cookie4", tone: "rain" };
+        case 56: case 57: return { label: "Freezing drizzle", icon: "rainy_snow", svg: "icy", shape: "cookie4", tone: "ice" };
+        case 61: return { label: "Light rain", icon: "rainy_light", svg: "cloudy_with_rain", shape: "cookie4", tone: "rain" };
+        case 63: return { label: "Rain", icon: "rainy", svg: "rain_with_cloudy", shape: "cookie4", tone: "rain" };
+        case 65: return { label: "Heavy rain", icon: "rainy_heavy", svg: "heavy_rain", shape: "cookie4", tone: "rain" };
+        case 66: case 67: return { label: "Freezing rain", icon: "rainy_snow", svg: "sleet_hail", shape: "cookie4", tone: "ice" };
+        case 71: case 73: case 75: case 77: return { label: "Snow", icon: "weather_snowy", svg: "heavy_snow", shape: "flower", tone: "snow" };
+        case 80: return { label: "Showers", icon: "rainy_light", svg: day ? "rain_with_sunny" : "cloudy_with_rain", shape: "cookie4", tone: "rain" };
+        case 81: case 82: return { label: "Heavy showers", icon: "rainy_heavy", svg: "heavy_rain", shape: "cookie4", tone: "rain" };
+        case 85: case 86: return { label: "Snow showers", icon: "weather_snowy", svg: day ? "snow_with_sunny" : "cloudy_with_snow", shape: "flower", tone: "snow" };
+        case 95: return { label: "Thunderstorm", icon: "thunderstorm", svg: "thunderstorms", shape: "boom", tone: "storm" };
+        case 96: case 99: return { label: "Storm with hail", icon: "weather_hail", svg: "strong_thunderstorms", shape: "boom", tone: "storm" };
         }
-        return { label: "–", icon: "cloud", shape: "circle" };
+        return { label: "–", icon: "cloud", svg: "cloudy", shape: "circle", tone: "" };
     }
+    // ---- the symbols' colours: a fixed hue per kind of weather, turned a little toward the wallpaper's source colour
+    // (the same harmonize as Files' tags, HSL hue capped at 6°); bright on a dark scheme, deeper on a light one ----
+    readonly property var _tintBase: ({ sun: "#ffc53d", night: "#a3acff", cloud: "#aebcd0", fog: "#b4b6bb", rain: "#5cabff", ice: "#8fd8ff", snow: "#c4e8ff", storm: "#b88cff" })
+    readonly property bool _darkScheme: Colors.surface.hslLightness < 0.5
+    readonly property real _srcHue: Colors.source_color.hslHue
+    readonly property var tints: {
+        const out = {};
+        Object.keys(_tintBase).forEach(k => {
+            const c = Qt.color(_tintBase[k]);
+            let h = c.hslHue;
+            if (_srcHue >= 0 && h >= 0) {
+                let d = (_srcHue - h) * 360;
+                d = ((d + 540) % 360) - 180;
+                h = ((h * 360 + Math.min(Math.abs(d) * 0.5, 6) * Math.sign(d)) % 360 + 360) % 360 / 360;
+            }
+            out[k] = Qt.hsla(h, c.hslSaturation, _darkScheme ? c.hslLightness : c.hslLightness * 0.55, 1);
+        });
+        return out;
+    }
+    // a condition (from condition()) -> its symbol colour; unknown weather stays on_surface_variant
+    function tintOf(cond) {
+        return cond && tints[cond.tone] ? tints[cond.tone] : Colors.on_surface_variant;
+    }
+
     readonly property var nowCondition: now ? condition(now.code, now.isDay) : condition(-1, true)
 
     function refresh(opts) {
@@ -145,7 +177,7 @@ Singleton {
     function _rainAlert() {
         const m = rainIn === null ? 0 : rainIn;
         const body = (m < 5 ? "Rain is starting" : "Rain in about " + m + " min") + (placeName ? " at " + placeName : "") + ".";
-        Quickshell.execDetached(["notify-send", "-a", "Weather", "-i", "umbrella", "Rain soon", body]);
+        Quickshell.execDetached(["notify-send", "-a", "Weather", "-i", "weather-showers", "Rain soon", body]);
     }
 
     // one run of the script at a time; a request that arrives meanwhile replaces the queued one

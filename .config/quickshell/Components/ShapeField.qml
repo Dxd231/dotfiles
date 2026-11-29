@@ -22,7 +22,7 @@ Item {
         { x: 0.065, y: 0.13, size: 0.42, role: 0, cycle: ["cookie9", "flower", "softBurst"], speed: 5, every: 8200, drift: 14 },
         { x: 0.93, y: 0.86, size: 0.46, role: 1, cycle: ["clover4", "cookie4", "squircle"], speed: -4, every: 9000, drift: 14 },
         { x: 0.86, y: 0.21, size: 0.19, role: 2, cycle: ["sunny", "pentagon", "oval"], speed: -8, every: 7000, drift: 10 },
-        { x: 0.19, y: 0.72, size: 0.09, role: 3, cycle: ["star4", "sunny"], speed: 18, every: 5600, drift: 6 }
+        { x: 0.08, y: 0.78, size: 0.09, role: 3, cycle: ["star4", "sunny"], speed: 18, every: 5600, drift: 6 }
     ]
     readonly property var _fill: [Colors.primary_container, Colors.tertiary_container, Colors.secondary_container, Colors.primary, Colors.tertiary]
 
@@ -44,7 +44,15 @@ Item {
             readonly property real cx: field.width * spec.x
             readonly property real cy: field.height * spec.y
             // the shape's own spring in, staggered
-            property real arrive: 0
+            property bool arrived: false
+            SpringValue {
+                id: arriveS
+                target: slot.arrived ? 1 : 0
+                stiffness: 200
+                ratio: 0.8
+                epsilon: 0.002
+            }
+            readonly property real arrive: arriveS.value
             property real kick: 0
             property real shakeX: 0
 
@@ -70,9 +78,8 @@ Item {
             Timer {
                 interval: 90 + slot.index * 80
                 running: true
-                onTriggered: slot.arrive = 1
+                onTriggered: slot.arrived = true
             }
-            Behavior on arrive { Spring { speed: "slow" } }
 
             Connections {
                 target: field

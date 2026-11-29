@@ -15,31 +15,22 @@ Item {
     property real from: 0.92
     // created while its surroundings are already shown and settled (a card scrolling into a list): start at rest, no entrance
     property bool instant: false
-    // true: a frame-time spring (SpringValue, expressive default 380 / 0.8) instead of SpringAnimation's fixed
-    // 16 ms steps, which judder on a 100 Hz screen
-    property bool frameSpring: false
+    // kept for backwards compatibility; Appear always uses the frame-time SpringValue (380 / 0.8)
+    property bool frameSpring: true
 
-    property real _goal: 0
-    property bool _animate: true
-    readonly property real t: frameSpring ? fs.value : _goal
-    Behavior on _goal { enabled: appear._animate && !appear.frameSpring; Spring { speed: "default" } }
+    readonly property real t: fs.value
     SpringValue {
         id: fs
-        stiffness: 380
-        ratio: 0.8
+        stiffness: 460
+        ratio: 0.76
         epsilon: 0.002
     }
     // v: where to go; snap: jump there with no motion
     function _set(v, snap) {
-        if (frameSpring) {
-            if (snap)
-                fs.jump(v);
-            else
-                fs.target = v;
-        }
-        _animate = !snap;
-        _goal = v;
-        _animate = true;
+        if (snap)
+            fs.jump(v);
+        else
+            fs.target = v;
     }
 
     function _restart() {

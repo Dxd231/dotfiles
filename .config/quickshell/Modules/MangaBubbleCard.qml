@@ -326,33 +326,69 @@ Item {
     function name() { if (Lexicon.focusTok) Lexicon.setName(Lexicon.focusTok, Lexicon.focusTok.status === "name" ? 0 : 1); }
 
     // ---- the card beside the bubble ----
+    Elevation {
+        anchors.fill: card
+        radius: card.radius
+        level: 3
+        visible: card.visible
+        opacity: card.opacity
+        scale: card.scale
+    }
     Rectangle {
         id: card
         readonly property var r: root.shownCur ? root.shownCur.rect : Qt.rect(0, 0, 0, 0)
         readonly property real fontPx: 26
         readonly property real textLen: root.shownCur ? root.shownCur.text.length : 0
-        width: Math.round(Math.max(root.editing ? 380 : 280, Math.min(460, textLen * fontPx * 1.05 + 40)))
+        readonly property real targetW: Math.round(Math.max(root.editing ? 380 : 280, Math.min(460, textLen * fontPx * 1.05 + 40)))
+        SpringValue {
+            id: cardW
+            target: card.targetW
+            stiffness: 420
+            ratio: 0.85
+            epsilon: 0.5
+            instant: !card.placed
+        }
+        width: cardW.value
         height: (root.editing ? editor.implicitHeight : content.implicitHeight) + 44
         readonly property real roomRight: root.width - (r.x + r.width) - 16
         readonly property real roomLeft: r.x - 16
-        readonly property bool onRight: roomRight >= width + 12 || roomRight >= roomLeft
-        readonly property bool fits: Math.max(roomRight, roomLeft) >= width + 12
+        readonly property bool onRight: roomRight >= targetW + 12 || roomRight >= roomLeft
+        readonly property bool fits: Math.max(roomRight, roomLeft) >= targetW + 12
         // beside the bubble on the roomier side; when neither side has room, above or below it
-        readonly property real tx: fits ? (onRight ? r.x + r.width + 12 : r.x - width - 12) : r.x + r.width / 2 - width / 2
+        readonly property real tx: fits ? (onRight ? r.x + r.width + 12 : r.x - targetW - 12) : r.x + r.width / 2 - targetW / 2
         readonly property real ty: fits ? r.y + r.height / 2 - height / 2 : (r.y > root.height / 2 ? r.y - height - 12 : r.y + r.height + 12)
         property bool placed: false
-        x: Math.max(16, Math.min(root.width - width - 16, tx))
-        y: Math.max(16, Math.min(root.height - height - 16, ty))
-        Behavior on x { enabled: card.placed; Spring { speed: "default" } }
-        Behavior on y { enabled: card.placed; Spring { speed: "default" } }
-        Behavior on width { enabled: card.placed; Spring { speed: "default" } }
-        radius: Motion.shapeLarge
-        color: Colors.surface_container
+        SpringValue {
+            id: cardX
+            target: Math.max(16, Math.min(root.width - card.targetW - 16, card.tx))
+            stiffness: 420
+            ratio: 0.85
+            epsilon: 0.5
+            instant: !card.placed
+        }
+        SpringValue {
+            id: cardY
+            target: Math.max(16, Math.min(root.height - card.height - 16, card.ty))
+            stiffness: 420
+            ratio: 0.85
+            epsilon: 0.5
+            instant: !card.placed
+        }
+        SpringValue {
+            id: cardS
+            target: root.open ? 1.0 : 0.94
+            stiffness: 650
+            ratio: 0.82
+            epsilon: 0.002
+        }
+        x: cardX.value
+        y: cardY.value
+        radius: Motion.shapeExtraLarge
+        color: Colors.surface_container_high
         visible: opacity > 0.01
         opacity: root.open ? 1 : 0
         Behavior on opacity { Fade {} }
-        scale: root.open ? 1 : 0.94
-        Behavior on scale { Spring { speed: "fast" } }
+        scale: cardS.value
         // the first placement after it was hidden jumps; moves between bubbles glide
         Connections {
             target: root
@@ -366,26 +402,27 @@ Item {
         ShapeBadge {
             x: -14
             y: -14
-            width: 42
-            height: 42
+            width: 44
+            height: 44
             shapeRest: "cookie9"
             shapeActive: "sunny"
             active: root.bubbleN % 2 === 1
-            color: Colors.tertiary_container
+            color: root.unknown > 0 ? Colors.tertiary : Colors.primary
             badgeScale: root.open ? 1 : 0
             RollingDigits {
                 anchors.centerIn: parent
                 visible: root.unknown > 0
                 text: root.unknown.toString()
                 role: "titleLarge"
-                color: Colors.on_tertiary_container
+                preset: "clock"
+                color: Colors.on_tertiary
             }
             Icon {
                 anchors.centerIn: parent
                 visible: root.unknown === 0
                 name: "check"
                 size: 22
-                color: Colors.on_tertiary_container
+                color: Colors.on_primary
             }
         }
         HoverHandler {
@@ -401,7 +438,7 @@ Item {
         Row {
             anchors.right: parent.right
             anchors.top: parent.top
-            anchors.margins: 8
+            anchors.margins: 10
             spacing: 6
             opacity: root.open && !root.editing ? 1 : 0
             visible: opacity > 0.01
@@ -415,8 +452,10 @@ Item {
             }
             IconButton {
                 size: "xs"
+                style: "tonal"
                 icon: "edit"
                 onClicked: if (root.shownCur) root.edit(root.shownCur.key, root.shownCur.text, root.shownCur.rect, root.shownCur.meta)
+                Tooltip { text: "Edit OCR text" }
             }
         }
         Column {
@@ -428,12 +467,18 @@ Item {
             opacity: root.editing ? 1 : 0
             visible: opacity > 0.01
             Behavior on opacity { Fade {} }
+            SpringValue {
+                id: editH
+                target: Math.max(84, field.contentHeight + 24)
+                stiffness: 700
+                ratio: 0.90
+                epsilon: 0.5
+            }
             Rectangle {
                 width: parent.width
-                height: Math.max(84, field.contentHeight + 24)
-                radius: Motion.shapeMedium
+                height: editH.value
+                radius: Motion.shapeLarge
                 color: Colors.surface_container_highest
-                Behavior on height { Spring { speed: "fast" } }
                 TextEdit {
                     id: field
                     anchors.fill: parent
@@ -548,7 +593,7 @@ Item {
         shown: root.popOpen
         pinned: root.popPinned
         below: flip
-        width: 380
+        width: 420
         maxBodyH: Math.max(120, Math.min(420, Math.max(roomAbove, roomBelow) - 260))
         x: Math.max(12, Math.min(a.x - width / 2 + a.width / 2, root.width - width - 12))
         y: Math.max(12, Math.min(root.height - height - 12, flip ? a.y + a.height + 8 : a.y - height - 8))

@@ -18,12 +18,14 @@ Scope {
     id: root
 
 
+    property var notifications: null
     property bool locked: false
     property bool unlocking: false
 
     function beginUnlock() {
-        if (root.unlocking) return; 
+        if (root.unlocking) return;
         root.unlocking = true;
+        UiCues.play("bloom");
         unlockTimer.start();
     }
 
@@ -231,14 +233,14 @@ Scope {
                 layer.enabled: visible
                 layer.effect: MultiEffect {
                     blurEnabled: true
-                    blur: 1
-                    blurMax: 64
+                    blur: 0.45
+                    blurMax: 48
                     autoPaddingEnabled: false
                 }
             }
             Rectangle {
                 anchors.fill: parent
-                color: Qt.alpha(Colors.surface, 0.55)
+                color: Qt.alpha(Colors.surface, 0.35)
                 opacity: surface.blurLevel
                 visible: wall.visible
             }
@@ -295,6 +297,9 @@ Scope {
                     shown: root.locked
                     capsOn: root.capsOn
                     keyTick: root.keyTick
+                    unreadCount: root.notifications ? (root.notifications.unread > 0 ? root.notifications.unread : root.notifications.historyModel.count) : 0
+                    dnd: root.notifications ? root.notifications.dnd : false
+                    onSubmitRequested: root.submit()
                     onSuspendRequested: Quickshell.execDetached(["systemctl", "suspend"])
                     pendingPower: root.pendingPower
                     onRestartRequested: root.pendingPower = root.pendingPower === "reboot" ? "" : "reboot"

@@ -14,11 +14,13 @@ BarPopup {
     id: win
 
     WlrLayershell.namespace: "quickshell:calendar_popup"
-    panelWidth: 360
-    spacing: 16
+    panelWidth: 384
+    spacing: 12
+    followBody: true
 
     // ---- entrance: sections rise in one after another each time the panel opens ----
     property int stage: 0
+    property string page: "home" // "home" | "stats"
     onIsOpenChanged: {
         if (isOpen) {
             Anki.refresh();
@@ -26,14 +28,16 @@ BarPopup {
         } else {
             stageTimer.stop();
             stage = 0;
+            page = "home";
+            pickedDay = "";
         }
     }
     Timer {
         id: stageTimer
-        interval: 70
+        interval: 60
         repeat: true
         onTriggered: {
-            if (win.stage < 6)
+            if (win.stage < 5)
                 win.stage++;
             else
                 stop();
@@ -41,15 +45,21 @@ BarPopup {
     }
 
     readonly property real frac: Anki.minedToday / Math.max(1, Anki.todayGoal)
+    readonly property color heroBg: Anki.goalMet ? Colors.tertiary_container : Colors.surface_container_highest
+    readonly property color heroFg: Anki.goalMet ? Colors.on_tertiary_container : Colors.on_surface
+    readonly property color heroSubFg: Anki.goalMet ? Qt.alpha(Colors.on_tertiary_container, 0.82) : Colors.on_surface_variant
+    readonly property color heroPillBg: Anki.goalMet ? Colors.tertiary : Colors.primary_container
+    readonly property color heroPillFg: Anki.goalMet ? Colors.on_tertiary : Colors.on_primary_container
+
     readonly property string caption: {
         if (!Anki.fresh && !Anki.online)
-            return AnkiReview.enabled ? "Anki is starting" : "Open Anki to count your cards";
+            return AnkiReview.enabled ? "Anki is starting" : "Open Anki to count cards";
         if (Anki.overGoal)
             return "+" + (Anki.minedToday - Anki.todayGoal) + " over, keep going";
         if (Anki.goalMet)
             return "Goal met";
         if (Anki.minedToday === 0)
-            return "Mine your first card today";
+            return "Mine your first card";
         if (Anki.toGo === 1)
             return "One more to go";
         return Anki.toGo + " to go";
@@ -90,230 +100,588 @@ BarPopup {
         return Qt.formatDate(Tasks.dateOf(k), "ddd d MMM");
     }
 
-    // ---- the ring ----
+    // ---- shared-axis page deck (Home <-> Stats) ----
     Item {
-        id: ringBox
-        Layout.alignment: Qt.AlignHCenter
-        Layout.preferredWidth: 200
-        Layout.preferredHeight: 200
-        property real appear: win.stage >= 1 ? 1 : 0
-        Behavior on appear { Spring { speed: "default" } }
-        opacity: Math.max(0, Math.min(1, appear * 1.6))
-        scale: 0.75 + 0.25 * appear
-
-        WavyRing {
-            anchors.fill: parent
-            value: Math.min(1, win.frac) * ringBox.appear
-            waving: Anki.online && win.isOpen
-            idleDrift: 1.2
-            quicken: true
-            pace: win.frac
-            overdrive: Anki.overGoal
-            overValue: Math.min(1, win.frac - 1)
-            overColor: Colors.tertiary
-            activeColor: Anki.goalMet ? Colors.tertiary : Colors.primary
-            trackColor: Anki.goalMet ? Colors.tertiary_container : Colors.secondary_container
-        }
-        ColumnLayout {
-            anchors.centerIn: parent
-            spacing: 0
-            RowLayout {
-                Layout.alignment: Qt.AlignHCenter
-                spacing: 2
-                RollingDigits {
-                    Layout.alignment: Qt.AlignBottom
-                    role: "displayLarge"
-                    color: Colors.on_surface
-                    text: String(Anki.minedToday)
-                }
-                StyledText {
-                    Layout.alignment: Qt.AlignBottom
-                    Layout.bottomMargin: 6
-                    role: "titleMedium"
-                    emphasized: true
-                    color: Colors.on_surface_variant
-                    text: "/" + Anki.todayGoal
-                }
-            }
-            StyledText {
-                Layout.alignment: Qt.AlignHCenter
-                Layout.maximumWidth: 130
-                horizontalAlignment: Text.AlignHCenter
-                wrapMode: Text.WordWrap
-                role: "labelLarge"
-                emphasized: true
-                color: Anki.goalMet ? Colors.tertiary : Colors.on_surface_variant
-                text: win.caption
-            }
-        }
-    }
-
-    // ---- streak and best ----
-    RowLayout {
+        id: pageDeck
         Layout.fillWidth: true
-        spacing: 3
-        property real appear: win.stage >= 2 ? 1 : 0
-        Behavior on appear { Spring { speed: "default" } }
-        opacity: Math.max(0, Math.min(1, appear * 1.6))
-        scale: 0.9 + 0.1 * appear
+        implicitHeight: deckHeight.value
+        clip: true
 
-        Repeater {
-            model: [
-                { icon: "local_fire_department", label: "Streak", value: Anki.streak, shape: "flower", first: true },
-                { icon: "bolt", label: "Best", value: Anki.best, shape: "star4", first: false }
-            ]
-            delegate: Rectangle {
-                id: tile
-                required property var modelData
+        SpringValue {
+            id: pageSlide
+            target: win.page === "stats" ? 1 : 0
+            instant: !win.isOpen
+            stiffness: 460
+            ratio: 0.86
+            epsilon: 0.002
+        }
+        SpringValue {
+            id: deckHeight
+            target: win.page === "stats" ? statsPage.implicitHeight : homePage.implicitHeight
+            instant: !win.isOpen
+            stiffness: 460
+            ratio: 0.90
+            epsilon: 0.5
+        }
+
+        // ==== HOME PAGE ====
+        ColumnLayout {
+            id: homePage
+            width: pageDeck.width
+            x: -pageSlide.value * 32
+            opacity: Math.max(0, 1 - pageSlide.value * 1.4)
+            scale: 1 - 0.03 * pageSlide.value
+            visible: pageSlide.value < 0.99
+            enabled: win.page === "home"
+            spacing: 12
+
+            // ---- hero mining ring card (click to open Stats) ----
+            Rectangle {
+                id: heroCard
                 Layout.fillWidth: true
-                Layout.preferredHeight: 64
-                color: Colors.surface_container_high
-                topLeftRadius: modelData.first ? 20 : 4
-                bottomLeftRadius: modelData.first ? 20 : 4
-                topRightRadius: modelData.first ? 4 : 20
-                bottomRightRadius: modelData.first ? 4 : 20
+                implicitHeight: 224
+                radius: heroCorner.value
+                color: win.heroBg
+                Behavior on color { ColorFade {} }
 
-                RowLayout {
+                SpringValue {
+                    id: ringSpring
+                    target: win.stage >= 1 ? 1 : 0
+                    stiffness: 380
+                    ratio: 0.8
+                    epsilon: 0.002
+                }
+                SpringValue {
+                    id: heroCorner
+                    target: heroMouse.pressed ? Motion.shapeLarge : heroMouse.containsMouse ? Motion.shapeExtraLarge : Motion.shapeLargeIncreased
+                    stiffness: 620
+                    ratio: 0.68
+                }
+                readonly property real appear: ringSpring.value
+                opacity: Math.max(0, Math.min(1, appear * 1.6))
+                scale: 0.88 + 0.12 * appear
+
+                StateLayer {
+                    tint: win.heroFg
+                    hovered: heroMouse.containsMouse
+                    pressed: heroMouse.pressed
+                    radius: heroCard.radius
+                }
+
+                MouseArea {
+                    id: heroMouse
                     anchors.fill: parent
-                    anchors.leftMargin: 12
-                    anchors.rightMargin: 12
-                    spacing: 10
-                    ShapeBadge {
-                        Layout.preferredWidth: 36
-                        Layout.preferredHeight: 36
-                        calmRest: false
-                        shapeRest: tile.modelData.shape
-                        shapeActive: tile.modelData.shape
-                        color: tile.modelData.first && Anki.streak > 0 ? Colors.tertiary_container : Colors.primary_container
-                        Icon {
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: {
+                        UiCues.play("tap");
+                        win.page = "stats";
+                    }
+                }
+
+                Tooltip {
+                    text: "Open mining activity"
+                    below: true
+                }
+
+                // top eyebrow & goal/overdrive pill
+                RowLayout {
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.leftMargin: 14
+                    anchors.rightMargin: 14
+                    anchors.topMargin: 12
+                    spacing: 8
+
+                    Rectangle {
+                        implicitHeight: 26
+                        implicitWidth: eyebrowRow.implicitWidth + 18
+                        radius: height / 2
+                        color: win.heroPillBg
+                        Behavior on color { ColorFade {} }
+                        Row {
+                            id: eyebrowRow
                             anchors.centerIn: parent
-                            size: 20
-                            name: tile.modelData.icon
-                            color: tile.modelData.first && Anki.streak > 0 ? Colors.on_tertiary_container : Colors.on_primary_container
+                            spacing: 5
+                            Icon {
+                                anchors.verticalCenter: parent.verticalCenter
+                                size: 14
+                                name: Anki.overGoal ? "bolt" : Anki.goalMet ? "check" : "local_fire_department"
+                                color: win.heroPillFg
+                            }
+                            StyledText {
+                                anchors.verticalCenter: parent.verticalCenter
+                                role: "labelMedium"
+                                emphasized: true
+                                preset: Anki.overGoal ? "live" : "badge"
+                                active: Anki.goalMet
+                                color: win.heroPillFg
+                                text: Anki.overGoal ? "Overdrive" : Anki.goalMet ? "Goal met" : "Daily mining"
+                            }
+                            Icon {
+                                anchors.verticalCenter: parent.verticalCenter
+                                size: 14
+                                name: "chevron_right"
+                                color: win.heroPillFg
+                            }
                         }
+                    }
+
+                    Item { Layout.fillWidth: true }
+
+                    // spinning cookie9 overdrive medallion when past goal, otherwise compact goal pill
+                    ShapeBadge {
+                        visible: Anki.overGoal
+                        width: 32
+                        height: 32
+                        shapeRest: "cookie9"
+                        shapeActive: "cookie9"
+                        calmRest: false
+                        active: true
+                        spinning: win.isOpen && Anki.overGoal
+                        spinSpeed: 28
+                        color: Colors.tertiary
+                        StyledText {
+                            anchors.centerIn: parent
+                            role: "labelSmall"
+                            emphasized: true
+                            preset: "badge"
+                            active: true
+                            color: Colors.on_tertiary
+                            text: "+" + (Anki.minedToday - Anki.todayGoal)
+                        }
+                    }
+
+                    Rectangle {
+                        visible: !Anki.overGoal
+                        implicitHeight: 26
+                        implicitWidth: goalPillText.implicitWidth + 18
+                        radius: height / 2
+                        color: Anki.goalMet ? Colors.tertiary : Colors.surface
+                        Behavior on color { ColorFade {} }
+                        StyledText {
+                            id: goalPillText
+                            anchors.centerIn: parent
+                            role: "labelMedium"
+                            emphasized: true
+                            preset: "badge"
+                            active: Anki.goalMet
+                            color: Anki.goalMet ? Colors.on_tertiary : Colors.on_surface_variant
+                            text: "Goal " + Anki.todayGoal
+                        }
+                    }
+                }
+
+                Item {
+                    id: ringBox
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    anchors.bottom: parent.bottom
+                    anchors.bottomMargin: 12
+                    width: 168
+                    height: 168
+
+                    WavyRing {
+                        anchors.fill: parent
+                        value: Math.min(1, win.frac) * Math.max(0, Math.min(1, heroCard.appear))
+                        waving: Anki.online && win.isOpen
+                        idleDrift: 1.2
+                        quicken: true
+                        pace: win.frac
+                        overdrive: Anki.overGoal
+                        overValue: Math.min(1, win.frac - 1)
+                        overColor: Colors.on_tertiary_container
+                        activeColor: Anki.goalMet ? Colors.tertiary : Colors.primary
+                        trackColor: Anki.goalMet ? Qt.alpha(Colors.on_tertiary_container, 0.18) : Colors.secondary_container
                     }
                     ColumnLayout {
+                        anchors.centerIn: parent
                         spacing: 0
-                        RollingDigits {
-                            role: "titleLarge"
-                            color: Colors.on_surface
-                            text: String(tile.modelData.value)
-                        }
-                        StyledText {
-                            role: "bodySmall"
-                            color: Colors.on_surface_variant
-                            text: tile.modelData.label + (tile.modelData.value === 1 ? " day" : " days")
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // ---- cards per day ----
-    DayMarkPicker {
-        Layout.fillWidth: true
-        key: win.pickedDay !== "" ? win.pickedDay : Anki.todayKey
-    }
-    HeatmapGrid {
-        id: heat
-        Layout.alignment: Qt.AlignHCenter
-        weeks: 15
-        dayInfo: win.dayInfo
-        selectedKey: win.pickedDay
-        onDaySelected: key => win.pickedDay = win.pickedDay === key ? "" : key
-        property real appear: win.stage >= 3 ? 1 : 0
-        Behavior on appear { Spring { speed: "default" } }
-        opacity: Math.max(0, Math.min(1, appear * 1.6))
-    }
-
-    // ---- latest words ----
-    Collapse {
-        open: Anki.words.length > 0
-        Layout.fillWidth: true
-        ColumnLayout {
-            spacing: 3
-            property real appear: win.stage >= 4 ? 1 : 0
-            Behavior on appear { Spring { speed: "default" } }
-            opacity: Math.max(0, Math.min(1, appear * 1.6))
-
-            StyledText {
-                Layout.leftMargin: 4
-                Layout.bottomMargin: 2
-                role: "labelLarge"
-                emphasized: true
-                color: Colors.on_surface_variant
-                text: "Latest words"
-            }
-            Repeater {
-                model: Anki.words.slice(0, 5)
-                delegate: Rectangle {
-                    id: row
-                    required property var modelData
-                    required property int index
-                    readonly property int last: Math.min(5, Anki.words.length) - 1
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: 52
-                    color: Colors.surface_container_high
-                    topLeftRadius: index === 0 ? 20 : 4
-                    topRightRadius: index === 0 ? 20 : 4
-                    bottomLeftRadius: index === last ? 20 : 4
-                    bottomRightRadius: index === last ? 20 : 4
-
-                    RowLayout {
-                        anchors.fill: parent
-                        anchors.leftMargin: 16
-                        anchors.rightMargin: 16
-                        spacing: 8
-                        ColumnLayout {
-                            Layout.fillWidth: true
-                            spacing: 0
+                        RowLayout {
+                            Layout.alignment: Qt.AlignHCenter
+                            spacing: 2
+                            RollingDigits {
+                                Layout.alignment: Qt.AlignBottom
+                                role: Anki.minedToday >= 100 ? "displaySmall" : "displayMedium"
+                                preset: "hero"
+                                active: Anki.goalMet
+                                color: win.heroFg
+                                text: String(Anki.minedToday)
+                            }
                             StyledText {
-                                Layout.fillWidth: true
-                                jp: true
+                                Layout.alignment: Qt.AlignBottom
+                                Layout.bottomMargin: 6
                                 role: "titleMedium"
                                 emphasized: true
-                                elide: Text.ElideRight
-                                text: row.modelData.expression + (row.modelData.reading && row.modelData.reading !== row.modelData.expression ? "  " + row.modelData.reading : "")
-                            }
-                            StyledText {
-                                Layout.fillWidth: true
-                                jp: true
-                                role: "bodySmall"
-                                color: Colors.on_surface_variant
-                                elide: Text.ElideRight
-                                text: row.modelData.sentence
+                                preset: "clock"
+                                color: win.heroSubFg
+                                text: "/" + Anki.todayGoal
                             }
                         }
                         StyledText {
-                            role: "bodySmall"
-                            color: Colors.on_surface_variant
-                            text: win.when(row.modelData)
+                            Layout.alignment: Qt.AlignHCenter
+                            Layout.maximumWidth: 126
+                            horizontalAlignment: Text.AlignHCenter
+                            wrapMode: Text.WordWrap
+                            role: "labelMedium"
+                            emphasized: true
+                            preset: "eyebrow"
+                            color: win.heroSubFg
+                            text: win.caption
                         }
                     }
                 }
             }
-        }
-    }
 
-    // ---- reviews and the goal ----
+            // ---- streak and best bento tiles (click to open Stats) ----
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                SpringValue {
+                    id: bentoSpring
+                    target: win.stage >= 2 ? 1 : 0
+                    stiffness: 380
+                    ratio: 0.8
+                    epsilon: 0.002
+                }
+                opacity: Math.max(0, Math.min(1, bentoSpring.value * 1.6))
+                scale: 0.92 + 0.08 * bentoSpring.value
+
+                Repeater {
+                    model: [
+                        { icon: "local_fire_department", label: "Streak", value: Anki.streak, first: true },
+                        { icon: "bolt", label: "Best", value: Anki.best, first: false }
+                    ]
+                    delegate: Rectangle {
+                        id: tile
+                        required property var modelData
+                        readonly property bool hotStreak: modelData.first && Anki.streak > 0
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 66
+                        color: hotStreak ? Colors.tertiary_container
+                            : modelData.first ? Colors.surface_container_highest : Colors.primary_container
+                        Behavior on color { ColorFade {} }
+                        radius: Motion.shapeLarge
+
+                        readonly property color fg: hotStreak ? Colors.on_tertiary_container
+                            : modelData.first ? Colors.on_surface : Colors.on_primary_container
+                        readonly property color subFg: hotStreak ? Qt.alpha(Colors.on_tertiary_container, 0.82)
+                            : modelData.first ? Colors.on_surface_variant : Qt.alpha(Colors.on_primary_container, 0.82)
+
+                        StateLayer {
+                            tint: tile.fg
+                            hovered: tileMouse.containsMouse
+                            pressed: tileMouse.pressed
+                            radius: tile.radius
+                        }
+
+                        MouseArea {
+                            id: tileMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                UiCues.play("tap");
+                                win.page = "stats";
+                            }
+                        }
+
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: 12
+                            anchors.rightMargin: 12
+                            spacing: 12
+
+                            ShapeBadge {
+                                Layout.preferredWidth: 44
+                                Layout.preferredHeight: 44
+                                shapeRest: tile.modelData.first ? "cookie4" : "clover4"
+                                shapeActive: "sunny"
+                                calmRest: false
+                                active: tile.modelData.first && Anki.streak >= 7
+                                spinning: tile.modelData.first && Anki.streak >= 7 && win.isOpen
+                                spinSpeed: 16
+                                color: tile.hotStreak ? Colors.tertiary
+                                    : tile.modelData.first ? Colors.secondary_container : Colors.primary
+                                Behavior on color { ColorFade {} }
+                                Icon {
+                                    anchors.centerIn: parent
+                                    size: 22
+                                    name: tile.modelData.icon
+                                    color: tile.hotStreak ? Colors.on_tertiary
+                                        : tile.modelData.first ? Colors.on_secondary_container : Colors.on_primary
+                                }
+                            }
+
+                            ColumnLayout {
+                                spacing: 0
+                                RollingDigits {
+                                    role: "headlineSmall"
+                                    preset: "clock"
+                                    active: tileMouse.containsMouse || tile.hotStreak
+                                    color: tile.fg
+                                    text: String(tile.modelData.value)
+                                }
+                                StyledText {
+                                    role: "labelMedium"
+                                    emphasized: true
+                                    preset: "eyebrow"
+                                    color: tile.subFg
+                                    text: tile.modelData.first ? "Day streak" : "Best streak"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ---- latest words ----
+            Collapse {
+                open: Anki.words.length > 0
+                frameSpring: true
+                Layout.fillWidth: true
+                ColumnLayout {
+                    spacing: 2
+                    SpringValue {
+                        id: wordsSpring
+                        target: win.stage >= 3 ? 1 : 0
+                        stiffness: 380
+                        ratio: 0.8
+                        epsilon: 0.002
+                    }
+                    opacity: Math.max(0, Math.min(1, wordsSpring.value * 1.6))
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Layout.leftMargin: 4
+                        Layout.rightMargin: 2
+                        Layout.bottomMargin: 4
+                        StyledText {
+                            role: "labelLarge"
+                            emphasized: true
+                            preset: "eyebrow"
+                            color: Colors.on_surface_variant
+                            text: "Latest words"
+                        }
+                        Item { Layout.fillWidth: true }
+                        Rectangle {
+                            implicitHeight: 22
+                            implicitWidth: wordCountLabel.implicitWidth + 14
+                            radius: height / 2
+                            color: Colors.secondary_container
+                            StyledText {
+                                id: wordCountLabel
+                                anchors.centerIn: parent
+                                role: "labelSmall"
+                                emphasized: true
+                                preset: "badge"
+                                color: Colors.on_secondary_container
+                                text: Anki.words.length + " recent"
+                            }
+                        }
+                    }
+
+                    Repeater {
+                        model: Anki.words.slice(0, 4)
+                        delegate: SegmentedItem {
+                            id: row
+                            required property var modelData
+                            required property int index
+                            readonly property int lastIdx: Math.min(4, Anki.words.length) - 1
+                            readonly property bool isToday: modelData.day === Anki.todayKey
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 60
+                            first: index === 0
+                            last: index === lastIdx
+                            hovered: wordMouse.containsMouse
+                            pressed: wordMouse.pressed
+                            color: Colors.surface
+
+                            StateLayer {
+                                id: wordState
+                                hovered: wordMouse.containsMouse
+                                pressed: wordMouse.pressed
+                                tint: Colors.on_surface
+                            }
+                            MouseArea {
+                                id: wordMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: {
+                                    UiCues.play("tap");
+                                    if (AnkiReview.enabled)
+                                        AnkiReview.show("browse");
+                                    else
+                                        Anki.focusAnki();
+                                }
+                            }
+
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.leftMargin: 14
+                                anchors.rightMargin: 12
+                                spacing: 10
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 1
+                                    StyledText {
+                                        Layout.fillWidth: true
+                                        jp: true
+                                        role: "titleMedium"
+                                        emphasized: true
+                                        elide: Text.ElideRight
+                                        text: row.modelData.expression + (row.modelData.reading && row.modelData.reading !== row.modelData.expression ? "  " + row.modelData.reading : "")
+                                    }
+                                    StyledText {
+                                        Layout.fillWidth: true
+                                        jp: true
+                                        role: "bodySmall"
+                                        color: Colors.on_surface_variant
+                                        elide: Text.ElideRight
+                                        text: row.modelData.sentence
+                                    }
+                                }
+                                Rectangle {
+                                    implicitHeight: 24
+                                    Layout.preferredWidth: dayPillText.implicitWidth + 16
+                                    radius: height / 2
+                                    color: row.isToday ? Colors.primary_container : Colors.surface_container_highest
+                                    StyledText {
+                                        id: dayPillText
+                                        anchors.centerIn: parent
+                                        role: "labelSmall"
+                                        emphasized: true
+                                        preset: "badge"
+                                        color: row.isToday ? Colors.on_primary_container : Colors.on_surface_variant
+                                        text: win.when(row.modelData)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } // end homePage
+
+        // ==== STATS PAGE (opened by clicking the Hero Card or Streak/Best tiles) ====
+        ColumnLayout {
+            id: statsPage
+            width: pageDeck.width
+            x: (1 - pageSlide.value) * 32
+            opacity: Math.max(0, (pageSlide.value - 0.15) / 0.85)
+            scale: 0.97 + 0.03 * pageSlide.value
+            visible: pageSlide.value > 0.01
+            enabled: win.page === "stats"
+            spacing: 12
+
+            // Stats page header with back button
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+
+                IconButton {
+                    size: "xs"
+                    style: "tonal"
+                    icon: "arrow_back"
+                    iconSize: 18
+                    onClicked: {
+                        UiCues.play("tap");
+                        win.page = "home";
+                    }
+                    Tooltip {
+                        text: "Back to overview"
+                        below: true
+                    }
+                }
+
+                StyledText {
+                    role: "titleMedium"
+                    emphasized: true
+                    preset: "editorial"
+                    color: Colors.on_surface
+                    text: "Mining activity"
+                }
+
+                Item { Layout.fillWidth: true }
+
+                Rectangle {
+                    implicitHeight: 24
+                    implicitWidth: statsTodayTxt.implicitWidth + 14
+                    radius: height / 2
+                    color: Colors.tertiary_container
+
+                    StyledText {
+                        id: statsTodayTxt
+                        anchors.centerIn: parent
+                        role: "labelSmall"
+                        emphasized: true
+                        preset: "badge"
+                        color: Colors.on_tertiary_container
+                        text: Anki.minedToday + "/" + Anki.todayGoal + " today"
+                    }
+                }
+            }
+
+            // ---- cards per day heatmap card ----
+            Rectangle {
+                Layout.fillWidth: true
+                implicitHeight: heatCol.implicitHeight + 24
+                radius: Motion.shapeLargeIncreased
+                color: Colors.surface_container_highest
+
+                ColumnLayout {
+                    id: heatCol
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.margins: 12
+                    spacing: 10
+
+                    DayMarkPicker {
+                        Layout.fillWidth: true
+                        key: win.pickedDay !== "" ? win.pickedDay : Anki.todayKey
+                    }
+                    HeatmapGrid {
+                        id: heat
+                        Layout.alignment: Qt.AlignHCenter
+                        weeks: 15
+                        dayInfo: win.dayInfo
+                        selectedKey: win.pickedDay
+                        onDaySelected: key => win.pickedDay = win.pickedDay === key ? "" : key
+                    }
+                }
+            }
+        } // end statsPage
+    } // end pageDeck
+
+    // ---- review & goal action row ----
     RowLayout {
         Layout.fillWidth: true
         spacing: 8
-        property real appear: win.stage >= 5 ? 1 : 0
-        Behavior on appear { Spring { speed: "default" } }
-        opacity: Math.max(0, Math.min(1, appear * 1.6))
+
+        SpringValue {
+            id: dockSpring
+            target: win.stage >= 4 ? 1 : 0
+            stiffness: 380
+            ratio: 0.8
+            epsilon: 0.002
+        }
+        opacity: Math.max(0, Math.min(1, dockSpring.value * 1.6))
 
         Button {
             Layout.fillWidth: true
             icon: "play_arrow"
-            style: Anki.online ? "tonal" : "filled"
+            style: "filled"
             size: "m"
-            // kept short: the row also holds three icon buttons in 328 px (the play icon says "review")
+            color: Anki.due > 0 || !Anki.online ? Colors.primary : Colors.tertiary_container
+            contentColor: Anki.due > 0 || !Anki.online ? Colors.on_primary : Colors.on_tertiary_container
             text: !Anki.online ? (AnkiReview.enabled ? "Review" : "Open Anki") : Anki.due > 0 ? Anki.due + " due" : "All done"
-            onClicked: Anki.review()
+            onClicked: {
+                UiCues.play("tap");
+                Anki.review();
+            }
         }
-        // the shell's card browser (only with the shell's own Anki worker)
         Collapse {
             horizontal: true
             frameSpring: true
@@ -323,7 +691,11 @@ BarPopup {
                 style: "tonal"
                 size: "m"
                 widthMode: "narrow"
-                onClicked: AnkiReview.show("browse")
+                onClicked: {
+                    UiCues.play("tap");
+                    AnkiReview.show("browse");
+                }
+                Tooltip { text: "Browse cards" }
             }
         }
         IconButton {
@@ -332,14 +704,22 @@ BarPopup {
             size: "m"
             widthMode: "narrow"
             enabled: Anki.goal > 1
-            onClicked: Anki.setGoal(Anki.goal - 1)
+            onClicked: {
+                UiCues.play("tap");
+                Anki.setGoal(Anki.goal - 1);
+            }
+            Tooltip { text: "Lower daily goal" }
         }
         IconButton {
             icon: "add"
             style: "tonal"
             size: "m"
             widthMode: "narrow"
-            onClicked: Anki.setGoal(Anki.goal + 1)
+            onClicked: {
+                UiCues.play("tap");
+                Anki.setGoal(Anki.goal + 1);
+            }
+            Tooltip { text: "Raise daily goal" }
         }
     }
 

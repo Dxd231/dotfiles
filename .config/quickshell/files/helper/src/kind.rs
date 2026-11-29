@@ -17,7 +17,7 @@ pub fn of_ext(ext: &str) -> Option<&'static str> {
         "txt" | "md" | "srt" | "ass" | "ssa" | "vtt" | "log" | "csv" | "ini" | "conf" | "cfg" => "text",
         "doc" | "docx" | "odt" | "rtf" | "epub" | "xls" | "xlsx" | "ods" | "ppt" | "pptx" | "odp" => "document",
         "ttf" | "otf" | "woff" | "woff2" => "font",
-        "appimage" | "exe" | "deb" | "rpm" => "program",
+        "appimage" | "exe" | "msi" | "bat" | "cmd" | "lnk" | "deb" | "rpm" => "program",
         _ => return None,
     })
 }
@@ -36,7 +36,7 @@ pub fn sniff(path: &Path) -> &'static str {
         "pdf"
     } else if b.starts_with(b"PK\x03\x04") || b.starts_with(b"\x1f\x8b") || b.starts_with(b"\xfd7zXZ") || b.starts_with(b"7z\xbc\xaf") || b.starts_with(b"\x28\xb5\x2f\xfd") {
         "archive"
-    } else if b.starts_with(b"\x7fELF") {
+    } else if b.starts_with(b"\x7fELF") || b.starts_with(b"MZ") {
         "program"
     } else if b.starts_with(b"#!") {
         "code"

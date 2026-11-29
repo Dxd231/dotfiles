@@ -50,8 +50,9 @@ Item {
             return "wait";
         if (missing)
             return "missing";
+        // a program's thumbnail is its icon: shown on the glyph's shape, not as a picture
         if (thumb !== "")
-            return "thumb";
+            return kind === "program" ? "icon" : "thumb";
         if (kind === "folder")
             return "dir";
         // an empty file has nothing to read: its glyph instead
@@ -66,7 +67,7 @@ Item {
     readonly property real naturalWidth: !picBox.on ? 0 : picBox.loaded.width > 0 ? Math.max(96, picBox.loaded.width * 2) : 1e6
     readonly property real naturalHeight: view === "text" ? textBody.implicitHeight
         : view === "dir" ? (count === 0 ? 96 : _dirGrid ? (dirLoader.item ? dirLoader.item.implicitHeight : 96) : dirCol.implicitHeight)
-        : view === "glyph" || view === "missing" ? glyphSize * 120 / 52
+        : view === "glyph" || view === "missing" || view === "icon" ? glyphSize * 120 / 52
         : view === "wait" ? 96 : 0
 
     // a new file's preview lifts in
@@ -243,19 +244,40 @@ Item {
             sourceComponent: fp.dirView
         }
 
-        // anything else, or a file that has gone: a big glyph on a decorative shape
+        // anything else, or a file that has gone: a big glyph on a decorative shape; a program: its own icon there
         ShapeBadge {
+            id: badge
             anchors.centerIn: parent
             width: fp.glyphSize * 120 / 52
             height: width
-            visible: fp.view === "glyph" || fp.view === "missing"
+            visible: fp.view === "glyph" || fp.view === "missing" || fp.view === "icon"
             shapeRest: fp.view === "missing" ? "softBurst" : "cookie4"
             color: fp.view === "missing" ? Colors.error_container : Colors.secondary_container
             Icon {
                 anchors.centerIn: parent
+                visible: fp.view !== "icon"
                 size: fp.glyphSize
                 name: fp.view === "missing" ? "error" : FileKind.glyph(fp.kind)
                 color: fp.view === "missing" ? Colors.on_error_container : Colors.on_secondary_container
+            }
+            // the icon at its own size (a 32 px one doubles, pixel-sharp; a big one shrinks to fit the shape)
+            Image {
+                id: appIcon
+                readonly property real own: Math.max(implicitWidth, implicitHeight)
+                readonly property real box: badge.width * 0.62
+                readonly property real side: own <= 0 || own >= box ? box : own * Math.max(1, Math.min(2, Math.floor(box / own)))
+                anchors.centerIn: parent
+                width: side
+                height: side
+                // Stretch (icons are square): the implicit size stays the icon's own, which `side` reads
+                fillMode: Image.Stretch
+                asynchronous: true
+                sourceSize: Qt.size(256, 256)
+                smooth: side <= own
+                mipmap: side < own
+                source: fp.view === "icon" ? "file://" + fp.thumb : ""
+                opacity: status === Image.Ready ? 1 : 0
+                Behavior on opacity { Fade {} }
             }
         }
 

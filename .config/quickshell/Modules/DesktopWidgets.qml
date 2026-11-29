@@ -14,7 +14,8 @@ import qs.Services
 // windows; `peek` lifts them over a scrim until a click outside, Esc or a second peek. State, positions included,
 // lives in desktop_widgets.json. The clock is one of them (`next clock` swaps its face); its older `clock` IPC
 // target stays as an alias so the keybinds keep working. The weather card reads the Weather service; a tap turns
-// it over to the week's highs and lows.
+// it over to the week's highs and lows; `next weather` (or `weatherFace simple|full`) swaps it to the simple face, the
+// condition shape with one pill standing on the desktop.
 Scope {
     id: root
 
@@ -22,11 +23,12 @@ Scope {
     // lifted over the windows for a look; `raised` holds the top layer until the cards have settled back
     property bool peeking: false
     readonly property bool raised: peeking || lowerLater.running
-    // the cards sit under the windows, so they are only seen while peeking, on a workspace with no windows, or on a
-    // floating (desktop mode) workspace, where the windows leave the desktop showing.
+    // the cards sit under the windows, so they are only seen while peeking, on a workspace with no windows, on a
+    // floating (desktop mode) workspace, or when no window is focused (e.g. clicking the desktop).
     // Endless motion waits for this: a drifting ring re-rendered the whole full-screen layer every frame (~40% CPU)
     readonly property var _ws: (win.screen ? Hyprland.monitorFor(win.screen) : Hyprland.focusedMonitor)?.activeWorkspace ?? null
-    readonly property bool seen: peeking || !_ws || Desktop.isDesktop(_ws.id) || !_ws.toplevels || _ws.toplevels.values.length === 0
+    readonly property bool _noFocusedWindow: !Hyprland.activeToplevel || !(ToplevelManager.activeToplevel?.activated ?? false)
+    readonly property bool seen: !Tv.up && !Tv.gameWs && (peeking || _noFocusedWindow || !_ws || Desktop.isDesktop(_ws.id) || !_ws.toplevels || _ws.toplevels.values.length === 0)
     // name -> { shown, x, y, n }
     property var state: ({})
     // widgets that were on when toggleAll last hid everything
@@ -72,7 +74,14 @@ Scope {
         else
             togglePeek();
     }
+    // ---- the weather: odd roll count = the simple face (shape + one pill), even = the full card ----
+    readonly property bool weatherSimple: entry("weather").n % 2 === 1
+    function setWeatherFace(face) {
+        if ((face === "simple" || face === "full") && (face === "simple") !== weatherSimple)
+            next("weather");
+    }
     readonly property bool anyShown: quoteCard.shown || nowPlayingCard.shown || wordCard.shown || continueCard.shown || clockCard.shown || weatherCard.shown
+    readonly property bool anyHeld: quoteCard.held || nowPlayingCard.held || wordCard.held || continueCard.held || clockCard.held || weatherCard.held
     function peek() { if (anyShown) peeking = true; }
     function unpeek() {
         if (!peeking)
@@ -206,6 +215,8 @@ Scope {
         function toggle(name: string): void { root.toggle(name); }
         function toggleAll(): void { root.toggleAll(); }
         function next(name: string): void { name === "quote" ? root.rollQuote() : root.next(name); }
+        // weather: simple | full
+        function weatherFace(face: string): void { root.setWeatherFace(face); }
         function quoteSource(source: string): void { root.setQuoteMode(source); }
         function resetPosition(name: string): void { root.resetPosition(name); }
         function peek(): void { root.togglePeek(); }
@@ -283,12 +294,15 @@ Scope {
         // only while peeking, for Esc
         WlrLayershell.keyboardFocus: root.peeking ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
         exclusiveZone: 0
-        visible: (quoteCard.busy || nowPlayingCard.busy || wordCard.busy || continueCard.busy || clockCard.busy || weatherCard.busy)
+        // the TV overlay covers the desktop: the widgets stand down (and stop their idle motion)
+        visible: !Tv.up && !Tv.gameWs && (quoteCard.busy || nowPlayingCard.busy || wordCard.busy || continueCard.busy || clockCard.busy || weatherCard.busy)
         anchors { left: true; right: true; top: true; bottom: true }
         color: "transparent"
         mask: Region {
             // peeking: the whole screen, so a click beside the cards drops them back
             Region { item: root.peeking ? scrim : null }
+            // a grip is held: the whole screen too, so the pointer can't outrun the card's region and drop the drag
+            Region { item: root.anyHeld ? scrim : null }
             Region { item: quoteCard.busy ? quoteCard : null }
             Region { item: nowPlayingCard.busy ? nowPlayingCard : null }
             Region { item: wordCard.busy ? wordCard : null }
@@ -316,17 +330,18 @@ Scope {
             Keys.onEscapePressed: root.unpeek()
         }
 
+        // Quote of the day — unplated sculptural 48 px tertiary_container pill card
         DesktopCard {
             id: quoteCard
-            width: 440
-            height: 220
+            width: 448
+            height: 244
+            plated: false
             shown: root.isShown("quote")
             above: root.peeking ? 1 : 0
             posX: root.entry("quote").x
             posY: root.entry("quote").y
             homeDx: 0
             homeDy: -200
-            color: Colors.tertiary_container
             onMoved: (x, y) => root.patch("quote", { x: x, y: y })
             onClicked: root.rollQuote()
 
@@ -334,6 +349,8 @@ Scope {
                 anchors.fill: parent
                 quote: root.quoteNow
                 bump: root.entry("quote").n + root.rolls
+                fetching: root.fetching
+                onReroll: root.rollQuote()
             }
         }
 
@@ -341,31 +358,34 @@ Scope {
         DesktopCard {
             id: nowPlayingCard
             width: 440
-            height: 232
+            height: 256
             shown: root.isShown("nowplaying") && Lyrics.hasPlayer
             above: root.peeking ? 1 : 0
             posX: root.entry("nowplaying").x
             posY: root.entry("nowplaying").y
             homeDx: -460
             homeDy: 0
-            color: Colors.secondary_container
+            color: "transparent"
             onMoved: (x, y) => root.patch("nowplaying", { x: x, y: y })
 
-            WidgetNowPlaying { anchors.fill: parent }
+            WidgetNowPlaying {
+                anchors.fill: parent
+                seen: root.seen
+            }
         }
 
-        // a mined word; tap turns it over, its header pill (or `next word`) picks another
+        // a mined word; unplated 3D-flipping expressive flashcard (primary front / secondary back)
         DesktopCard {
             id: wordCard
-            width: 400
-            height: 232
+            width: 424
+            height: 256
+            plated: false
             shown: root.isShown("word")
             above: root.peeking ? 1 : 0
             posX: root.entry("word").x
             posY: root.entry("word").y
             homeDx: -460
             homeDy: -250
-            color: Colors.primary_container
             onMoved: (x, y) => root.patch("word", { x: x, y: y })
             onClicked: wordFace.flip()
 
@@ -377,11 +397,12 @@ Scope {
             }
         }
 
-        // only while there is something to pick up again
+        // only while there is something to pick up again; unplated Android 16 split-bento of floating cover tiles
         DesktopCard {
             id: continueCard
-            width: 440
-            height: 220
+            width: 448
+            height: 248
+            plated: false
             shown: root.isShown("continue") && continueFace.hasAny
             above: root.peeking ? 1 : 0
             posX: root.entry("continue").x
@@ -426,11 +447,13 @@ Scope {
             }
         }
 
-        // the weather here (or at a pinned place); tap turns it over to the week's highs and lows
+        // the weather here (or at a pinned place); unplated Android 16 pill stack (hero pill + docked forecast pill),
+        // tap turns it over to the 14-day/7-day trend card; the place pill folds it to the 168px sculptural totem
         DesktopCard {
             id: weatherCard
-            width: 440
-            height: 300
+            width: weatherFace.contentWidth
+            height: weatherFace.contentHeight
+            plated: false
             shown: root.isShown("weather")
             above: root.peeking ? 1 : 0
             posX: root.entry("weather").x
@@ -438,11 +461,13 @@ Scope {
             homeDx: 460
             homeDy: -250
             onMoved: (x, y) => root.patch("weather", { x: x, y: y })
-            onClicked: weatherFace.flip()
+            onClicked: (x, y) => weatherFace.tapAt(x, y)
 
             WidgetWeather {
                 id: weatherFace
                 anchors.fill: parent
+                simple: root.weatherSimple
+                onToggleFace: root.next("weather")
             }
         }
     }

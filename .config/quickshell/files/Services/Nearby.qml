@@ -7,6 +7,7 @@ import qs
 // Finder's side of LocalSend: a client of the main shell's worker (scripts/localsend.py, owned by
 // Services/LocalSend.qml there) over its Unix socket. Nearby devices, and sends with their progress by id.
 // Without the shell there is no worker: `up` stays false and the share card says so.
+// Remembered devices (`known`) that are nearby are the sidebar's device rows; it stays connected for them.
 Singleton {
     id: nb
 
@@ -15,6 +16,10 @@ Singleton {
     property bool listening: false
     property string alias: ""
     property var devices: []
+    // the remembered devices: [{ fingerprint, alias, deviceType, last }], nearby or not
+    property var known: []
+    // the remembered ones nearby now: the sidebar's rows
+    readonly property var nearbyKnown: devices.filter(d => d.known)
     // sends by id: { sid, to, alias, state: waiting|sending|done|declined|busy|failed|stopped, done, total, count, error }
     property var sends: ({})
     // the latest send to each device (fingerprint -> send), for the card's rings
@@ -32,6 +37,25 @@ Singleton {
     }
     function stop(sid) { _cmd({ cmd: "stop", sid: sid }); }
     function scan() { _cmd({ cmd: "scan" }); }
+    // forget a device (its sidebar row goes; the snackbar's Undo brings it back)
+    function forget(fingerprint) { _cmd({ cmd: "forget", fingerprint: fingerprint }); }
+    function restore(fingerprint, entry) { _cmd({ cmd: "restore", fingerprint: fingerprint, entry: entry }); }
+    // a device's name, nearby or remembered
+    function aliasOf(fingerprint) {
+        const d = devices.find(x => x.fingerprint === fingerprint) || known.find(x => x.fingerprint === fingerprint);
+        return d ? d.alias : "";
+    }
+    // the icon for a LocalSend deviceType (mobile, desktop, web, headless, server)
+    function iconOf(type) {
+        return type === "mobile" ? "mobile_3" : type === "web" ? "public" : type === "headless" ? "terminal" : "computer";
+    }
+    // a device's received files as a place: "device:<fingerprint>"
+    readonly property string scheme: "device:"
+    function pathOf(fingerprint) { return scheme + fingerprint; }
+    function isDevicePath(p) { return p.startsWith(scheme); }
+    function fingerprintOf(p) { return isDevicePath(p) ? p.slice(scheme.length) : ""; }
+    // what came in: a device's view lists again
+    signal received(string fingerprint)
     // a finished ring goes back to the plain avatar
     function clear(fingerprint) {
         const b = Object.assign({}, byDevice);
@@ -67,6 +91,13 @@ Singleton {
             listening = o.listening;
         } else if (o.event === "devices") {
             devices = o.list;
+        } else if (o.event === "known") {
+            known = o.list;
+        } else if (o.event === "forgot") {
+            const name = o.entry.alias || "the device";
+            Ops.say("Forgot " + name, Ops._push({ kind: "device", fingerprint: o.fingerprint, entry: o.entry, undone: "Remembered " + name + " again" }));
+        } else if (o.event === "recv" && o.state === "done") {
+            received(o.from.fingerprint);
         } else if (o.event === "send" && sends[o.sid]) {
             const was = sends[o.sid].state;
             _track(Object.assign({}, sends[o.sid], o));
@@ -104,11 +135,12 @@ Singleton {
                 nb.devices = [];
         }
     }
-    // connect while the card is open or a send runs; the shell may start (or restart) later
+    // always connected (the sidebar shows the remembered devices nearby); the shell may start (or restart)
+    // later: try again every 2 s while the card is open or a send runs, else every 10 s
     readonly property bool _busy: Object.keys(sends).some(k => ["waiting", "sending"].indexOf(sends[k].state) >= 0)
     Timer {
-        interval: 2000
-        running: (nb.wanted || nb._busy) && !sock.connected
+        interval: nb.wanted || nb._busy ? 2000 : 10000
+        running: !sock.connected
         repeat: true
         triggeredOnStart: true
         onTriggered: sock.connected = true
@@ -120,5 +152,14 @@ Singleton {
         repeat: true
         triggeredOnStart: true
         onTriggered: nb.scan()
+    }
+    // otherwise a quiet announcement every 30 s (no sweep of the network) keeps the rows true: a device that
+    // stops answering drops out after two minutes
+    Timer {
+        interval: 30000
+        running: !nb.wanted && sock.connected
+        repeat: true
+        triggeredOnStart: true
+        onTriggered: nb._cmd({ cmd: "scan", quiet: true })
     }
 }

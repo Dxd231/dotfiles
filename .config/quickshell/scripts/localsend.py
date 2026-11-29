@@ -10,13 +10,18 @@ $XDG_RUNTIME_DIR/qs-localsend.sock): the same commands, and every event goes to 
 
 Identity: the first run copies the LocalSend app's alias, certificate and key (so phones that know this
 PC keep knowing it), else makes its own with openssl. Kept in DIR/identity.json, DIR/cert.pem, DIR/key.pem.
-Devices whose transfers were accepted with `remember` are known (DIR/known.json) and go through unasked.
+Devices whose transfers were accepted with `remember`, or that took a send of ours, are known (DIR/known.json)
+and go through unasked. Every finished receive is noted in DIR/history.jsonl ({fingerprint, alias, at, paths}),
+which Finder's helper reads for a device's received files.
 
-Commands: {cmd: scan} · {cmd: hello} (resend ready + devices) · {cmd: accept, session, remember}
-  · {cmd: decline, session} · {cmd: cancel, session} (a receive) · {cmd: send, sid, to, paths}
-  · {cmd: stop, sid} (a send) · {cmd: forget, fingerprint}
-Events: ready · status {listening, error} · devices {list} · recv {session, state, from, files, done,
-  total, dir, paths} · message {from, text} · send {sid, to, state, done, total, count, error}
+Commands: {cmd: scan, quiet} (quiet: announce only, no sweep) · {cmd: hello} (resend ready + devices + known)
+  · {cmd: accept, session, remember} · {cmd: decline, session} · {cmd: cancel, session} (a receive)
+  · {cmd: send, sid, to, paths} · {cmd: stop, sid} (a send) · {cmd: forget, fingerprint}
+  · {cmd: restore, fingerprint, entry} (undo a forget)
+  · {cmd: visibility, mode} (who may find us and send: everyone | known | off; kept in DIR/visibility)
+Events: ready {…, visibility} · visibility {mode} · status {listening, error} · devices {list} · known {list: [{fingerprint, alias, deviceType, last}]}
+  · forgot {fingerprint, entry} · recv {session, state, from, files, done, total, dir, paths}
+  · message {from, text} · send {sid, to, state, done, total, count, error}
 recv states: asking → receiving → done | declined | cancelled | failed
 send states: preparing → waiting → sending → done | declined | busy | failed | stopped
 """
@@ -61,6 +66,8 @@ sess_lock = threading.Lock()
 sends = {}             # sid -> {"stop": Event, "conn": HTTPSConnection|None, "session": str|None, "dev": dict}
 listening = False
 last_sweep = 0.0
+VIS_MODES = ("everyone", "known", "off")
+visibility = "everyone"   # who may find us (answered announcements, register) and send to us
 
 
 # ---- io ----
@@ -135,10 +142,60 @@ def load_known():
         pass
 
 
+def load_visibility():
+    global visibility
+    try:
+        with open(os.path.join(A.state, "visibility")) as f:
+            v = f.read().strip()
+        if v in VIS_MODES:
+            visibility = v
+    except OSError:
+        pass
+
+
+def set_visibility(mode):
+    global visibility
+    if mode not in VIS_MODES:
+        return
+    visibility = mode
+    os.makedirs(A.state, exist_ok=True)
+    with open(os.path.join(A.state, "visibility"), "w") as f:
+        f.write(mode)
+    emit({"event": "visibility", "mode": mode})
+
+
+def allowed(fp):
+    """May this device see us / send to us? Our own sends and scans work in every mode."""
+    return visibility == "everyone" or (visibility == "known" and fp in known)
+
+
+def emit_known():
+    emit({"event": "known", "list": [dict(v, fingerprint=fp) for fp, v in known.items()]})
+
+
+def known_changed():
+    save_json(os.path.join(A.state, "known.json"), known)
+    emit_known()
+    emit_devices()
+
+
 def remember(info):
     known[info["fingerprint"]] = {"alias": info.get("alias", ""), "deviceType": info.get("deviceType") or "desktop",
                                   "last": int(time.time())}
-    save_json(os.path.join(A.state, "known.json"), known)
+    known_changed()
+
+
+def note_received(s, paths):
+    """One line per finished receive, for the device's received files in Finder."""
+    if not s["from"].get("fingerprint") or not paths:
+        return
+    line = json.dumps({"fingerprint": s["from"]["fingerprint"], "alias": s["from"].get("alias", ""),
+                       "at": int(time.time()), "paths": paths}, ensure_ascii=False)
+    try:
+        with open(os.path.join(A.state, "history.jsonl"), "a") as f:
+            f.write(line + "\n")
+    except OSError as e:
+        log("history:", e)
 
 
 # ---- devices ----
@@ -277,7 +334,7 @@ def multicast_loop():
         if not isinstance(info, dict) or info.get("fingerprint") == me["fingerprint"]:
             continue
         add_device(info, ip)
-        if info.get("announce") or info.get("announcement"):
+        if (info.get("announce") or info.get("announcement")) and allowed(info.get("fingerprint", "")):
             threading.Thread(target=register_with, args=(info, ip), daemon=True).start()
 
 
@@ -303,15 +360,18 @@ def sweep():
         list(ex.map(one, hosts))
 
 
-def scan():
-    # devices answer every announcement while their LocalSend is open; one silent for 3 min is gone
+def scan(quiet=False):
+    # devices answer every announcement while their LocalSend is open; one silent for 2 min is gone
+    # (Finder announces every 30 s while it runs, so that is four missed answers)
     with dev_lock:
-        old = [fp for fp, d in devices.items() if time.time() - d["seen"] > 180]
+        old = [fp for fp, d in devices.items() if time.time() - d["seen"] > 120]
         for fp in old:
             del devices[fp]
     if old:
         emit_devices()
     announce(True)
+    if quiet:
+        return
 
     def later():
         global last_sweep
@@ -360,7 +420,9 @@ def end_session(s, state, **kw):
             return
         del sessions[s["id"]]
     s["state"] = state
-    if state != "done":
+    if state == "done":
+        note_received(s, kw.get("paths") or [])
+    else:
         for f in s["files"].values():
             if f.get("part") and os.path.exists(f["part"]):
                 os.unlink(f["part"])
@@ -413,6 +475,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             info = self.body()
             if info:
                 add_device(info, ip)
+            if not allowed((info or {}).get("fingerprint", "")):
+                return self.reply(403)
             return self.reply(200, me)
         if u.path == API + "prepare-upload":
             return self.prepare(self.body(), ip)
@@ -479,6 +543,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if not b or not isinstance(b.get("files"), dict) or not isinstance(b.get("info"), dict):
             return self.reply(400)
         info = b["info"]
+        if not allowed(info.get("fingerprint", "")):
+            return self.reply(403)
         frm = {"fingerprint": info.get("fingerprint", ""), "alias": info.get("alias", "?"),
                "deviceType": info.get("deviceType") or "desktop", "deviceModel": info.get("deviceModel"), "ip": ip,
                "known": info.get("fingerprint", "") in known}
@@ -673,6 +739,7 @@ def send_files(sid, fp, paths):
         sends.pop(sid, None)
         return
     if code == 204:
+        remember(dev)
         emit(dict(base, state="done", done=total))
         return
     if code != 200 or not body:
@@ -716,6 +783,7 @@ def send_files(sid, fp, paths):
             c.close()
             if resp.status != 200:
                 raise OSError(f"HTTP {resp.status}")
+        remember(dev)
         emit(dict(base, state="done", done=done))
     except (OSError, http.client.HTTPException, InterruptedError) as e:
         stopped = st["stop"].is_set()
@@ -747,13 +815,14 @@ def stop_send(sid):
 def handle(o):
     cmd = o.get("cmd")
     if cmd == "hello":
-        emit(dict({"event": "ready", "dest": A.dest, "listening": listening}, **me))
+        emit(dict({"event": "ready", "dest": A.dest, "listening": listening, "visibility": visibility}, **me))
         emit_devices()
+        emit_known()
         with sess_lock:
             for s in sessions.values():
                 recv_event(s, s["state"])
     elif cmd == "scan":
-        scan()
+        scan(bool(o.get("quiet")))
     elif cmd in ("accept", "decline"):
         with sess_lock:
             s = sessions.get(o.get("session", ""))
@@ -775,10 +844,20 @@ def handle(o):
                                                   list(o.get("paths") or [])), daemon=True).start()
     elif cmd == "stop":
         stop_send(str(o.get("sid", "")))
+    elif cmd == "visibility":
+        set_visibility(str(o.get("mode", "")))
     elif cmd == "forget":
-        if known.pop(o.get("fingerprint", ""), None):
-            save_json(os.path.join(A.state, "known.json"), known)
-            emit_devices()
+        fp = o.get("fingerprint", "")
+        entry = known.pop(fp, None)
+        if entry:
+            known_changed()
+            emit({"event": "forgot", "fingerprint": fp, "entry": entry})
+    elif cmd == "restore":
+        fp, entry = o.get("fingerprint", ""), o.get("entry")
+        if fp and isinstance(entry, dict) and fp not in known:
+            known[fp] = {"alias": str(entry.get("alias", "")), "deviceType": str(entry.get("deviceType") or "desktop"),
+                         "last": int(entry.get("last") or time.time())}
+            known_changed()
 
 
 def handle_line(line):
@@ -837,7 +916,8 @@ def main():
     cert, key = load_identity()
     CERT = (cert, key)
     load_known()
-    emit(dict({"event": "ready", "dest": A.dest, "listening": False}, **me))
+    load_visibility()
+    emit(dict({"event": "ready", "dest": A.dest, "listening": False, "visibility": visibility}, **me))
     threading.Thread(target=socket_server, daemon=True).start()
     threading.Thread(target=multicast_loop, daemon=True).start()
     threading.Thread(target=serve, args=(cert, key), daemon=True).start()

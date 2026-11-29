@@ -37,7 +37,8 @@ QtObject {
             if (p !== peek.path)
                 return;
             const f = r.error ? { path: p, exists: false } : r;
-            if (!f.exists || _thumbKinds.indexOf(f.kind) < 0) {
+            // a Windows program's thumbnail is its icon (exe-thumbnailer)
+            if (!f.exists || (_thumbKinds.indexOf(f.kind) < 0 && !(f.kind === "program" && /\.exe$/i.test(p)))) {
                 peek._land(p, f, "");
                 return;
             }

@@ -25,7 +25,10 @@ Item {
     onViewIndexChanged: vp.target = viewIndex
     Component.onCompleted: vp.jump(viewIndex)
     // a new volume, an offset toggle or a mode switch lands without sliding
-    onViewsChanged: Qt.callLater(() => vp.jump(sv.viewIndex))
+    // (a 0 ms Timer, not Qt.callLater: the Timer dies with the view, a queued closure fired after teardown and threw
+    // "jump is not a function")
+    onViewsChanged: rejump.restart()
+    Timer { id: rejump; interval: 0; onTriggered: vp.jump(sv.viewIndex) }
 
     // left and right edge of the current view's pages, in this item's coordinates
     function pageSpan() {

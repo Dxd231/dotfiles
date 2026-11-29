@@ -10,12 +10,16 @@ OUT="${1:-$HOME/.cache/quickshell-sddm/theme}"
 rm -rf "$OUT"; mkdir -p "$OUT/state"
 
 for c in WavyRing MorphShape LoadingIndicator RollingDigits Icon Elevation Spring Fade ColorFade \
-         StyledText IconButton StateLayer Clickable ShapeBadge Appear ShapeField Backdrop AnalogClock SpringValue; do
+         StyledText IconButton StateLayer Clickable ShapeBadge Appear ShapeField Backdrop AnalogClock SpringValue \
+         MaterialShape SwapText Collapse; do
     grep -v '^import qs' "$SHELL_DIR/Components/$c.qml" > "$OUT/$c.qml"
 done
 for s in Motion Typography Shapes; do
     cp "$SHELL_DIR/$s.qml" "$OUT/$s.qml"
 done
+# Shapes.qml imports the shape port from Components/ next to it
+mkdir -p "$OUT/Components"
+cp "$SHELL_DIR/Components/GraphicsShapes.js" "$SHELL_DIR/Components/MaterialShapes.js" "$OUT/Components/"
 # the greeter can't read ~/.local/share/fonts (where Google Sans Flex lives), so keep static Google Sans
 sed -i 's/property string fontSet: "flex"/property string fontSet: "classic"/' "$OUT/Typography.qml"
 cp "$SRC"/Main.qml "$SRC"/GreeterView.qml "$SRC"/metadata.desktop "$SRC"/theme.conf "$OUT/"
@@ -24,10 +28,24 @@ python3 - "$SHELL_DIR/Components/icons.json" "$OUT/IconPaths.qml" <<'PY'
 import json, sys
 src, dst = sys.argv[1:]
 d = json.load(open(src))
-keep = ["lock", "error", "password", "keyboard_capslock", "bedtime", "restart_alt", "power_settings_new", "desktop_windows"]
-out = {k: {n: d[k][n] for n in keep if n in d[k]} for k in ("filled", "outlined")}
-open(dst, "w").write("pragma Singleton\nimport QtQuick\n\nQtObject {\n    readonly property var filled: (%s)\n    readonly property var outlined: (%s)\n}\n"
-                      % (json.dumps(out["filled"]), json.dumps(out["outlined"])))
+keep = ["lock", "error", "password", "keyboard_capslock", "bedtime", "restart_alt", "power_settings_new", "desktop_windows", "arrow_forward", "check", "person"]
+def pick(key, fallback):
+    tbl = d.get(key) or d[fallback]
+    return {n: tbl[n] for n in keep if n in tbl}
+out = {
+    "filled": pick("filled", "filled"),
+    "outlined": pick("outlined", "outlined"),
+    "filledSmall": pick("filledSmall", "filled"),
+    "outlinedSmall": pick("outlinedSmall", "outlined"),
+}
+open(dst, "w").write(
+    "pragma Singleton\nimport QtQuick\n\nQtObject {\n"
+    "    readonly property var filled: (%s)\n"
+    "    readonly property var outlined: (%s)\n"
+    "    readonly property var filledSmall: (%s)\n"
+    "    readonly property var outlinedSmall: (%s)\n"
+    "}\n" % (json.dumps(out["filled"]), json.dumps(out["outlined"]), json.dumps(out["filledSmall"]), json.dumps(out["outlinedSmall"]))
+)
 PY
 
 cat > "$OUT/qmldir" <<'Q'

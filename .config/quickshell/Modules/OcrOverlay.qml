@@ -190,16 +190,16 @@ PanelWindow {
                 color: Qt.alpha(Colors.primary, lit ? 0.3 : 0.14)
                 Behavior on color { ColorFade {} }
                 // the blocks come up one after another, left to right in reading order
-                property real born: 0
-                Behavior on born { Spring { speed: "default" } }
+                property bool bornOn: false
+                SpringValue { id: bornS; target: blk.bornOn ? 1 : 0; stiffness: 380; ratio: 0.8 }
+                SpringValue { id: blkScaleS; target: blk.lit ? 1.015 : 1; stiffness: 700; ratio: 0.8; Component.onCompleted: value = 1 }
                 Timer {
                     interval: 30 + Math.min(blk.index, 20) * 25
                     running: true
-                    onTriggered: blk.born = 1
+                    onTriggered: blk.bornOn = true
                 }
-                opacity: Math.max(0, Math.min(1, blk.born * 1.6))
-                scale: (lit ? 1.015 : 1) * (0.9 + 0.1 * blk.born)
-                Behavior on scale { Spring { speed: "fast" } }
+                opacity: Math.max(0, Math.min(1, bornS.value * 1.6))
+                scale: blkScaleS.value * (0.9 + 0.1 * bornS.value)
                 Rectangle {
                     visible: !!blk.b && blk.b.dialogue
                     x: 8
@@ -213,6 +213,7 @@ PanelWindow {
                         anchors.centerIn: parent
                         role: "labelMedium"
                         emphasized: true
+                        preset: "badge"
                         color: Colors.on_primary
                         text: "Dialogue"
                     }
@@ -258,8 +259,8 @@ PanelWindow {
                 visible: scale > 0.01
                 x: win.dx + (index % 2) * win.dw - 8
                 y: win.dy + Math.floor(index / 2) * win.dh - 8
-                scale: win.hasSel ? (win.dragging ? 1.25 : 1) : 0
-                Behavior on scale { Spring { speed: "fast" } }
+                SpringValue { id: cornerS; target: win.hasSel ? (win.dragging ? 1.25 : 1) : 0; stiffness: 700; ratio: 0.75 }
+                scale: Math.max(0, cornerS.value)
             }
         }
         // size readout
@@ -272,26 +273,37 @@ PanelWindow {
             height: 26
             width: sizeText.implicitWidth + 24
             radius: Motion.shapeMedium
-            color: Colors.surface_container_high
+            color: Colors.inverse_surface
             StyledText {
                 id: sizeText
                 anchors.centerIn: parent
+                color: Colors.inverse_on_surface
                 role: "labelMedium"
                 emphasized: true
+                preset: "clock"
                 text: Math.round(win.selW * win.imgScale) + " × " + Math.round(win.selH * win.imgScale) + "  ·  " + (win.engineNow === "manga" ? "Manga" : "General")
             }
         }
     }
 
-    // the shown box follows the target on a spring, except while the mouse is dragging it
-    property real dx: selX
-    property real dy: selY
-    property real dw: selW
-    property real dh: selH
-    Behavior on dx { enabled: !win.dragging; Spring { speed: "fast" } }
-    Behavior on dy { enabled: !win.dragging; Spring { speed: "fast" } }
-    Behavior on dw { enabled: !win.dragging; Spring { speed: "fast" } }
-    Behavior on dh { enabled: !win.dragging; Spring { speed: "fast" } }
+    // the shown box follows the target on a 100 Hz spring, except while the mouse is dragging it
+    SpringValue { id: dxS; target: win.selX; stiffness: 700; ratio: 0.85 }
+    SpringValue { id: dyS; target: win.selY; stiffness: 700; ratio: 0.85 }
+    SpringValue { id: dwS; target: win.selW; stiffness: 700; ratio: 0.85 }
+    SpringValue { id: dhS; target: win.selH; stiffness: 700; ratio: 0.85 }
+    onDraggingChanged: {
+        if (!dragging) {
+            dxS.value = selX;
+            dyS.value = selY;
+            dwS.value = selW;
+            dhS.value = selH;
+            pill.snap();
+        }
+    }
+    readonly property real dx: win.dragging ? selX : dxS.value
+    readonly property real dy: win.dragging ? selY : dyS.value
+    readonly property real dw: win.dragging ? selW : dwS.value
+    readonly property real dh: win.dragging ? selH : dhS.value
 
     // ---- mouse: drag a new box, move it, or pull a corner ----
     MouseArea {
@@ -472,86 +484,100 @@ PanelWindow {
         }
     }
 
-    // ---- the pill: engine, read, cancel, help ----
-    Rectangle {
+    // ---- the controls (Android 16 layout, docs/m3e/layout.md "Toolbar + FAB"), beside the box ----
+    // the engine as a labelled mode switch on top; under it an icon-only toolbar (text blocks, dialogue box,
+    // help) with Read as the FAB. Every icon has a tooltip with its key; Esc cancels.
+    Item {
         id: pill
-        visible: win.hasSel
-        opacity: win.active ? 1 : 0
-        Behavior on opacity { Fade {} }
-        height: 56
-        width: pillRow.implicitWidth + 24
-        radius: Motion.shapeExtraLarge
-        color: Colors.surface_container_high
+        readonly property bool on: win.active && win.hasSel
+        width: Math.max(modesBar.width, toolsRow.width)
+        height: 64 + 12 + 64
         readonly property real below: win.dy + win.dh + 14
-        x: Math.max(12, Math.min(win.sw - width - 12, win.dx + win.dw / 2 - width / 2))
-        y: below + height > win.sh - 12 ? Math.max(12, win.dy - height - 14) : below
-        Behavior on x { enabled: !win.dragging; Spring { speed: "fast" } }
-        Behavior on y { enabled: !win.dragging; Spring { speed: "fast" } }
+        readonly property real targetX: Math.max(12, Math.min(win.sw - width - 12, win.dx + win.dw / 2 - width / 2))
+        readonly property real targetY: below + height > win.sh - 12 ? Math.max(12, win.dy - height - 14) : below
+        SpringValue { id: pillXS; target: pill.targetX; stiffness: 700; ratio: 0.85 }
+        SpringValue { id: pillYS; target: pill.targetY; stiffness: 700; ratio: 0.85 }
+        function snap() { pillXS.value = targetX; pillYS.value = targetY; }
+        x: win.dragging ? targetX : pillXS.value
+        y: win.dragging ? targetY : pillYS.value
 
-        RowLayout {
-            id: pillRow
-            anchors.centerIn: parent
+        Toolbar {
+            id: modesBar
+            anchors.horizontalCenter: parent.horizontalCenter
+            shown: pill.on
+            ToolbarModes {
+                anchors.verticalCenter: parent.verticalCenter
+                current: win.choice
+                modes: [{ key: "auto", text: "Auto", icon: "wand_stars" }, { key: "manga", text: "Manga", icon: "comic_bubble" },
+                    { key: "paddle", text: "General", icon: "text_fields" }]
+                onPicked: k => win.choice = k
+            }
+        }
+
+        Row {
+            id: toolsRow
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.bottom: parent.bottom
             spacing: 8
-
-            // engine: Auto / Manga / General, with a pill that slides between them. Each segment is as
-            // wide as its label needs
-            Rectangle {
-                id: seg
-                Layout.preferredWidth: segRow.width + 6
-                Layout.preferredHeight: 36
-                radius: Motion.shapeLargeIncreased
-                color: Colors.surface_container_highest
-                readonly property var items: [{ k: "auto", t: "Auto", w: 72 }, { k: "manga", t: "Manga", w: 88 }, { k: "paddle", t: "General", w: 100 }]
-                readonly property int idx: win.choice === "manga" ? 1 : win.choice === "paddle" ? 2 : 0
-
-                Rectangle {
-                    y: 3
-                    height: 30
-                    width: seg.items[seg.idx].w
-                    x: 3 + (seg.idx > 0 ? seg.items[0].w : 0) + (seg.idx > 1 ? seg.items[1].w : 0)
-                    radius: Motion.shapeLarge
-                    color: Colors.secondary_container
-                    Behavior on x { Spring { speed: "default" } }
-                    Behavior on width { Spring { speed: "default" } }
-                }
-                Row {
-                    id: segRow
-                    x: 3
-                    y: 3
-                    Repeater {
-                        model: seg.items
-                        delegate: Clickable {
-                            id: segBtn
-                            required property var modelData
-                            width: modelData.w
-                            height: 30
-                            restRadius: height / 2
-                            pressedRadius: Motion.shapeSmall
-                            onClicked: win.choice = modelData.k
-                            StyledText {
-                                anchors.centerIn: parent
-                                role: "labelLarge"
-                                emphasized: true
-                                color: win.choice === segBtn.modelData.k ? Colors.on_secondary_container : Colors.on_surface_variant
-                                text: segBtn.modelData.t
-                            }
+            Toolbar {
+                anchors.verticalCenter: parent.verticalCenter
+                withFab: true
+                shown: pill.on
+                // the text blocks: a loading indicator while they are being found
+                Item {
+                    anchors.verticalCenter: parent ? parent.verticalCenter : undefined
+                    width: 40
+                    height: 40
+                    IconButton {
+                        anchors.centerIn: parent
+                        opacity: Ocr.detecting ? 0 : 1
+                        Behavior on opacity { Fade {} }
+                        icon: "select_all"
+                        checkable: true
+                        checked: win.blocksOn
+                        style: checked ? "tonal" : "standard"
+                        checkedRadius: height / 2
+                        onClicked: {
+                            win.blocksOn = !win.blocksOn;
+                            if (win.blocksOn && Ocr.blocks.length === 0 && !Ocr.detecting)
+                                Ocr.detect();
                         }
+                        Tooltip { text: win.blocksOn ? "Hide text blocks" : "Show text blocks"; keys: "B" }
+                    }
+                    LoadingIndicator {
+                        anchors.centerIn: parent
+                        implicitWidth: 32
+                        implicitHeight: 32
+                        opacity: Ocr.detecting ? 1 : 0
+                        Behavior on opacity { Fade {} }
+                        visible: opacity > 0.01
+                        running: visible
                     }
                 }
-            }
-            // finding the text blocks
-            Collapse {
-                horizontal: true
-                open: Ocr.detecting
-                LoadingIndicator {
-                    implicitWidth: 28
-                    implicitHeight: 28
-                    running: visible
+                IconButton {
+                    anchors.verticalCenter: parent ? parent.verticalCenter : undefined
+                    icon: "chat_bubble"
+                    onClicked: win.jumpDialogue()
+                    Tooltip { text: "Dialogue box"; keys: "D" }
+                }
+                IconButton {
+                    anchors.verticalCenter: parent ? parent.verticalCenter : undefined
+                    icon: "help"
+                    checkable: true
+                    checked: win.helpOpen
+                    style: checked ? "tonal" : "standard"
+                    checkedRadius: height / 2
+                    onClicked: win.helpOpen = !win.helpOpen
+                    Tooltip { text: "Keys"; keys: "H" }
                 }
             }
-            IconButton { icon: "check"; style: "filled"; size: "s"; onClicked: win.confirm() }
-            IconButton { icon: "close"; style: "tonal"; size: "s"; onClicked: Ocr.cancel() }
-            IconButton { icon: "help"; size: "xs"; checkable: true; checked: win.helpOpen; onClicked: win.helpOpen = !win.helpOpen }
+            Fab {
+                anchors.verticalCenter: parent.verticalCenter
+                shown: pill.on
+                icon: "document_scanner"
+                onClicked: win.confirm()
+                Tooltip { text: "Read text"; keys: "Enter" }
+            }
         }
     }
 
@@ -580,10 +606,10 @@ PanelWindow {
         y: Math.max(12, pill.y - height - 10)
         transformOrigin: Item.BottomRight
         opacity: win.helpOpen && win.active ? 1 : 0
-        scale: win.helpOpen && win.active ? 1 : 0.6
+        SpringValue { id: helpS; target: win.helpOpen && win.active ? 1 : 0.6; stiffness: 700; ratio: 0.78 }
+        scale: helpS.value
         visible: opacity > 0.02
         Behavior on opacity { Fade {} }
-        Behavior on scale { Spring { speed: "fast" } }
 
         ColumnLayout {
             id: helpCol

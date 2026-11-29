@@ -13,18 +13,29 @@ Rectangle {
     // false snaps its colour and width (a card that is still being placed)
     property bool animate: true
 
+    SpringValue {
+        id: widthS
+        target: label.implicitWidth + 20
+        instant: !pill.animate
+        stiffness: 800
+        ratio: 0.6
+    }
+
     implicitHeight: 24
-    implicitWidth: label.implicitWidth + 20
+    implicitWidth: widthS.value
     radius: height / 2
     color: container
+    clip: true
 
     Behavior on color { enabled: pill.animate; ColorFade {} }
-    Behavior on implicitWidth { enabled: pill.animate; Spring { speed: "fast" } }
 
     StyledText {
         id: label
-        anchors.centerIn: parent
+        anchors.left: parent.left
+        anchors.leftMargin: 10
+        anchors.verticalCenter: parent.verticalCenter
         role: "labelMedium"
+        preset: "badge"
         emphasized: true
         jp: pill.jp
         text: pill.text

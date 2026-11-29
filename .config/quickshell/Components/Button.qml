@@ -59,9 +59,15 @@ Clickable {
     }
 
     implicitHeight: _t.height
-    implicitWidth: Math.max(0, _w)
-    property real _w: row.implicitWidth + _t.pad * 2
-    Behavior on _w { enabled: button.animate; Spring { speed: "fast" } }
+    implicitWidth: Math.max(0, wSpring.value)
+    SpringValue {
+        id: wSpring
+        target: row.implicitWidth + button._t.pad * 2
+        stiffness: 800
+        ratio: 0.6
+        epsilon: 0.2
+        instant: !button.animate
+    }
 
     restRadius: square ? _t.square : height / 2
     pressedRadius: _t.pressed
@@ -82,8 +88,15 @@ Clickable {
         Icon {
             id: lead
             // grows in and out when a caller adds or drops the icon
-            property real grow: button.icon !== "" ? 1 : 0
-            Behavior on grow { enabled: button.animate; Spring { speed: "fast" } }
+            SpringValue {
+                id: leadGrow
+                target: button.icon !== "" ? 1 : 0
+                stiffness: 800
+                ratio: 0.6
+                epsilon: 0.005
+                instant: !button.animate
+            }
+            readonly property real grow: leadGrow.value
             property string _last: button.icon
             Connections { target: button; function onIconChanged() { if (button.icon !== "") lead._last = button.icon; } }
             visible: grow > 0.01
@@ -100,6 +113,7 @@ Clickable {
             anchors.verticalCenter: parent.verticalCenter
             value: button.text
             role: button._t.role
+            active: button.pressed || button.checked
             color: button.contentColor
             fadeColor: false
         }

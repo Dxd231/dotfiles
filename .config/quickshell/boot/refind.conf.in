@@ -1,0 +1,41 @@
+# rEFInd, the M3 Expressive menu (generated from boot/refind.conf.in by boot/install.sh; edit the template).
+# Layout facts (rEFInd menu.c): an entry tile is big_icon_size * 9/8, so 256 draws the 288 selection card.
+timeout 3
+default_selection "Arch Linux"
+resolution 1920 1080
+enable_mouse
+big_icon_size 256
+small_icon_size 48
+banner themes/m3e/banner.png
+banner_scale fillscreen
+selection_big themes/m3e/selection_big.png
+selection_small themes/m3e/selection_small.png
+font themes/m3e/font.png
+icons_dir themes/m3e
+# the entry names are baked into the tiles (our own type), so rEFInd's own labels and hints stay off
+hideui label,hints,badges,singleuser,safemode,hwtest
+# no `showtools` line: rEFInd 0.14.2 doubles every tool a showtools line names (and adds About) -- Arch forum 294716,
+# SourceForge "Duplicate tools". Without it the tools present are About, Shut down, Restart, Firmware, once each.
+# Staying in graphics mode for Linux loaders keeps the black text screen away while the kernel starts.
+use_graphics_for +linux
+scanfor manual
+scan_all_linux_kernels false
+
+menuentry "Arch Linux" {
+    icon /EFI/refind/themes/m3e/os_arch.png
+    loader /vmlinuz-linux-cachyos
+    options "@CMDLINE@ initrd=/intel-ucode.img initrd=/initramfs-linux-cachyos.img"
+}
+
+# the same kernel without the splash: boot messages on the console, for when something is wrong
+menuentry "Arch Linux (text)" {
+    icon /EFI/refind/themes/m3e/os_arch_text.png
+    loader /vmlinuz-linux-cachyos
+    options "@CMDLINE_TEXT@ initrd=/intel-ucode.img initrd=/initramfs-linux-cachyos.img"
+}
+
+# the old boot menu, kept as the fallback
+menuentry "Limine" {
+    icon /EFI/refind/themes/m3e/os_limine.png
+    loader /EFI/limine/BOOTX64.EFI
+}

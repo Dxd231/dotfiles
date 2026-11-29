@@ -21,12 +21,12 @@ Scope {
     function fire(corner) {
         if (corner === "tl" && notifications)
             notifications.toggleCenter();
-        else if (corner === "tr" && missionControl)
-            missionControl.toggle();
+        else if (corner === "tr" && shelf)
+            shelf.toggleFromCorner();
         else if (corner === "bl")
             Desktop.showDesktop();
-        else if (corner === "br" && shelf)
-            shelf.toggleFromCorner();
+        else if (corner === "br" && missionControl)
+            missionControl.toggle();
     }
 
     Variants {
@@ -37,7 +37,8 @@ Scope {
             required property var modelData
             readonly property var ws: Hyprland.monitorFor(modelData)?.activeWorkspace ?? null
             // Hyprland hides overlays over a fullscreen window anyway; a SUPER+drag owns the corners for snapping
-            readonly property bool off: (!!ws && ws.hasFullscreen) || Desktop.dragging
+            // no corners under the TV overlay
+            readonly property bool off: (!!ws && ws.hasFullscreen) || Desktop.dragging || Tv.up
 
             Variants {
                 model: ["tl", "tr", "bl", "br"]
@@ -111,16 +112,20 @@ Scope {
                         epsilon: 0.005
                     }
 
-                    Rectangle {
-                        readonly property real size: 2 * 40 * Math.max(0, charge.value)
-                        x: (win.isLeft ? 0 : win.width) - size / 2
-                        y: (win.isTop ? 0 : win.height) - size / 2
-                        width: size
-                        height: size
-                        radius: Motion.shapeFull
+                    // a fan whose square corner sits in this screen corner, growing out of it (scaled, so the
+                    // outline isn't rebuilt per frame); the fan's square corner is bottom-left unturned
+                    ShapeIcon {
+                        x: win.isLeft ? 0 : win.width - width
+                        y: win.isTop ? 0 : win.height - height
+                        width: 44
+                        height: 44
+                        transformOrigin: win.isTop ? (win.isLeft ? Item.TopLeft : Item.TopRight) : (win.isLeft ? Item.BottomLeft : Item.BottomRight)
+                        scale: Math.max(0, charge.value)
+                        shape: "fan"
+                        turn: win.isTop ? (win.isLeft ? 90 : 180) : (win.isLeft ? 0 : -90)
                         color: Colors.primary
                         opacity: Math.min(1, charge.value * 1.5) * 0.85
-                        visible: size > 0.5
+                        visible: scale > 0.02
                     }
                 }
             }
