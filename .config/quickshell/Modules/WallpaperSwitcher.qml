@@ -1043,12 +1043,10 @@ Item {
             tagProc.prefix = root._tagPrefix;
             tagProc.source = root.onlineSource;
             tagProc.acc = [];
-            tagProc.command = ["python3", root._scripts, "tags", "--source", root.onlineSource, "--prefix", root._tagPrefix, "--limit", "8"];
-            tagProc.running = false;
-            tagProc.running = true;
+            tagProc.run(["python3", root._scripts, "tags", "--source", root.onlineSource, "--prefix", root._tagPrefix, "--limit", "8"]);
         }
     }
-    Process {
+    Job {
         id: tagProc
         property int gen: 0
         property string prefix: ""
@@ -1056,6 +1054,9 @@ Item {
         property var acc: []
         stdout: SplitParser {
             onRead: line => {
+                // a run stopped for a newer prefix: its tags would land in the new list and its cache entry
+                if (tagProc.stale)
+                    return;
                 try {
                     const o = JSON.parse(line);
                     if (o.tag)
@@ -1064,6 +1065,8 @@ Item {
             }
         }
         onExited: {
+            if (tagProc.stale)
+                return;
             if (tagProc.acc.length > 0)
                 root._tagCache[tagProc.source + ":" + tagProc.prefix] = tagProc.acc;
             if (tagProc.gen !== root._tagGen)
@@ -1285,17 +1288,18 @@ Item {
         if (src === "" || root.palettes[root.palKey(src)] !== undefined)
             return;
         paletteProc.key = root.palKey(src);
-        paletteProc.command = ["python3", "-I", root._scripts, "palette", src.indexOf("http") === 0 ? "--url" : "--image", src,
+        paletteProc.run(["python3", "-I", root._scripts, "palette", src.indexOf("http") === 0 ? "--url" : "--image", src,
             "--mode", root.colorMode, "--scheme", root.schemeType, "--prefer", root.colorPreference,
-            "--contrast", String(root.contrast), "--spec", root.colorSpec, "--cache", root._cache];
-        paletteProc.running = false;
-        paletteProc.running = true;
+            "--contrast", String(root.contrast), "--spec", root.colorSpec, "--cache", root._cache]);
     }
-    Process {
+    Job {
         id: paletteProc
         property string key: ""
         stdout: SplitParser {
             onRead: line => {
+                // the picture before this one, stopped late: its palette must not be cached under this key
+                if (paletteProc.stale)
+                    return;
                 let o;
                 try { o = JSON.parse(line); } catch (e) { return; }
                 if (o.palette) {
@@ -1325,18 +1329,18 @@ Item {
             if (src === "")
                 return;
             schemePalProc.key = root.schemePalKey;
-            schemePalProc.command = ["python3", "-I", root._scripts, "palette", src.indexOf("http") === 0 ? "--url" : "--image", src,
+            schemePalProc.run(["python3", "-I", root._scripts, "palette", src.indexOf("http") === 0 ? "--url" : "--image", src,
                 "--mode", root.colorMode, "--scheme", root.schemes.map(s => s.id).join(","), "--prefer", root.colorPreference,
-                "--contrast", String(root.contrast), "--spec", root.colorSpec, "--cache", root._cache];
-            schemePalProc.running = false;
-            schemePalProc.running = true;
+                "--contrast", String(root.contrast), "--spec", root.colorSpec, "--cache", root._cache]);
         }
     }
-    Process {
+    Job {
         id: schemePalProc
         property string key: ""
         stdout: SplitParser {
             onRead: line => {
+                if (schemePalProc.stale)
+                    return;
                 let o;
                 try { o = JSON.parse(line); } catch (e) { return; }
                 if (!o.scheme || !o.palette || schemePalProc.key !== root.schemePalKey)
@@ -1396,19 +1400,20 @@ Item {
     }
     function requestPalettes() {
         palettesProc.settings = root.palSettings;
-        palettesProc.command = ["python3", "-I", root._scripts, "palettes", "--dir", root._dir,
+        palettesProc.run(["python3", "-I", root._scripts, "palettes", "--dir", root._dir,
             "--mode", root.colorMode, "--scheme", root.schemeType, "--prefer", root.colorPreference,
-            "--contrast", String(root.contrast), "--spec", root.colorSpec, "--cache", root._cache];
-        palettesProc.running = false;
-        palettesProc.running = true;
+            "--contrast", String(root.contrast), "--spec", root.colorSpec, "--cache", root._cache]);
     }
     // lines come in bursts (every cached one at once): gather them and publish once per tick
     property var _palPending: ({})
-    Process {
+    Job {
         id: palettesProc
         property string settings: ""
         stdout: SplitParser {
             onRead: line => {
+                // lines of a run under the old settings would be filed under the new ones
+                if (palettesProc.stale)
+                    return;
                 let o;
                 try { o = JSON.parse(line); } catch (e) { return; }
                 if (o.path && o.palette) {
@@ -1602,13 +1607,17 @@ Item {
     }
 
     // One process does both jobs so there's no race: ask awww what's active, then list the folder.
-    Process {
+    Job {
         id: listProc
         // $1: the wallpaper being tried, listed only if its file is still there
         command: ["sh", "-c", "awww query 2>/dev/null; echo @@@; " + root.listCmd + "; echo @@@; [ -n \"$1\" ] && [ -f \"$1\" ] && echo \"$1\"", "sh", root.currentIsTrial ? root.currentWallpaper : ""]
 
         stdout: StdioCollector {
             onStreamFinished: {
+                // a listing stopped for a newer one: its partial list would empty the carousel for a moment,
+                // and it would use up pendingFocusPath and the sort fade meant for the new one
+                if (listProc.stale)
+                    return;
                 const parts = text.split(/^@@@$/m);
 
                 const raw = (parts[1] || "").trim();
@@ -1753,8 +1762,7 @@ Item {
 
 
     function refreshWallpapers() {
-        listProc.running = false;
-        listProc.running = true;
+        listProc.run();
         thumbProc.running = false;
         thumbProc.running = true;
     }

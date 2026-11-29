@@ -8,7 +8,7 @@ import qs.Services
 // Hosts Claude Desk, Screen Recording, Replay Buffer, Active Downloads, LocalSend Transfer,
 // Pomodoro Focus Countdown, and Alarm Final-5-Minute pills.
 // Each pill springs its own width from 0; when none are active, implicitWidth is 0 and liveIsland hides.
-Row {
+GapRow {
     id: liveRow
     property var focusPopup: null
     property var alarmPopup: null

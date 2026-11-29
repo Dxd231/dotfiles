@@ -20,6 +20,14 @@ Item {
     readonly property bool has: !!player
     readonly property bool playing: Lyrics.isPlaying
     readonly property bool live: seen && visible && playing
+    // the position shown, held while the card can't be seen: Lyrics ticks every 40 ms with synced lyrics, and
+    // each tick redrew the whole full-screen widgets layer under the windows
+    property real pos: 0
+    Binding on pos {
+        when: root.seen && root.visible
+        value: Lyrics.position
+        restoreMode: Binding.RestoreNone
+    }
     readonly property real length: has && player.length > 0 ? player.length : 0
     readonly property string artUrl: has && player.trackArtUrl ? player.trackArtUrl : ""
 
@@ -129,7 +137,7 @@ Item {
                 emphasized: true
                 preset: "badge"
                 color: root.fgSub
-                text: root.fmtTime(Lyrics.position) + " / " + root.fmtTime(root.length)
+                text: root.fmtTime(root.pos) + " / " + root.fmtTime(root.length)
             }
         }
 
@@ -293,7 +301,7 @@ Item {
                     thickness: 3
                     amplitude: 1.3
                     waves: 8
-                    value: lyricZone.inGap ? Lyrics.gapProgress(Lyrics.activeLine) : 0
+                    value: lyricZone.inGap && root.seen ? Lyrics.gapProgress(Lyrics.activeLine) : 0
                     waving: lyricZone.inGap && root.live
                     activeColor: root.accentBg
                     trackColor: Qt.alpha(root.fgMain, 0.28)
@@ -383,7 +391,7 @@ Item {
                 amplitude: 3
                 wavelength: 24
                 handle: true
-                value: root.length > 0 ? Lyrics.position / root.length : 0
+                value: root.length > 0 ? root.pos / root.length : 0
                 waving: root.live
                 activeColor: root.accentBg
                 trackColor: Qt.alpha(root.fgMain, 0.30)

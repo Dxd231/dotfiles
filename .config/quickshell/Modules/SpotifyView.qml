@@ -504,9 +504,23 @@ PanelWindow {
                                 SequentialAnimation on height {
                                     running: bars.live
                                     loops: Animation.Infinite
-                                    onRunningChanged: if (!running) eqBar.height = 4
+                                    // paused mid-swing: the bar settles to rest instead of snapping
+                                    onRunningChanged: {
+                                        if (running)
+                                            eqRest.stop();
+                                        else if (eqBar.height !== 4)
+                                            eqRest.restart();
+                                    }
                                     NumberAnimation { to: [12, 18, 10][eqBar.index]; duration: 260 + eqBar.index * 55; easing.type: Easing.InOutSine }
                                     NumberAnimation { to: 4; duration: 260 + eqBar.index * 55; easing.type: Easing.InOutSine }
+                                }
+                                NumberAnimation {
+                                    id: eqRest
+                                    target: eqBar
+                                    property: "height"
+                                    to: 4
+                                    duration: Motion.short4
+                                    easing.type: Easing.OutCubic
                                 }
                             }
                         }

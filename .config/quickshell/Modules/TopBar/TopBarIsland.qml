@@ -38,7 +38,8 @@ Item {
         antialiasing: true
         Behavior on color { ColorFade {} }
 
-        Row {
+        // gaps open and close with the pills that spring in and out (a Row snapped them)
+        GapRow {
             id: row
             x: island.pad
             anchors.verticalCenter: parent.verticalCenter

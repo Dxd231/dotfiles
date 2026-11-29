@@ -127,9 +127,16 @@ Scope {
         }
     }
 
+    // addresses whose toplevel signals are connected (a plain map: never read by a binding)
+    property var _hooked: ({})
     function syncModel() {
-        const live = Hyprland.toplevels.values.filter(t => dockRoot.isGenuineWindow(t))
+        const all = Hyprland.toplevels.values
+        const live = all.filter(t => dockRoot.isGenuineWindow(t))
         const liveAddrs = new Set(live.map(t => t.address))
+        // a closed window's address can come back on a new one, which must be hooked
+        const existing = new Set(all.map(t => t.address))
+        for (const a in dockRoot._hooked)
+            if (!existing.has(a)) delete dockRoot._hooked[a]
 
         for (let i = dockModel.count - 1; i >= 0; i--) {
             if (!liveAddrs.has(dockModel.get(i).address)) {
@@ -141,9 +148,14 @@ Scope {
         for (const t of live) {
             if (dockRoot.indexOfAddress(t.address) === -1) {
                 dockModel.append({ address: t.address, toplevelRef: t })
-                if (t.workspaceChanged) t.workspaceChanged.connect(() => sortDebounce.restart())
-                if (t.titleChanged) t.titleChanged.connect(() => sortDebounce.restart())
-                if (t.lastIpcObjectChanged) t.lastIpcObjectChanged.connect(() => sortDebounce.restart())
+                // once per window: one that leaves the dock (workspace 9+, unmapped) and comes back was hooked
+                // again every time, and its signals restarted the sort once per hook
+                if (!dockRoot._hooked[t.address]) {
+                    dockRoot._hooked[t.address] = true
+                    if (t.workspaceChanged) t.workspaceChanged.connect(() => sortDebounce.restart())
+                    if (t.titleChanged) t.titleChanged.connect(() => sortDebounce.restart())
+                    if (t.lastIpcObjectChanged) t.lastIpcObjectChanged.connect(() => sortDebounce.restart())
+                }
                 added = true
             }
         }
@@ -1751,15 +1763,31 @@ Scope {
                             SequentialAnimation on bounce {
                                 running: cell.urgent && realDock.visible
                                 loops: Animation.Infinite
-                                onRunningChanged: if (!running) appButton.bounce = 0
+                                // the window was focused mid-hop: it lands instead of snapping down
+                                onRunningChanged: {
+                                    if (running)
+                                        bounceRest.stop();
+                                    else if (appButton.bounce !== 0 && !arriveHop.running)
+                                        bounceRest.restart();
+                                }
                                 NumberAnimation { to: -6; duration: Motion.expressiveFastSpatialDuration; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.expressiveFastSpatial }
                                 NumberAnimation { to: 0; duration: Motion.expressiveDefaultSpatialDuration; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.expressiveDefaultSpatial }
                                 PauseAnimation { duration: 600 }
                             }
 
+                            NumberAnimation {
+                                id: bounceRest
+                                target: appButton
+                                property: "bounce"
+                                to: 0
+                                duration: Motion.expressiveDefaultSpatialDuration
+                                easing.type: Easing.BezierSpline
+                                easing.bezierCurve: Motion.expressiveDefaultSpatial
+                            }
                             // a new download hops the stack once, like the macOS Downloads stack
                             SequentialAnimation {
                                 id: arriveHop
+                                onStarted: bounceRest.stop()
                                 NumberAnimation { target: appButton; property: "bounce"; to: -10; duration: Motion.expressiveFastSpatialDuration; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.expressiveFastSpatial }
                                 NumberAnimation { target: appButton; property: "bounce"; to: 0; duration: Motion.expressiveDefaultSpatialDuration; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.expressiveDefaultSpatial }
                             }

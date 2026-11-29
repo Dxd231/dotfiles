@@ -136,6 +136,13 @@ Scope {
         for (let i = 0; i < activePopupsModel.count; i++) {
             const cur = activePopupsModel.get(i);
             if (cur.notifId === n.id || (syncKey !== "" && cur.syncKey === syncKey && cur.appName === (n.appName ?? ""))) {
+                // a card already sliding away (its old notification was just closed) would take the update out
+                // with it: it goes now, and the update comes in as a new card
+                const leaving = popupRepeater.itemAt(i);
+                if (leaving && leaving.closing) {
+                    activePopupsModel.remove(i);
+                    break;
+                }
                 activePopupsModel.set(i, {
                     notifId: n.id,
                     summary: n.summary ?? "",
@@ -208,19 +215,27 @@ Scope {
         action.invoke();
     }
 
+    // the history row of `notifId`: `hint` (a delegate's index) when it still holds that notification, else
+    // looked up. An index alone can be one row off by the time a card's exit animation asks
+    function historyIndex(notifId, hint) {
+        if (hint !== undefined && hint >= 0 && hint < history.count
+                && (notifId === undefined || history.get(hint).notifId === notifId))
+            return hint;
+        if (notifId === undefined)
+            return -1;
+        for (let i = 0; i < history.count; i++) {
+            if (history.get(i).notifId === notifId)
+                return i;
+        }
+        return -1;
+    }
+
     function dismissNotification(notifId, index) {
         dismissTracked(notifId);
         removePopup(notifId);
-        if (index !== undefined && index >= 0 && index < history.count) {
-            history.remove(index);
-        } else if (notifId !== undefined) {
-            for (let i = 0; i < history.count; i++) {
-                if (history.get(i).notifId === notifId) {
-                    history.remove(i);
-                    break;
-                }
-            }
-        }
+        const i = historyIndex(notifId, index);
+        if (i >= 0)
+            history.remove(i);
     }
 
     function clearAllHistory() {
@@ -594,10 +609,10 @@ Scope {
             }
         }
 
-        // 3. Remove from history
-        if (index !== undefined && index >= 0 && index < history.count) {
-            history.remove(index);
-        }
+        // 3. Remove from history (by id: the action may have changed the list since `index` was read)
+        const at = notify_root.historyIndex(notifData.notifId, index);
+        if (at >= 0)
+            history.remove(at);
 
         // 5. Close notification center
         notify_root.centerOpen = false;
@@ -761,7 +776,13 @@ Scope {
             for (let i = activePopupsModel.count - 1; i >= 0; i--) {
                 const item = activePopupsModel.get(i);
                 if (tracked.indexOf(item.trackedRef) === -1) {
-                    activePopupsModel.remove(i);
+                    // closed by its app: it leaves the way a timeout does, instead of vanishing and letting
+                    // the cards below jump up
+                    const it = popupRepeater.itemAt(i);
+                    if (it)
+                        it.triggerExpire();
+                    else
+                        activePopupsModel.remove(i);
                 }
             }
         }
@@ -907,6 +928,10 @@ Scope {
 
                     readonly property real gap: index > 0 ? 8 : 0
                     width: popupList.width
+                    // the card's own exit (slide off, then removePopup). Called on the slot: Repeater.itemAt()
+                    // hands back the slot, and the 3-card cap's call threw here, leaving a fourth card up
+                    function triggerExpire() { pcard.triggerExpire(); }
+                    readonly property bool closing: pcard.closing
                     SpringValue {
                         id: closeFactor
                         target: pcard.closing ? 0 : 1

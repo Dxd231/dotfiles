@@ -50,6 +50,8 @@ Lazy {
     }
 
     property var _queue: []
+    // closed before it was built: what was asked for then must not run on some later open
+    onIsOpenChanged: if (!isOpen) _queue = []
     onLiveChanged: {
         if (!live)
             return;

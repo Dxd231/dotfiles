@@ -200,7 +200,6 @@ Scope {
         id: hotspotSet
         onExited: {
             controlCenter.hotspotBusy = false;
-            hotspotQuery.running = false;
             hotspotQuery.running = true;
         }
     }
@@ -573,17 +572,13 @@ Scope {
         SystemStats.detailUsers += centerOpen ? 1 : -1;
         if (centerOpen) {
             page = "";
-            powerProfileGet.running = false;
+            // reads: one still going from the last open is left to finish, then runs once more (stopping it
+            // delivered its cut-off output, and a toggle showed the wrong state for a moment)
             powerProfileGet.running = true;
-            sunsetQueryProc.running = false;
             sunsetQueryProc.running = true;
-            loadGammaProc.running = false;
             loadGammaProc.running = true;
-            grayscaleQueryProc.running = false;
             grayscaleQueryProc.running = true;
-            rfkillQuery.running = false;
             rfkillQuery.running = true;
-            hotspotQuery.running = false;
             hotspotQuery.running = true;
         } else {
             page = "";

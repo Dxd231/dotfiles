@@ -466,7 +466,22 @@ Item {
                                         from: 0
                                         to: 360
                                         duration: 900
-                                        onRunningChanged: if (!running) chipIcon.rotation = 0
+                                        // the batch arrived mid-turn: it finishes the turn at the same pace
+                                        onRunningChanged: {
+                                            if (running) {
+                                                chipSettle.stop();
+                                            } else if (chipIcon.rotation % 360 !== 0) {
+                                                chipSettle.duration = Math.max(1, (360 - chipIcon.rotation % 360) / 360 * 900);
+                                                chipSettle.restart();
+                                            }
+                                        }
+                                    }
+                                    NumberAnimation {
+                                        id: chipSettle
+                                        target: chipIcon
+                                        property: "rotation"
+                                        to: 360
+                                        easing.type: Easing.OutCubic
                                     }
                                     size: 22
                                     color: chip._fg

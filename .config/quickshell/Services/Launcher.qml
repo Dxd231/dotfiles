@@ -1078,8 +1078,9 @@ Singleton {
             } else if (r.address) {
                 const a = String(r.address);
                 const addr = a.startsWith("0x") ? a : "0x" + a;
-                Hyprland.dispatch('hl.dsp.window.alter_zorder({ mode = "top", window = "address:' + addr + '" })');
-                Hyprland.dispatch('hl.dsp.focus({ window = "address:' + addr + '" })');
+                // one ordered batch (separate dispatches can land out of order)
+                Quickshell.execDetached(["/usr/bin/hyprctl", "--batch",
+                    'dispatch hl.dsp.window.alter_zorder({ mode = "top", window = "address:' + addr + '" }) ; dispatch hl.dsp.focus({ window = "address:' + addr + '" })']);
             }
             return true;
         }

@@ -44,13 +44,12 @@ ColumnLayout {
         to = duration;
         ready = 0;
         gen = Date.now();
-        maker.running = false;
-        maker.running = true;
+        maker.run();
     }
 
     spacing: 10
 
-    Process {
+    Job {
         id: maker
         command: ["bash", "-c",
             'd="$1"; f="$2"; dur="$3"; g="$4"; mkdir -p "$d"; rm -f "$d"/*.png; ' +
@@ -58,7 +57,8 @@ ColumnLayout {
             'ffmpeg -v error -y -ss "$t" -i "$f" -frames:v 1 -vf scale=-2:112 "$d/$g-$i.png" 2>/dev/null; echo $i; done',
             "bash", t.dir, t.path, String(t.duration), String(t.gen)]
         stdout: SplitParser {
-            onRead: line => t.ready = Math.max(t.ready, (Number(line) || 0) + 1)
+            // the clip before, stopped late: its frames are not this clip's
+            onRead: line => { if (!maker.stale) t.ready = Math.max(t.ready, (Number(line) || 0) + 1); }
         }
     }
 

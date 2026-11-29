@@ -55,7 +55,8 @@ Item {
 
                 readonly property bool menuOpen: menu.isOpen && menu.forItem === modelData
                 readonly property bool tintIcon: {
-                    const id = (modelData.id || modelData.icon || "").toLowerCase();
+                    // (null for a frame while an app's tray item goes away)
+                    const id = modelData ? (modelData.id || modelData.icon || "").toLowerCase() : "";
                     return id.includes("fcitx") || id.includes("unikey");
                 }
 
@@ -86,7 +87,7 @@ Item {
                     width: 20
                     height: 20
                     sourceSize: Qt.size(20, 20)
-                    source: trayBtn.modelData.icon
+                    source: trayBtn.modelData ? trayBtn.modelData.icon : ""
                     visible: !trayBtn.tintIcon
                 }
                 ColorOverlay {
@@ -98,7 +99,7 @@ Item {
                 Tooltip {
                     below: true
                     hovered: trayBtn.hovered && !trayBtn.menuOpen
-                    text: trayBtn.modelData.tooltipTitle || trayBtn.modelData.title || trayBtn.modelData.id
+                    text: trayBtn.modelData ? trayBtn.modelData.tooltipTitle || trayBtn.modelData.title || trayBtn.modelData.id : ""
                 }
             }
         }

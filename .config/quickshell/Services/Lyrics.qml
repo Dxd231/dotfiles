@@ -94,8 +94,24 @@ Singleton {
 
     Process {
         id: fetchProc
+        // only the newest request counts (Components/Job.qml, written out here: a service can't import
+        // qs.Components): a replaced run still reports its late output and exit, and `stale` marks them
+        property int _asked: 0
+        property int _ran: 0
+        readonly property bool stale: _asked !== _ran
+        function run(cmd) {
+            _asked++;
+            if (cmd !== undefined)
+                command = cmd;
+            running = false;
+            running = true;
+        }
+        onStarted: _ran = _asked
         stdout: StdioCollector {
             onStreamFinished: {
+                // the song before, stopped for this one: its (empty) output must not end this fetch
+                if (fetchProc.stale)
+                    return;
                 let found = false;
                 try {
                     const data = JSON.parse(text);
@@ -114,10 +130,7 @@ Singleton {
                         root.source = "";
                     }
                 } catch (e) {
-                    // empty output: the process was stopped for a newer fetch (which keeps the pane as it is)
-                    // or it crashed
-                    if (fetchProc.running)
-                        return;
+                    // empty or broken output from this fetch: it crashed
                     root.loading = false;
                     root.lines = [];
                     root.source = "";
@@ -214,9 +227,7 @@ Singleton {
         root.fetchArtist = artist;
 
         const scriptPath = Qt.resolvedUrl("../scripts/fetch_lyrics.py").toString().replace(/^file:\/\//, "");
-        fetchProc.command = ["python3", scriptPath, title, artist, album, dur];
-        fetchProc.running = false;
-        fetchProc.running = true;
+        fetchProc.run(["python3", scriptPath, title, artist, album, dur]);
     }
 
     function checkTrackChanged() {

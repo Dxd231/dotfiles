@@ -27,11 +27,12 @@ Item {
         jp: marquee.jp
         color: marquee.color
         x: marquee.scrolling || !marquee.centered ? 0 : (marquee.width - implicitWidth) / 2
+        function rest() { x = Qt.binding(() => marquee.scrolling || !marquee.centered ? 0 : (marquee.width - implicitWidth) / 2); }
         onTextChanged: {
             scroll.stop();
             // stop() drops the binding on `running`; without this a changed title never scrolls again
             scroll.running = Qt.binding(() => marquee.scrolling && marquee.running);
-            x = Qt.binding(() => marquee.scrolling || !marquee.centered ? 0 : (marquee.width - implicitWidth) / 2);
+            rest();
         }
     }
 
@@ -39,7 +40,8 @@ Item {
         id: scroll
         loops: Animation.Infinite
         running: marquee.scrolling && marquee.running
-        onRunningChanged: if (!running) label.x = 0
+        // back to rest through the binding: `x = 0` broke it, and a title that fits after a resize stayed at the left
+        onRunningChanged: if (!running) label.rest()
         PauseAnimation { duration: 1800 }
         NumberAnimation { target: label; property: "x"; to: -marquee.overflow; duration: Math.max(2000, marquee.overflow * 32) }
         PauseAnimation { duration: 1400 }

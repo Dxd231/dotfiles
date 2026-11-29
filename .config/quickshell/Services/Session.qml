@@ -458,14 +458,17 @@ Singleton {
         const it = items[idx];
         const sel = 'window = "address:0x' + bare + '"';
         const target = it.wsName ? '"' + it.wsName + '"' : it.ws;
-        Hyprland.dispatch('hl.dsp.window.move({ workspace = ' + target + ', follow = false, ' + sel + ' })');
+        // one ordered batch: each Hyprland.dispatch is its own socket and they can land out of order, and a
+        // resize or move that comes before the float is applied to the tiled window (see Desktop._flush)
+        const cmds = ['hl.dsp.window.move({ workspace = ' + target + ', follow = false, ' + sel + ' })'];
         if (it.floating) {
             if (Desktop.isDesktop(it.ws))
                 Desktop.own("0x" + bare);
-            Hyprland.dispatch('hl.dsp.window.float({ action = "enable", ' + sel + ' })');
-            Hyprland.dispatch('hl.dsp.window.resize({ x = ' + it.size[0] + ', y = ' + it.size[1] + ', exact = true, ' + sel + ' })');
-            Hyprland.dispatch('hl.dsp.window.move({ x = ' + it.at[0] + ', y = ' + it.at[1] + ', exact = true, ' + sel + ' })');
+            cmds.push('hl.dsp.window.float({ action = "enable", ' + sel + ' })',
+                      'hl.dsp.window.resize({ x = ' + it.size[0] + ', y = ' + it.size[1] + ', exact = true, ' + sel + ' })',
+                      'hl.dsp.window.move({ x = ' + it.at[0] + ', y = ' + it.at[1] + ', exact = true, ' + sel + ' })');
         }
+        Quickshell.execDetached(["/usr/bin/hyprctl", "--batch", cmds.map(c => "dispatch " + c).join(" ; ")]);
         const next = items.slice();
         next[idx] = Object.assign({}, it, { done: true });
         items = next;

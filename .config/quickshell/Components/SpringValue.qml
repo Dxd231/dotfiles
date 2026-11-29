@@ -49,6 +49,12 @@ Item {
         }
     }
     onTargetChanged: {
+        // NaN (a size read before layout, 0/0) never settles: the spring would redraw its window every frame
+        if (!isFinite(target)) {
+            anim.stop();
+            velocity = 0;
+            return;
+        }
         if (instant) {
             anim.stop();
             velocity = 0;
@@ -70,7 +76,7 @@ Item {
                 v += vel * h;
                 dt -= h;
             }
-            if (Math.abs(sv.target - v) < sv.epsilon && Math.abs(vel) < sv.epsilon * 10) {
+            if (!isFinite(v) || !isFinite(vel) || (Math.abs(sv.target - v) < sv.epsilon && Math.abs(vel) < sv.epsilon * 10)) {
                 sv.value = sv.target;
                 sv.velocity = 0;
                 anim.stop();

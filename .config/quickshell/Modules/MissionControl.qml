@@ -123,9 +123,12 @@ PanelWindow {
         id: release
         interval: 80
         onTriggered: {
-            for (const d of win.pending.split("\n"))
-                if (d !== "")
-                    Hyprland.dispatch(d);
+            // one ordered batch: separate dispatches can land out of order (focus before the raise)
+            const cmds = win.pending.split("\n").filter(d => d !== "");
+            if (cmds.length === 1)
+                Hyprland.dispatch(cmds[0]);
+            else if (cmds.length > 1)
+                Quickshell.execDetached(["/usr/bin/hyprctl", "--batch", cmds.map(d => "dispatch " + d).join(" ; ")]);
             win.pending = "";
             win.pendingLate = false;
         }

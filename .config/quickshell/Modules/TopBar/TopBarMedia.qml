@@ -150,10 +150,24 @@ TopBarPill {
                             SequentialAnimation on height {
                                 running: media.playing && media.onScreen
                                 loops: Animation.Infinite
+                                // paused: the bars sink back to rest instead of freezing at the heights they had
+                                onRunningChanged: {
+                                    if (running)
+                                        eqRest.stop();
+                                    else if (eqBar.height !== 4)
+                                        eqRest.restart();
+                                }
                                 NumberAnimation { to: 11 - (eqBar.index % 2) * 2; duration: 240 + eqBar.index * 95; easing.type: Easing.InOutSine }
                                 NumberAnimation { to: 4; duration: 220 + eqBar.index * 85; easing.type: Easing.InOutSine }
                             }
-                            onVisibleChanged: if (!media.playing) height = 4
+                            NumberAnimation {
+                                id: eqRest
+                                target: eqBar
+                                property: "height"
+                                to: 4
+                                duration: Motion.short4
+                                easing.type: Easing.OutCubic
+                            }
                         }
                     }
                 }
@@ -207,16 +221,31 @@ TopBarPill {
 
                 onTextChanged: {
                     titleScroll.stop();
+                    titleRest.stop(); // a new title starts at 0 (the settle would carry the old offset)
                     x = 0;
                     titleScroll.running = Qt.binding(() => titleClip.canScroll);
                 }
             }
 
+            NumberAnimation {
+                id: titleRest
+                target: titleText
+                property: "x"
+                to: 0
+                duration: Motion.medium2
+                easing.type: Easing.OutCubic
+            }
             SequentialAnimation {
                 id: titleScroll
                 running: titleClip.canScroll
                 loops: Animation.Infinite
-                onRunningChanged: if (!running) titleText.x = 0
+                // stopped mid-scroll (the title now fits): it glides home instead of jumping
+                onRunningChanged: {
+                    if (running)
+                        titleRest.stop();
+                    else if (titleText.x !== 0)
+                        titleRest.restart();
+                }
                 PauseAnimation { duration: 1800 }
                 NumberAnimation {
                     target: titleText

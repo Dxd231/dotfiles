@@ -143,9 +143,16 @@ GridView {
         pointerPick = false;
     }
     // (not while a listing feeds in: the window lands on its item once it is all there)
-    onCurrentIndexChanged: if (!pointerPick && !tab.feeding) Qt.callLater(() => reveal(currentIndex))
+    onCurrentIndexChanged: if (!pointerPick && !tab.feeding) revealSoon.restart()
     // the preview pane opening (or the window resizing) reflows the columns: keep the selection in view
-    onColumnsChanged: Qt.callLater(() => reveal(currentIndex))
+    onColumnsChanged: revealSoon.restart()
+    // next tick, once: a Timer dies with the view (a queued closure fired after a tab closed and threw) and a
+    // burst of key repeats reveals once
+    Timer {
+        id: revealSoon
+        interval: 0
+        onTriggered: grid.reveal(grid.currentIndex)
+    }
 
     // back on a tab: its scroll, and the fill lands on its selection without gliding over from the last tab's
     // the drop target under (x, y) in this view: a folder tile, else the open folder itself

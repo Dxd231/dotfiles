@@ -1214,21 +1214,28 @@ Singleton {
         _unfill(o.address);
     }
 
-    // dir: left right up down center restore
+    // dir: left right up down center restore. Presses queue in order: Super+Left then Super+Up is the
+    // top-left quarter, and a press that came while the window was still being read must not take the
+    // place of the one before it (it did when the direction was one property).
+    property var _tileDirs: []
     function tile(dir) {
-        tileProc.dir = dir;
+        _tileDirs.push(dir);
         tileProc.running = true;
     }
     // the focused window, read fresh: lastIpcObject keeps the geometry from before the last move
     Process {
         id: tileProc
-        property string dir: ""
         command: ["/usr/bin/hyprctl", "-j", "activewindow"]
         stdout: StdioCollector {
             onStreamFinished: {
+                const dir = desktop._tileDirs.shift();
                 try {
-                    desktop._tile(JSON.parse(text), tileProc.dir);
+                    if (dir !== undefined)
+                        desktop._tile(JSON.parse(text), dir);
                 } catch (e) {}
+                // the next press reads the window again, after this move
+                if (desktop._tileDirs.length > 0)
+                    tileProc.running = true;
             }
         }
     }

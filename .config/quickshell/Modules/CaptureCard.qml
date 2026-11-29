@@ -702,15 +702,27 @@ Scope {
                 readonly property bool atBottom: index >= 2
                 readonly property real cx: frame.rect ? frame.rect.x - frame.ox + (atRight ? frame.rect.w : 0) : 0
                 readonly property real cy: frame.rect ? frame.rect.y - frame.oy + (atBottom ? frame.rect.h : 0) : 0
-                opacity: Capture.recPaused ? 0.4 : 1
-                Behavior on opacity { Fade {} }
+                // one value: the pulse while recording, faded to 0.4 on pause and back. A Behavior on the
+                // paused value and the pulse both wrote opacity, and fought for a moment on every resume
+                property real glow: 1
+                opacity: glow
                 transform: Scale { origin.x: corner.cx; origin.y: corner.cy; xScale: Math.max(0, frame.k); yScale: Math.max(0, frame.k) }
-                SequentialAnimation on opacity {
+                SequentialAnimation on glow {
                     running: Capture.hasRegionFrame && !Capture.recPaused && frame.visible
                     loops: Animation.Infinite
-                    NumberAnimation { to: 0.5; duration: 900; easing.type: Easing.InOutSine }
+                    onRunningChanged: {
+                        if (running) {
+                            glowRest.stop();
+                        } else {
+                            glowRest.to = Capture.recPaused ? 0.4 : 1;
+                            glowRest.restart();
+                        }
+                    }
+                    // bright first, so a resume comes back up from 0.4 before the pulse dims it
                     NumberAnimation { to: 1; duration: 900; easing.type: Easing.InOutSine }
+                    NumberAnimation { to: 0.5; duration: 900; easing.type: Easing.InOutSine }
                 }
+                Fade { id: glowRest; target: corner; property: "glow" }
                 // along the top / bottom edge, and along the left / right edge
                 Rectangle {
                     x: corner.cx + (corner.atRight ? -26 : -10)

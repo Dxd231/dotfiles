@@ -67,8 +67,12 @@ Rectangle {
     color: Colors.surface_container_high
     Behavior on color { ColorFade {} }
 
-    // Asymmetric leading/trailing edge springs stretch the active indicator toward its destination
-    readonly property real targetX: pad + Math.max(0, activeIndex) * (slotSize + slotGap)
+    // Asymmetric leading/trailing edge springs stretch the active indicator toward its destination.
+    // On a special workspace (activeIndex -1) it fades where it was: aiming it at the first slot slid it there
+    // while it faded, and back across from there when the special workspace closed.
+    property int _lastActive: 0
+    onActiveIndexChanged: if (activeIndex >= 0) _lastActive = activeIndex
+    readonly property real targetX: pad + (activeIndex >= 0 ? activeIndex : _lastActive) * (slotSize + slotGap)
     readonly property real leftEdge: leftSv.value
     readonly property real rightEdge: rightSv.value
     property bool movingRight: true

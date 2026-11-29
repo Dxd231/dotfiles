@@ -267,8 +267,14 @@ Item {
             target: root.tab
             function onCurrentIndexChanged() {
                 if (!root.pointerPick)
-                    Qt.callLater(() => root.reveal(root.tab.currentIndex));
+                    revealSoon.restart();
             }
+        }
+        // next tick, once (a Timer dies with the view; a queued closure could fire after it went)
+        Timer {
+            id: revealSoon
+            interval: 0
+            onTriggered: root.reveal(root.tab.currentIndex)
         }
 
         // ---- the rubber band, under the tiles in content coordinates

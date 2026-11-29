@@ -274,14 +274,28 @@ Singleton {
     }
 
     function refresh() {
-        listProc.running = false;
-        listProc.running = true;
+        listProc.run();
     }
     Process {
         id: listProc
         command: ["cliphist", "list"]
+        // only the newest request counts (Components/Job.qml, written out here: a service can't import
+        // qs.Components): a replaced run still reports its late output and exit, and `stale` marks them
+        property int _asked: 0
+        property int _ran: 0
+        readonly property bool stale: _asked !== _ran
+        function run(cmd) {
+            _asked++;
+            if (cmd !== undefined)
+                command = cmd;
+            running = false;
+            running = true;
+        }
+        onStarted: _ran = _asked
         stdout: StdioCollector {
-            onStreamFinished: svc.listed(text)
+            // a listing stopped for a newer one is cut short: taken as the history, the entries past the
+            // cut would leave the first-seen file and come back as just copied
+            onStreamFinished: if (!listProc.stale) svc.listed(text)
         }
     }
     function listed(text) {
@@ -448,16 +462,28 @@ Singleton {
         svc.previewKey = e.key;
         svc.previewBusy = true;
         previewProc.forKey = e.key;
-        previewProc.running = false;
-        previewProc.command = e.pinned ? ["head", "-c", "200000", e.file] : ["sh", "-c", 'cliphist decode "$1" | head -c 200000', "sh", e.id];
-        previewProc.running = true;
+        previewProc.run(e.pinned ? ["head", "-c", "200000", e.file] : ["sh", "-c", 'cliphist decode "$1" | head -c 200000', "sh", e.id]);
     }
     Process {
         id: previewProc
         property string forKey: ""
+        // only the newest request counts (Components/Job.qml, written out here: a service can't import
+        // qs.Components): a replaced run still reports its late output and exit, and `stale` marks them
+        property int _asked: 0
+        property int _ran: 0
+        readonly property bool stale: _asked !== _ran
+        function run(cmd) {
+            _asked++;
+            if (cmd !== undefined)
+                command = cmd;
+            running = false;
+            running = true;
+        }
+        onStarted: _ran = _asked
         stdout: StdioCollector {
             onStreamFinished: {
-                if (previewProc.forKey !== svc.previewKey)
+                // the entry before, stopped late: forKey already names the new one
+                if (previewProc.stale || previewProc.forKey !== svc.previewKey)
                     return;
                 svc.previewText = text;
                 svc.previewBusy = false;

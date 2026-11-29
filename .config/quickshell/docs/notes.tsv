@@ -23,6 +23,7 @@ Components/ExpressiveToast.qml	Shared M3 Expressive floating toast pill / rich c
 Components/Fab.qml	M3 floating action button, a plain rounded square: s 56@shapeLarge / m 80@shapeLargeIncreased / l 96@shapeExtraLarge, corners squeeze one step on press; roles primary/secondary/tertiary/error (containers); elevation 2, 3 on hover; `shown` scales it in/out, size springs; toggle (androidx ToggleFloatingActionButton): `checked` morphs it to a circle in checkedRole colour, icon → checkedIcon at half way; any icon change crossfades (200 ms effects curve)
 Components/FabMenu.qml	Compose M3 Expressive FloatingActionButtonMenu (FabMenuBaselineTokens: 56 px pill items, 24 px icons/pads, 4 px gap, level 3): staggered 100 Hz SpringValue entrance/exit, direction down|up, alignment right|left, UiCues hooks.
 Components/Fade.qml	M3 Expressive effects motion (opacity, and other non-spatial numbers).
+Components/GapRow.qml	A Row whose gaps open and close with its children (a gap is never wider than the narrower neighbour), so pills that spring their width in and out move their neighbours smoothly; children that hide must shrink to zero width. The bar islands and the live row use it
 Components/FileKind.js	File kind from a name (image/video/audio/pdf/archive/code/text) and the glyph per kind; shared by Launcher, FilePreview and Files' Format.js.
 Components/FilePreview.qml	Services-free file preview body (picture/gif, thumbnail with play badge, text/code head, folder entries, glyph badge, missing, loading) with a lift-in swap; the host supplies the facts. Used by Modules/QuickLook and Files' PreviewPane + QuickLookSheet. Optional `dirView` component replaces the folder name list (Files: FolderPeek).
 Components/GoalBadge.qml	A ShapeBadge inside a thin progress ring (optional, `ring
@@ -201,6 +202,7 @@ Modules/WordPopup.qml	The dictionary card for a word (manga bubble, OCR text)
 Modules/WordStatus.qml	How well a word is known
 Motion.qml	Material 3 Expressive motion, shape, state and elevation tokens.
 Paths.qml	Where the shell keeps its files.
+Components/Job.qml	A Process where only the newest request counts: run() replaces a running one, and `stale` marks the replaced run's late output and exit so handlers drop them (palettes, previews, listings, lyrics)
 Picker/run.sh	xdg-desktop-portal-hyprland screen-share picker (custom_picker_binary in xdph.conf).
 Services/Alarm.qml	One quick alarm: either a countdown ("in 10 minutes") or a wall-clock time ("at 07:30", the next time that comes round).
 Services/AniList.qml	AniList for the shelf

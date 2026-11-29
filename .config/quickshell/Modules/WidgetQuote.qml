@@ -192,6 +192,21 @@ Item {
                         to: 360
                         duration: 900
                         loops: Animation.Infinite
+                        // the fetch is done: finish the turn instead of stopping at whatever angle it had
+                        onRunningChanged: {
+                            if (running)
+                                spinOut.stop();
+                            else if (fetchSpin.angle > 0)
+                                spinOut.restart();
+                        }
+                    }
+                    NumberAnimation {
+                        id: spinOut
+                        target: fetchSpin
+                        property: "angle"
+                        to: 360
+                        duration: Motion.short4
+                        easing.type: Easing.OutCubic
                     }
                 }
             }

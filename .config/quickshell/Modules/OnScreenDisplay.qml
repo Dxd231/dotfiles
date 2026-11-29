@@ -44,8 +44,12 @@ Scope {
         // TV mode shows its own volume HUD
         if (Tv.up)
             return;
+        // fully hidden: it appears at the new mode's width (the IME pill sprang in from the volume pill's)
+        const fromHidden = !shown && surface.opacity < 0.01;
         if (newMode)
             mode = newMode;
+        if (fromHidden)
+            widthS.snap();
         shown = true;
         hideTimer.restart();
     }
