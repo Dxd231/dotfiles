@@ -55,13 +55,20 @@ Item {
     function _target() {
         return active ? shapeActive : (calmRest && !_lit && !spinning ? "circle" : shapeRest);
     }
+    // The change handlers below also fire while the badge is being built (`calmRest: false` set on it), before
+    // a bound shapeRest has its value: an empty name ("Shapes: unknown shape"). The shapes are set once, here;
+    // the turn that early call starts still plays (the badge's quarter-turn in).
+    property bool _built: false
     Component.onCompleted: {
         _to = _target();
         _from = _to;
+        _built = true;
     }
     function _go(shape) {
-        _from = _to;
-        _to = shape;
+        if (_built) {
+            _from = _to;
+            _to = shape;
+        }
         _turns += 1;
         morphSpring.jump(0);
         morphSpring.target = 1;

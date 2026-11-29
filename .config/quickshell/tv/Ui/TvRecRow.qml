@@ -78,6 +78,21 @@ Item {
         duration: 1900
         loops: Animation.Infinite
         easing.type: Easing.InOutSine
+        // focus leaving mid-breath: the aura settles to rest instead of freezing there (and jumping on return)
+        onRunningChanged: {
+            if (running)
+                auraRest.stop();
+            else if (row.auraPhase !== 0)
+                auraRest.restart();
+        }
+    }
+    NumberAnimation {
+        id: auraRest
+        target: row
+        property: "auraPhase"
+        to: 0
+        duration: Motion.short4
+        easing.type: Easing.OutCubic
     }
 
     // ---- Expressive Row Header ----

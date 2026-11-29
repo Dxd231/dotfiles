@@ -1172,8 +1172,12 @@ Rectangle {
 
     // ---- the item menu: right-click on an item (it joins or becomes the selection) or the empty space
     // (index -1: the folder's own menu), or the selection bar's More (index -2: the selection as it is)
+    // a newer right-click wins: the menus wait on the helper or the clipboard, and an older answer landing
+    // after it opened the earlier menu over the newer one
+    property int _menuAsk: 0
     function openMenu(index, at) {
         const t = tab;
+        const ask = ++_menuAsk;
         look.shown = false;
         if (index >= 0 && !t.isSelected(t.entryAt(index).path))
             t.select(index);
@@ -1184,7 +1188,7 @@ Rectangle {
         if (n === 0) {
             // the folder: paste only when the clipboard holds files
             Ops.clipboard(c => {
-                if (t !== win.tab)
+                if (t !== win.tab || ask !== win._menuAsk)
                     return;
                 const g = [];
                 const make = [];
@@ -1233,7 +1237,7 @@ Rectangle {
             openG.push({ id: "share", text: "Send to device…", icon: "send" });
         g.push(openG);
         const finish = () => {
-            if (t !== win.tab)
+            if (t !== win.tab || ask !== win._menuAsk)
                 return;
             _showMenu(g, at, up);
         };
@@ -1277,6 +1281,8 @@ Rectangle {
         if (sel.length && sel.every(x => !x.dir) && !t.inTrash && !t.scattered) {
             const ps = sel.map(x => x.path);
             Fs.request({ op: "apps", paths: ps }, r => {
+                if (ask !== win._menuAsk)
+                    return;
                 const list = Ops.appChoices(r);
                 if (list.length)
                     openG.splice(1, 0, { id: "openwith", text: "Open with", icon: "apps", apps: list });

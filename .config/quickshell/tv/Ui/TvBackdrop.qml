@@ -69,12 +69,27 @@ Item {
 
     // two layers take turns: `front` is the one showing
     property int front: 0
+    function _holds(lay) {
+        return lay.src.toString() === _want.toString() && lay.blurAll === _wantBlur && lay.wideArt === _wantWide && lay.aspect === aspect
+                && lay.posterSrc.toString() === _wantPoster.toString();
+    }
+    // a picture asked for while the other layer was still fading out: it loads once that layer has gone
+    property bool _waiting: false
     function _load() {
+        _waiting = false;
         const cur = front === 0 ? a : b;
-        if (cur.src.toString() === _want.toString() && cur.blurAll === _wantBlur && cur.wideArt === _wantWide && cur.aspect === aspect
-                && cur.posterSrc.toString() === _wantPoster.toString())
+        if (_holds(cur))
             return;
         const next = front === 0 ? b : a;
+        // Still fading out (focus moving card to card faster than the cross-fade): swapping its picture blanked
+        // it mid-fade, a dark flash through the layer fading in. Back to the picture it holds: fade back to it.
+        if (next.visible) {
+            if (_holds(next) && next.ready)
+                _swap(true);
+            else
+                _waiting = true;
+            return;
+        }
         next.wideArt = _wantWide;
         next.posterSrc = _wantPoster;
         next.blurAll = _wantBlur;
@@ -83,10 +98,12 @@ Item {
         if (next.ready || _want.toString() === "")
             _swap();
     }
-    function _swap() {
+    // (`back`: to the layer still fading out, which is on screen at its scale: no settle jump)
+    function _swap(back) {
         front = front === 0 ? 1 : 0;
         const cur = front === 0 ? a : b;
-        cur.kick();
+        if (!back)
+            cur.kick();
     }
     on_WantChanged: Qt.callLater(_load)
     on_WantWideChanged: Qt.callLater(_load)
@@ -106,6 +123,7 @@ Item {
         property bool showing: false
         readonly property bool ready: src.toString() === "" || (wideArt && !blurAll ? sharp.status === Image.Ready : softArt.status === Image.Ready)
         onReadyChanged: if (ready && !showing && src.toString() === bd._want.toString()) bd._swap()
+        onVisibleChanged: if (!visible && bd._waiting) bd._load()
 
         anchors.fill: parent
         opacity: showing ? 1 : 0

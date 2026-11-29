@@ -240,13 +240,21 @@ Item {
         readonly property bool ready: (_b ? ib : ia).status === Image.Ready && src !== ""
         onSrcChanged: _load()
         Component.onCompleted: _load()
+        // a source asked for while the back image was still fading out: it loads once that one has gone
+        property bool _waiting: false
         function _load() {
+            _waiting = false;
             const front = _b ? ib : ia, back = _b ? ia : ib;
             if (src === front.source.toString())
                 return;
             if (src === "" || back.source.toString() === src && back.status === Image.Ready) {
                 back.source = src;
                 _b = !_b;
+                return;
+            }
+            // (a new source on it mid-fade blanked it: a flash through the one fading in)
+            if (back.opacity > 0) {
+                _waiting = true;
                 return;
             }
             back.source = src;
@@ -266,6 +274,7 @@ Item {
             opacity: xi._b ? 0 : 1
             Behavior on opacity { Fade { speed: "default" } }
             onStatusChanged: xi._done(ia)
+            onOpacityChanged: if (opacity === 0 && xi._waiting) xi._load()
         }
         Image {
             id: ib
@@ -278,6 +287,7 @@ Item {
             opacity: xi._b ? 1 : 0
             Behavior on opacity { Fade { speed: "default" } }
             onStatusChanged: xi._done(ib)
+            onOpacityChanged: if (opacity === 0 && xi._waiting) xi._load()
         }
     }
 

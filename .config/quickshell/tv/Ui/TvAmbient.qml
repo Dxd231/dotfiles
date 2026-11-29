@@ -125,12 +125,14 @@ Item {
             anchors.horizontalCenterOffset: amb.panX
             anchors.verticalCenterOffset: amb.panY
             width: parent.width; height: parent.height
+            id: artA
             source: amb.visible ? amb.urlA : ""
             fillMode: Image.PreserveAspectCrop
             asynchronous: true
             sourceSize: Qt.size(1920, 1080)
             scale: amb.panScale
-            opacity: amb.front === 0 && status === Image.Ready ? 1 : 0
+            // the picture going stays until the new one has loaded (it faded out first: a dip to the bare surface)
+            opacity: status === Image.Ready && (amb.front === 0 || artB.status !== Image.Ready) ? 1 : 0
             Behavior on opacity { Fade { speed: "slow" } }
             Behavior on anchors.horizontalCenterOffset { NumberAnimation { duration: 1400; easing.type: Easing.OutCubic } }
             Behavior on anchors.verticalCenterOffset { NumberAnimation { duration: 1400; easing.type: Easing.OutCubic } }
@@ -141,12 +143,13 @@ Item {
             anchors.horizontalCenterOffset: amb.panX
             anchors.verticalCenterOffset: amb.panY
             width: parent.width; height: parent.height
+            id: artB
             source: amb.visible ? amb.urlB : ""
             fillMode: Image.PreserveAspectCrop
             asynchronous: true
             sourceSize: Qt.size(1920, 1080)
             scale: amb.panScale
-            opacity: amb.front === 1 && status === Image.Ready ? 1 : 0
+            opacity: status === Image.Ready && (amb.front === 1 || artA.status !== Image.Ready) ? 1 : 0
             Behavior on opacity { Fade { speed: "slow" } }
             Behavior on anchors.horizontalCenterOffset { NumberAnimation { duration: 1400; easing.type: Easing.OutCubic } }
             Behavior on anchors.verticalCenterOffset { NumberAnimation { duration: 1400; easing.type: Easing.OutCubic } }

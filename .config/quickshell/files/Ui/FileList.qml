@@ -144,7 +144,30 @@ Item {
         boundsBehavior: Flickable.StopAtBounds
         cacheBuffer: 400
         reuseItems: true
-        currentIndex: root.tab.currentIndex < count ? root.tab.currentIndex : -1
+        // follows the tab's focused item, set by hand: a binding on `count` looped (see FileGrid)
+        property bool _syncing: false
+        property bool _resync: false
+        function syncIndex() {
+            if (_syncing) {
+                _resync = true;
+                return;
+            }
+            _syncing = true;
+            for (let k = 0; k < 3; k++) {
+                _resync = false;
+                const i = root.tab && root.tab.currentIndex < count ? root.tab.currentIndex : -1;
+                if (currentIndex !== i)
+                    currentIndex = i;
+                if (!_resync)
+                    break;
+            }
+            _syncing = false;
+        }
+        onCountChanged: syncIndex()
+        Connections {
+            target: root.tab
+            function onCurrentIndexChanged() { list.syncIndex(); }
+        }
         highlightFollowsCurrentItem: false
         keyNavigationEnabled: false
 
@@ -165,7 +188,14 @@ Item {
                 return;
             reuseItems = false;
             model = m;
-            Qt.callLater(() => list.reuseItems = true);
+            syncIndex();
+            pool.restart();
+        }
+        // pooling back on next tick (a Timer dies with the view; a queued closure could outlive it)
+        Timer {
+            id: pool
+            interval: 0
+            onTriggered: list.reuseItems = true
         }
         Component.onCompleted: bind()
 

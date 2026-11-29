@@ -20,13 +20,15 @@ Item {
     property int _seq: 0
     property var _cb: ({})
     property var _queue: []
+    // the linger stopped the helper and it hasn't gone yet: a request now waits for the next run
+    property bool _stopping: false
 
     function request(obj, done) {
         const req = Object.assign({}, obj, { id: ++w._seq });
         if (done)
             w._cb[req.id] = done;
         linger.restart();
-        if (!proc.running) {
+        if (!proc.running || w._stopping) {
             w._queue.push(req);
             proc.running = true;
         } else if (!w._ready) {
@@ -45,17 +47,34 @@ Item {
     Timer {
         id: linger
         interval: w.lingerMs
-        onTriggered: if (Object.keys(w._cb).length === 0) proc.running = false; else restart()
+        onTriggered: {
+            if (Object.keys(w._cb).length !== 0) {
+                restart();
+                return;
+            }
+            w._stopping = true;
+            proc.running = false;
+        }
     }
     Process {
         id: proc
         command: w.command
         stdinEnabled: true
-        onStarted: if (!w.waitReady) w._flush()
+        onStarted: {
+            w._stopping = false;
+            if (!w.waitReady)
+                w._flush();
+        }
         onExited: {
             w._ready = false;
-            // the callers waiting for a reply hear nothing; they keep what they had
-            w._cb = ({});
+            // the callers waiting for a reply hear nothing; they keep what they had. A request asked while this
+            // run was stopping waits in the queue for the next one and keeps its callback (wiping it lost the reply)
+            const keep = {};
+            w._queue.forEach(r => {
+                if (w._cb[r.id])
+                    keep[r.id] = w._cb[r.id];
+            });
+            w._cb = keep;
         }
         stdout: SplitParser {
             splitMarker: "\n"

@@ -74,17 +74,52 @@ GridView {
             return;
         reuseItems = false;
         model = m;
-        Qt.callLater(() => grid.reuseItems = true);
+        _syncIndex();
         // coming on show: open on the focused item
-        if (m && shown)
-            Qt.callLater(() => grid.reveal(grid.tab.currentIndex));
+        _revealBound = !!(m && shown);
+        afterBind.restart();
+    }
+    property bool _revealBound: false
+    // next tick (a Timer dies with the view: a queued closure fired after a tab closed and threw)
+    Timer {
+        id: afterBind
+        interval: 0
+        onTriggered: {
+            grid.reuseItems = true;
+            if (grid._revealBound)
+                grid.reveal(grid.tab.currentIndex);
+        }
     }
     clip: true
     boundsBehavior: Flickable.StopAtBounds
     cacheBuffer: 280
     reuseItems: true
-    // (an item a feeding listing hasn't reached yet waits for it)
-    currentIndex: tab.currentIndex < count ? tab.currentIndex : -1
+    // The view follows the tab's focused item; one a feeding listing hasn't reached yet waits for it. Set by
+    // hand, not bound to `count`: the count moved while the view took the index, the binding looped and the
+    // view kept the index worked out before (the focus ring lost on a folder opening). Again until it holds.
+    property bool _syncing: false
+    property bool _resync: false
+    function _syncIndex() {
+        if (_syncing) {
+            _resync = true;
+            return;
+        }
+        _syncing = true;
+        for (let k = 0; k < 3; k++) {
+            _resync = false;
+            const i = tab && tab.currentIndex < count ? tab.currentIndex : -1;
+            if (currentIndex !== i)
+                currentIndex = i;
+            if (!_resync)
+                break;
+        }
+        _syncing = false;
+    }
+    onCountChanged: _syncIndex()
+    Connections {
+        target: grid.tab
+        function onCurrentIndexChanged() { grid._syncIndex(); }
+    }
     highlightFollowsCurrentItem: false
     keyNavigationEnabled: false
     topMargin: 8

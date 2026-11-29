@@ -614,6 +614,21 @@ Item {
                 duration: 1600
                 loops: Animation.Infinite
                 easing.type: Easing.OutCubic
+                // stopped mid-pulse: the rings settle back instead of freezing there
+                onRunningChanged: {
+                    if (running)
+                        radarRest.stop();
+                    else if (liveStrip.radarPhase !== 0)
+                        radarRest.restart();
+                }
+            }
+            NumberAnimation {
+                id: radarRest
+                target: liveStrip
+                property: "radarPhase"
+                to: 0
+                duration: Motion.short4
+                easing.type: Easing.OutCubic
             }
 
             Row {
