@@ -351,7 +351,7 @@ Item {
             return;
         if (Date.now() - root.rotation.last < root.rotation.every)
             return;
-        root.rotateNow();
+        root.rotateNow(undefined, undefined, "auto");
     }
 
     // ---- day-night mode: pair a day + night wallpaper (and optional light/dark theme sync) ----
@@ -447,7 +447,7 @@ Item {
                 root.colorMode = targetMode;
                 root.saveColorMode(targetMode);
             }
-            root.executeApply(targetPath, false);
+            root.executeApply(targetPath, false, force ? "manual" : "auto");
         } else if (needMode) {
             root.setColorMode(targetMode);
         }
@@ -475,13 +475,15 @@ Item {
         }
     }
 
-    // the next wallpaper from the configured source (`source` overrides it, `mark` false leaves the clock alone)
-    function rotateNow(source, mark) {
+    // the next wallpaper from the configured source (`source` overrides it, `mark` false leaves the clock alone,
+    // `trigger` "auto" = the rotation timer, for the wallpaper daemon's transition)
+    function rotateNow(source, mark, trigger) {
         if (root.rotBusy || root.fetchInProgress)
             return;
         const src = source || root.rotation.source;
         root.rotBusy = true;
         rotProc.mark = mark !== false;
+        rotProc.trigger = trigger || "manual";
         rotProc.mode = src;
         if (src === "online") {
             rotProc.posts = [];
@@ -496,6 +498,7 @@ Item {
         id: rotProc
         property string mode: "local"
         property bool mark: true
+        property string trigger: "manual"
         property var posts: []
         stdout: StdioCollector {
             onStreamFinished: {
@@ -529,7 +532,7 @@ Item {
                 }
                 if (rotProc.mark)
                     root._rotated();
-                root.applyWallpaper(files[Math.floor(Math.random() * files.length)], 0);
+                root.applyWallpaper(files[Math.floor(Math.random() * files.length)], 0, false, rotProc.trigger);
             }
         }
     }
@@ -1155,6 +1158,7 @@ Item {
         fetchProc.label = root.sourceName(meta.source) + " #" + meta.id;
         fetchProc.meta = meta;
         fetchProc.fromRotation = key === "rot";
+        fetchProc.trigger = key === "rot" ? rotProc.trigger : "manual";
         const cmd = ["python3", "-I", root._scripts, "download", "--url", url, "--out", root._cacheDir,
             "--name", meta.source + "-" + meta.id + (meta.source === "pixiv" ? "_p0" : ""),
             "--meta", JSON.stringify(meta), "--state", root._stateFile, "--prune", "10", "--protect", root.currentWallpaper];
@@ -1177,6 +1181,7 @@ Item {
         id: fetchProc
         property string label: ""
         property bool fromRotation: false
+        property string trigger: "manual"
         property var meta: ({})
         property string savedPath: ""
         stdout: SplitParser {
@@ -1208,7 +1213,7 @@ Item {
             const fm = Object.assign({}, root.fileMeta);
             fm[root.baseName(fetchProc.savedPath)] = fetchProc.meta;
             root.fileMeta = fm;
-            root.applyWallpaper(fetchProc.savedPath, 0);
+            root.applyWallpaper(fetchProc.savedPath, 0, false, fetchProc.trigger);
             if (root.toast)
                 root.toast.showToast("Trying " + fetchProc.label, "Keep", () => root.keepCurrent(), 10000);
         }
@@ -1222,6 +1227,8 @@ Item {
     // the trial the picker last opened on: a fresh one pulls the picker back to the Local tab once
     property string _trialSeen: ""
     readonly property bool selectedIsTrial: (!root.online && root.curEntry) ? root.curEntry.isTrial === true : false
+    // on the trial that is on screen, applying it again does nothing: the FAB (and Enter) keep it instead
+    readonly property bool keepFab: root.selectedIsTrial && root.currentIsTrial
 
     // Remove: back to the wallpaper before the trial, then the trial file goes to the holding folder (undo-able)
     function removeTrial() {
@@ -1318,8 +1325,58 @@ Item {
     onStyleOpenChanged: {
         if (!root.styleOpen)
             root.dnPickingSlot = "";
-        else if (root.isOpen)
+        else if (root.isOpen) {
             schemePalTimer.restart();
+            root.refreshWallPrefs();
+        }
+    }
+
+    // ---- wallpaper daemon motion prefs (synced over IPC `wallpaper state` / `pref`) ----
+    property var wallPrefs: ({ "manual": "shape", "auto": "fade", "parallax": true, "shape": "cookie9" })
+    readonly property var wallKinds: [
+        { "id": "shape", "label": "Shape" },
+        { "id": "fade", "label": "Fade" },
+        { "id": "cut", "label": "Cut" }
+    ]
+    readonly property var wallShapes: [
+        { "id": "cookie9", "label": "Cookie" },
+        { "id": "clover4", "label": "Clover" },
+        { "id": "softBurst", "label": "Burst" },
+        { "id": "sunny", "label": "Sunny" },
+        { "id": "flower", "label": "Flower" }
+    ]
+    function refreshWallPrefs() {
+        if (wallPrefsProc.running)
+            return;
+        wallPrefsProc.running = true;
+    }
+    function setWallPref(key, value) {
+        const p = Object.assign({}, root.wallPrefs);
+        p[key] = value;
+        root.wallPrefs = p;
+        Quickshell.execDetached(["qs", "ipc", "-p", root._wallCfg, "call", "wallpaper", "pref", String(key), String(value)]);
+    }
+    Process {
+        id: wallPrefsProc
+        command: ["qs", "ipc", "-p", root._wallCfg, "call", "wallpaper", "state"]
+        stdout: StdioCollector {
+            id: wallPrefsOut
+        }
+        onExited: (code) => {
+            if (code !== 0)
+                return;
+            try {
+                const st = JSON.parse(wallPrefsOut.text);
+                if (st && st.prefs) {
+                    const p = Object.assign({}, root.wallPrefs);
+                    if (typeof st.prefs.manual === "string") p.manual = st.prefs.manual;
+                    if (typeof st.prefs.auto === "string") p.auto = st.prefs.auto;
+                    if (typeof st.prefs.parallax === "boolean") p.parallax = st.prefs.parallax;
+                    if (typeof st.prefs.shape === "string") p.shape = st.prefs.shape;
+                    root.wallPrefs = p;
+                }
+            } catch (e) {}
+        }
     }
     Timer {
         id: schemePalTimer
@@ -1606,11 +1663,12 @@ Item {
         id: onlineModel
     }
 
-    // One process does both jobs so there's no race: ask awww what's active, then list the folder.
+    // One process does both jobs so there's no race: ask what's on screen (the wallpaper daemon's shown file, or awww
+    // when the daemon has handed over to it), then list the folder.
     Job {
         id: listProc
         // $1: the wallpaper being tried, listed only if its file is still there
-        command: ["sh", "-c", "awww query 2>/dev/null; echo @@@; " + root.listCmd + "; echo @@@; [ -n \"$1\" ] && [ -f \"$1\" ] && echo \"$1\"", "sh", root.currentIsTrial ? root.currentWallpaper : ""]
+        command: ["sh", "-c", "cat \"${XDG_RUNTIME_DIR:-/tmp}/qs-wallpaper/shown\" 2>/dev/null || awww query 2>/dev/null; echo @@@; " + root.listCmd + "; echo @@@; [ -n \"$1\" ] && [ -f \"$1\" ] && echo \"$1\"", "sh", root.currentIsTrial ? root.currentWallpaper : ""]
 
         stdout: StdioCollector {
             onStreamFinished: {
@@ -1631,9 +1689,10 @@ Item {
                     lines.unshift(trial);
                 const listing = lines.join("\n");
 
-                // what awww says is active, but only if it's one of the files in the folder, so a
-                // path it reports in some other form can't wipe out the remembered wallpaper
-                const m = (parts[0] || "").match(/currently displaying: image: (.+)/);
+                // what is on screen ("<monitor>\t<path>" from the daemon, "… currently displaying: image: <path>" from
+                // awww), but only if it's one of the files in the folder, so a path reported in some other form
+                // can't wipe out the remembered wallpaper
+                const m = (parts[0] || "").match(/(?:currently displaying: image: |\t)(.+)/);
                 if (m) {
                     const reported = m[1].trim();
                     const hit = lines.find(l => root.samePath(l, reported));
@@ -1796,16 +1855,25 @@ Item {
 
     property string pendingApplyPath: ""
     property bool pendingApplyBack: false
+    property string pendingApplyTrigger: "manual"
+    property string pendingApplyAt: ""
+
+    // the shell's wallpaper daemon (its own instance, wallpaper/run.sh); awww only when it isn't running
+    readonly property string _wallCfg: Quickshell.shellDir + "/wallpaper/shell.qml"
 
     // `back`: going back through the history, so it isn't recorded again
-    function executeApply(path, back) {
+    // `trigger`: "manual" (picker, keys, IPC) or "auto" (rotation timer, Day/Night schedule); the daemon picks the
+    // transition for it. `at`: where a shape reveal grows from: "cursor", "centre" or "X,Y" (global px)
+    function executeApply(path, back, trigger, at) {
         root.currentWallpaper = path;
         root.saveCurrent(path);
         if (!back)
             root._pushHistory(path);
         var safePath = path.replace(/'/g, "'\\''");
+        const t = trigger === "auto" ? "auto" : "manual";
+        const spot = (at || (t === "auto" ? "centre" : "cursor")).replace(/'/g, "");
 
-        var cmd = "awww img '" + safePath + "' --transition-type random --transition-fps 100 --transition-duration 2 >/dev/null 2>&1 & " + root._m3eApplyCmd(safePath) + root._matugenCmd(safePath);
+        var cmd = "qs ipc -p '" + root._wallCfg.replace(/'/g, "'\\''") + "' call wallpaper set '" + safePath + "' " + t + " '" + spot + "' >/dev/null 2>&1 || awww img '" + safePath + "' --transition-type fade --transition-fps 100 --transition-duration 2 >/dev/null 2>&1 & " + root._m3eApplyCmd(safePath) + root._matugenCmd(safePath);
 
         applyProc.command = ["sh", "-c", cmd];
         applyProc.running = false;
@@ -1826,20 +1894,30 @@ Item {
             return;
         const p = root.pendingApplyPath;
         root.pendingApplyPath = "";
-        root.executeApply(p, root.pendingApplyBack);
+        root.executeApply(p, root.pendingApplyBack, root.pendingApplyTrigger, root.pendingApplyAt);
     }
 
-    function applyWallpaper(path, index, back) {
+    // `trigger` / `at`: see executeApply (default: a manual change, revealed from the cursor)
+    function applyWallpaper(path, index, back, trigger, at) {
         if (!path) return;
         root.currentWallpaper = path;
         if (root.isOpen || stage.openT > 0.001) {
             root.pendingApplyPath = path;
             root.pendingApplyBack = back === true;
+            root.pendingApplyTrigger = trigger || "manual";
+            root.pendingApplyAt = at || "";
             root.isOpen = false;
             applyDelayTimer.restart();
         } else {
-            root.executeApply(path, back === true);
+            root.executeApply(path, back === true, trigger, at);
         }
+    }
+
+    // the hero card's centre in global px, where an Apply from the picker reveals from
+    function _heroAt() {
+        const p = coverflow.mapToItem(null, coverflow.width / 2, coverflow.height / 2);
+        const s = panelWindow.screen;
+        return Math.round(p.x + (s ? s.x : 0)) + "," + Math.round(p.y + (s ? s.y : 0));
     }
 
     // Enter / Apply chip: download the online post, or apply the selected file
@@ -1848,8 +1926,10 @@ Item {
             return;
         if (root.isSelectedOnline)
             root.downloadOnline(root.currentIndex);
+        else if (root.keepFab)
+            root.keepCurrent();
         else
-            root.applyWallpaper(root.selectedPath, root.currentIndex);
+            root.applyWallpaper(root.selectedPath, root.currentIndex, false, "manual", root._heroAt());
     }
 
     IpcHandler {
@@ -2133,7 +2213,7 @@ Item {
                                     checkable: true
                                     checked: root.aiMode
                                     onClicked: root.setAiMode(!root.aiMode)
-                                    Tooltip { text: root.aiMode ? "Exit AI curation" : "Curate wallpapers with Gemini"; keys: "A"; below: true }
+                                    Tooltip { text: root.aiMode ? "Exit AI curation" : "AI curation"; keys: "A"; below: true }
                                 }
                             }
                         }
@@ -2222,7 +2302,7 @@ Item {
                                 style: checked ? "tonal" : "standard"
                                 checkedRadius: height / 2
                                 onClicked: root.aiLikeCurrent()
-                                Tooltip { text: "Recommend like current wallpaper"; below: true }
+                                Tooltip { text: "Recommend similar"; below: true }
                             }
                         }
                         Collapse {
@@ -2537,13 +2617,30 @@ Item {
                         id: emptyCol
                         anchors.centerIn: parent
                         spacing: 14
-                        LoadingIndicator {
+                        // M3E: > 5 s AI query uses indeterminate WavyRing; fast < 5 s online search uses LoadingIndicator
+                        Item {
                             anchors.horizontalCenter: parent.horizontalCenter
-                            contained: true
-                            running: visible && root.online && root.onlineLoading
+                            width: 56
+                            height: 56
                             opacity: root.online && root.onlineLoading ? 1 : 0
                             visible: opacity > 0
                             Behavior on opacity { Fade {} }
+
+                            WavyRing {
+                                anchors.fill: parent
+                                thickness: 5
+                                amplitude: 2.2
+                                waves: 0
+                                indeterminate: true
+                                waving: visible && root.online && root.onlineLoading
+                                visible: root.aiMode
+                            }
+                            LoadingIndicator {
+                                anchors.centerIn: parent
+                                contained: true
+                                visible: !root.aiMode
+                                running: visible && root.online && root.onlineLoading
+                            }
                         }
                         SwapText {
                             anchors.horizontalCenter: parent.horizontalCenter
@@ -2715,6 +2812,8 @@ Item {
 
                     readonly property bool hasWall: !root.online && root.selectedPath !== "" && !root.selectedIsTrial
                     readonly property bool canRemove: root.selectedIsTrial && root.currentIsTrial && root.history.length > 1
+                    // Keep lives in the FAB while the trial is selected
+                    readonly property bool showKeep: root.currentIsTrial && !root.keepFab
 
                     Row {
                         id: barRow
@@ -2773,7 +2872,7 @@ Item {
                             Collapse {
                                 horizontal: true
                                 frameSpring: true
-                                open: root.currentIsTrial
+                                open: actionBar.showKeep
                                 gap: actionBar.hasWall || root.isSelectedOnline ? 4 : 0
                                 anchors.verticalCenter: parent ? parent.verticalCenter : undefined
                                 IconButton {
@@ -2786,7 +2885,7 @@ Item {
                                 horizontal: true
                                 frameSpring: true
                                 open: actionBar.canRemove
-                                gap: actionBar.hasWall || root.isSelectedOnline || root.currentIsTrial ? 4 : 0
+                                gap: actionBar.hasWall || root.isSelectedOnline || actionBar.showKeep ? 4 : 0
                                 anchors.verticalCenter: parent ? parent.verticalCenter : undefined
                                 IconButton {
                                     icon: "close"
@@ -2798,7 +2897,7 @@ Item {
                                 horizontal: true
                                 frameSpring: true
                                 open: root.history.length > 1
-                                gap: actionBar.hasWall || root.isSelectedOnline || root.currentIsTrial || actionBar.canRemove ? 4 : 0
+                                gap: actionBar.hasWall || root.isSelectedOnline || actionBar.showKeep || actionBar.canRemove ? 4 : 0
                                 anchors.verticalCenter: parent ? parent.verticalCenter : undefined
                                 IconButton {
                                     icon: "undo"
@@ -2810,7 +2909,7 @@ Item {
                             Collapse {
                                 horizontal: true
                                 frameSpring: true
-                                open: actionBar.hasWall || root.isSelectedOnline || root.currentIsTrial || actionBar.canRemove || root.history.length > 1
+                                open: actionBar.hasWall || root.isSelectedOnline || actionBar.showKeep || actionBar.canRemove || root.history.length > 1
                                 Item { implicitWidth: 12; implicitHeight: 1 }
                             }
                             IconButton {
@@ -2839,9 +2938,11 @@ Item {
                         Fab {
                             anchors.verticalCenter: parent.verticalCenter
                             shown: root.isOpen
-                            icon: root.isSelectedOnline ? "download" : "check"
+                            icon: root.isSelectedOnline ? "download" : root.keepFab ? "bookmark" : "check"
+                            // tertiary, like the trial's own badge and "Trying" pill
+                            role: root.keepFab ? "tertiary" : "primary"
                             onClicked: root.applySelected()
-                            Tooltip { text: root.isSelectedOnline ? "Try this one" : "Apply"; keys: "↵" }
+                            Tooltip { text: root.isSelectedOnline ? "Try this one" : root.keepFab ? "Keep in library" : "Apply"; keys: "↵" }
                         }
                     }
                 }
@@ -2944,6 +3045,14 @@ Item {
                         }
                     }
                 }
+            }
+
+            // a press anywhere outside the open Style panel only closes it (the sort menu's pattern)
+            MouseArea {
+                anchors.fill: parent
+                enabled: root.styleOpen && root.isOpen
+                acceptedButtons: Qt.AllButtons
+                onPressed: root.styleOpen = false
             }
 
             // ---- style: colour scheme swatches, then the theme and rotation settings as segmented lists ----
@@ -3819,6 +3928,105 @@ Item {
                                             if (d === 0) return;
                                             dnCarousel.targetIndex = dnCarousel.clampIdx(dnCarousel.targetIndex + (d < 0 ? 1 : -1));
                                             event.accepted = true;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // ---- Motion (wallpaper daemon transitions & parallax) ----
+                    StyledText { x: 20; topPadding: 16; bottomPadding: 12; role: "titleSmall"; emphasized: true; color: Colors.primary; text: "Motion" }
+                    Row {
+                        id: motionCols
+                        width: parent.width
+                        spacing: 16
+
+                        Column {
+                            width: (motionCols.width - 16) / 2
+                            spacing: 2
+                            StyleRow {
+                                first: true
+                                title: "Manual change"
+                                hint: "Picker, keys & IPC"
+                                Repeater {
+                                    model: root.wallKinds
+                                    delegate: ConnectedButton {
+                                        required property var modelData
+                                        required property int index
+                                        anchors.verticalCenter: parent ? parent.verticalCenter : undefined
+                                        implicitHeight: 40
+                                        position: index === 0 ? "first" : index === root.wallKinds.length - 1 ? "last" : "middle"
+                                        text: modelData.label
+                                        selected: root.wallPrefs.manual === modelData.id
+                                        onClicked: root.setWallPref("manual", modelData.id)
+                                    }
+                                }
+                            }
+                            StyleRow {
+                                last: true
+                                title: "Auto change"
+                                hint: "Rotation & Day & Night"
+                                Repeater {
+                                    model: root.wallKinds
+                                    delegate: ConnectedButton {
+                                        required property var modelData
+                                        required property int index
+                                        anchors.verticalCenter: parent ? parent.verticalCenter : undefined
+                                        implicitHeight: 40
+                                        position: index === 0 ? "first" : index === root.wallKinds.length - 1 ? "last" : "middle"
+                                        text: modelData.label
+                                        selected: root.wallPrefs.auto === modelData.id
+                                        onClicked: root.setWallPref("auto", modelData.id)
+                                    }
+                                }
+                            }
+                        }
+
+                        Column {
+                            width: (motionCols.width - 16) / 2
+                            spacing: 2
+                            StyleRow {
+                                first: true
+                                title: "Workspace parallax"
+                                hint: "Pans vertically across workspaces"
+                                Switch {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    checked: root.wallPrefs.parallax
+                                    onToggled: root.setWallPref("parallax", !root.wallPrefs.parallax)
+                                }
+                            }
+                            StyleRow {
+                                last: true
+                                title: "Reveal shape"
+                                hint: "Morphs into a circle"
+                                Row {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    spacing: 6
+                                    Repeater {
+                                        model: root.wallShapes
+                                        delegate: Clickable {
+                                            id: shapeBtn
+                                            required property var modelData
+                                            readonly property bool selected: root.wallPrefs.shape === modelData.id
+                                            checked: selected
+                                            width: 36
+                                            height: 36
+                                            restRadius: Motion.shapeFull
+                                            pressedRadius: Motion.shapeSmall
+                                            checkedRadius: Motion.shapeMedium
+                                            color: selected ? Colors.primary_container : Colors.surface_container_high
+                                            contentColor: selected ? Colors.on_primary_container : Colors.on_surface
+                                            Behavior on color { ColorFade {} }
+                                            onClicked: root.setWallPref("shape", modelData.id)
+                                            MaterialShape {
+                                                anchors.centerIn: parent
+                                                width: 20
+                                                height: 20
+                                                shape: shapeBtn.modelData.id
+                                                color: shapeBtn.selected ? Colors.on_primary_container : Colors.on_surface_variant
+                                            }
+                                            Tooltip { text: shapeBtn.modelData.label }
                                         }
                                     }
                                 }
