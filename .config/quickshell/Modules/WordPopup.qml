@@ -67,11 +67,16 @@ Item {
     readonly property var sections: def ? def.sections : []
     readonly property var shownSections: allDicts ? sections : sections.slice(0, 2)
 
-    // ---- kanji: a click on a character of the headword shows its entry in place of the glossary ----
+    // ---- kanji & mining sub-pages: a click slides the card horizontally to a dedicated page ----
     property string kanjiChar: ""
     readonly property bool inKanji: kanjiChar !== ""
+    property bool inMine: false
+    readonly property string mineState: tok ? (Lexicon.mineState[tok.term] || "") : ""
+    readonly property bool mineBusy: mineState === "adding" || mineState === "finishing"
+    readonly property int mineLines: tok ? (Lexicon.mineLines[tok.term] || 1) : 1
+    readonly property bool isManga: ctx !== null && ctx !== undefined && ctx.kind === "manga"
     signal kanjiOpened()
-    // 0 = the word page, 1 = the kanji page: the whole card slides from one to the other (100 Hz SpringValue)
+    // 0 = the word page, 1 = the kanji page (100 Hz SpringValue)
     SpringValue {
         id: ktSpring
         target: pop.inKanji ? 1 : 0
@@ -80,9 +85,26 @@ Item {
         epsilon: 0.002
     }
     readonly property real kt: ktSpring.value
+    // 0 = the word page, 1 = the mine page (100 Hz SpringValue)
+    SpringValue {
+        id: mtSpring
+        target: pop.inMine ? 1 : 0
+        stiffness: 480
+        ratio: 0.9
+        epsilon: 0.002
+    }
+    readonly property real mt: mtSpring.value
+    readonly property real subT: Math.max(kt, mt)
     function openKanji(ch) {
+        inMine = false;
         kanjiChar = ch;
         kanjiOpened();
+    }
+    function openMine() {
+        kanjiChar = "";
+        grow = true;
+        growOff.restart();
+        inMine = true;
     }
 
     property bool settled: false
@@ -101,8 +123,8 @@ Item {
     }
     // until it has settled the card lays out at once: sections snap open instead of easing, so it never grows after it shows
     readonly property bool still: !settled
-    // the card keeps the word page's height: the kanji page fills it and scrolls
-    readonly property real cardH: pageCol.implicitHeight
+    // the card keeps the word page's height (or grows for the mine page if taller): the kanji page fills it and scrolls
+    readonly property real cardH: pop.inMine ? Math.max(pageCol.implicitHeight, minePageCol.implicitHeight) : pageCol.implicitHeight
     // the card is sized for its content before it shows and does not animate afterwards, except when the
     // user expands the glossary or a section opens
     property bool grow: false
@@ -238,12 +260,10 @@ Item {
     // content fades in and the card eases to its new height instead of flashing the spinner
     property bool switching: false
     property bool fadeOnDef: false
-    // ---- the sentence span (see spanBox) ----
+    // ---- the sentence span (shown on the Mine sub-page) ----
     property var spanInfo: null
     property int spanA: 0
     property int spanB: 0
-    // Mine was clicked and the sentence is up for a last look: Confirm adds the card
-    property bool armed: false
     function loadSpan() {
         spanInfo = null;
         const t = tok, c = ctx;
@@ -264,12 +284,12 @@ Item {
         Lexicon.setSpan(tok, ctx, [a, b]);
     }
     onCtxChanged: {
-        armed = false;
+        inMine = false;
         Qt.callLater(loadSpan);
     }
 
     onTokChanged: {
-        armed = false;
+        inMine = false;
         Qt.callLater(loadSpan);
         cutting = false;
         kanjiChar = "";
@@ -312,6 +332,7 @@ Item {
             stageTimer.stop();
             stage = 3;
             _fresh = false;
+            inMine = false;
         }
     }
     Timer {
@@ -435,11 +456,11 @@ Item {
 
         Column {
             id: pageCol
-            x: -32 * Math.min(1, pop.kt)
+            x: -32 * Math.min(1, pop.subT)
             y: 0
             width: card.width
-            opacity: Math.max(0, 1 - pop.kt * 1.6)
-            visible: pop.kt < 0.99
+            opacity: Math.max(0, 1 - pop.subT * 1.6)
+            visible: pop.subT < 0.99
 
             // ================================================================
             // 1. EXPRESSIVE EDITORIAL HEADER (full-bleed tonal top stage)
@@ -596,20 +617,47 @@ Item {
                         Layout.alignment: Qt.AlignTop
                         spacing: 2
                         IconButton {
+                            visible: !pop.plain && pop.canMine && pop.phase === "ready"
+                            size: "xs"
+                            style: pop.mineState === "done" || pop.mineState === "dup" || pop.mineState === "partial" ? "tonal"
+                                 : pop.mineState.startsWith("error") ? "filled" : "standard"
+                            icon: pop.mineState === "done" || pop.mineState === "dup" || pop.mineState === "partial" ? "check"
+                                : pop.mineState.startsWith("error") ? "refresh" : "add_card"
+                            iconFilled: pop.mineState === "done" || pop.mineState === "dup"
+                            onClicked: pop.openMine()
+                            Tooltip {
+                                text: pop.mineState === "done" ? "View mined card"
+                                    : pop.mineState === "dup" ? "Already in Anki"
+                                    : pop.mineState.startsWith("error") ? "Retry mining"
+                                    : "Mine to Anki"
+                                below: true
+                            }
+                        }
+                        IconButton {
+                            visible: !pop.lookupOnly
+                            size: "xs"
+                            icon: "content_cut"
+                            checkable: true
+                            checked: pop.cutting
+                            onClicked: pop.cutting ? (pop.cutting = false) : pop.startCut()
+                            Tooltip { text: pop.cutting ? "Close cut editor" : "Fix cut"; below: true }
+                        }
+                        IconButton {
                             visible: !pop.lookupOnly || pop.phase === "ready"
                             size: "xs"
                             icon: "menu_book"
                             onClicked: Lexicon.lookupOnline(pop.tok)
-                            Tooltip { text: "Open on Jisho" }
+                            Tooltip { text: "Open on Jisho"; below: true }
                         }
                         IconButton {
+                            visible: pop.pinned
                             size: "xs"
                             icon: "push_pin"
                             checkable: true
-                            checked: pop.pinned
-                            iconFilled: pop.pinned
+                            checked: true
+                            iconFilled: true
                             onClicked: pop.pinToggled()
-                            Tooltip { text: pop.pinned ? "Unpin & close" : "Pin card" }
+                            Tooltip { text: "Unpin & close"; below: true }
                         }
                     }
                 }
@@ -662,37 +710,42 @@ Item {
                                     Layout.fillWidth: true
                                     Layout.alignment: Qt.AlignVCenter
                                     spacing: 6
-                                    InfoPill {
-                                        animate: !pop.still
-                                        visible: pop.hasPitch && text !== ""
+                                    readonly property bool showPattern: pop.hasPitch && graph.patternName !== ""
+                                    readonly property bool showKana: pop.def !== null && pop.def.uk === true
+                                    readonly property bool showCommon: pop.def !== null && pop.def.auto === true && pop.status === "known"
+                                    StyledText {
+                                        visible: parent.showPattern
                                         jp: true
+                                        role: "labelMedium"
+                                        emphasized: true
+                                        color: Colors.primary
                                         text: graph.patternName
-                                        container: Colors.primary_container
-                                        content: Colors.on_primary_container
                                     }
-                                    Collapse {
-                                        frameSpring: true
-                                        animate: !pop.still
-                                        horizontal: true
-                                        open: pop.def !== null && pop.def.uk === true
-                                        InfoPill {
-                                            animate: !pop.still
-                                            text: "kana"
-                                            container: Colors.secondary_container
-                                            content: Colors.on_secondary_container
-                                        }
+                                    StyledText {
+                                        visible: parent.showPattern && parent.showKana
+                                        role: "labelMedium"
+                                        color: Colors.on_surface_variant
+                                        text: "·"
                                     }
-                                    Collapse {
-                                        frameSpring: true
-                                        animate: !pop.still
-                                        horizontal: true
-                                        open: pop.def !== null && pop.def.auto === true && pop.status === "known"
-                                        InfoPill {
-                                            animate: !pop.still
-                                            text: "Common"
-                                            container: Colors.tertiary_container
-                                            content: Colors.on_tertiary_container
-                                        }
+                                    StyledText {
+                                        visible: parent.showKana
+                                        role: "labelMedium"
+                                        emphasized: true
+                                        color: Colors.secondary
+                                        text: "Usually kana"
+                                    }
+                                    StyledText {
+                                        visible: (parent.showPattern || parent.showKana) && parent.showCommon
+                                        role: "labelMedium"
+                                        color: Colors.on_surface_variant
+                                        text: "·"
+                                    }
+                                    StyledText {
+                                        visible: parent.showCommon
+                                        role: "labelMedium"
+                                        emphasized: true
+                                        color: Colors.tertiary
+                                        text: "Common"
                                     }
                                 }
                             }
@@ -713,27 +766,40 @@ Item {
                         spacing: 6
                         readonly property var t: pop.tok
                         readonly property bool shown: !pop.cutting && !pop.plain && pop.status === "learning" && t !== null && t.ivl !== undefined
+                        readonly property bool isDue: shown && t.due === true
+                        readonly property bool isLeech: shown && t.leech === true
                         visible: shown
-                        InfoPill {
-                            animate: !pop.still
-                            visible: cardFacts.shown && cardFacts.t.due === true
+                        StyledText {
+                            visible: cardFacts.isDue
+                            role: "labelMedium"
+                            emphasized: true
+                            color: Colors.secondary
                             text: "Due today"
-                            container: Colors.secondary
-                            content: Colors.on_secondary
                         }
-                        InfoPill {
-                            animate: !pop.still
-                            visible: cardFacts.shown && cardFacts.t.leech === true
-                            text: "Leech · " + (cardFacts.t ? cardFacts.t.lapses : 0) + " lapses"
-                            container: Colors.error_container
-                            content: Colors.on_error_container
+                        StyledText {
+                            visible: cardFacts.isDue && cardFacts.isLeech
+                            role: "labelMedium"
+                            color: Colors.on_surface_variant
+                            text: "·"
                         }
-                        InfoPill {
-                            animate: !pop.still
+                        StyledText {
+                            visible: cardFacts.isLeech
+                            role: "labelMedium"
+                            emphasized: true
+                            color: Colors.error
+                            text: "Leech (" + (cardFacts.t ? cardFacts.t.lapses : 0) + " lapses)"
+                        }
+                        StyledText {
+                            visible: cardFacts.shown && (cardFacts.isDue || cardFacts.isLeech)
+                            role: "labelMedium"
+                            color: Colors.on_surface_variant
+                            text: "·"
+                        }
+                        StyledText {
                             visible: cardFacts.shown
+                            role: "labelMedium"
+                            color: Colors.on_surface_variant
                             text: "Interval " + (cardFacts.t ? cardFacts.t.ivl : 0) + " / 21 d"
-                            container: Colors.secondary_container
-                            content: Colors.on_secondary_container
                         }
                     }
 
@@ -766,239 +832,18 @@ Item {
                         }
                     }
 
-                    // ---- mine ----
+                    // ---- alternate dictionary entries toggle (only shown when multiple entries exist) ----
                     Collapse {
                         frameSpring: true
                         animate: !pop.still
-                        open: !pop.cutting && !pop.plain && pop.canMine && pop.phase === "ready"
+                        open: !pop.cutting && !pop.lookupOnly && pop.phase === "ready" && pop.alts.length > 1
                         Layout.fillWidth: true
-                        RowLayout {
-                            id: mineRow
-
-                            readonly property string st: pop.tok ? (Lexicon.mineState[pop.tok.term] || "") : ""
-                            readonly property bool busy: st === "adding" || st === "finishing"
-                            readonly property int lines: pop.tok ? (Lexicon.mineLines[pop.tok.term] || 1) : 1
-                            readonly property bool manga: pop.ctx !== null && pop.ctx !== undefined && pop.ctx.kind === "manga"
-                            spacing: 8
-
-                            Button {
-                                animate: !pop.still
-                                Layout.fillWidth: true
-                                style: (mineRow.st === "" && !pop.armed) || mineRow.st.startsWith("error") ? "filled" : "tonal"
-                                icon: mineRow.st === "" && pop.armed ? "close" : mineRow.st === "" || mineRow.busy ? "add_card" : mineRow.st.startsWith("error") ? "refresh" : "check"
-                                enabled: !mineRow.busy
-                                text: mineRow.st === "adding" ? "Adding…" : mineRow.st === "finishing" ? (mineRow.manga ? "Adding picture…" : "Adding audio and picture…")
-                                    : mineRow.st === "done" ? (mineRow.lines > 1 ? "Mined · " + mineRow.lines + (mineRow.manga ? " bubbles" : " lines") : "Mined") : mineRow.st === "partial" ? (mineRow.manga ? "Added, no picture" : "Added, no sentence audio")
-                                    : mineRow.st === "dup" ? "Already in Anki"
-                                    : mineRow.st === "error:yomitan-offline" ? "Open LibreWolf, then retry"
-                                    : mineRow.st.startsWith("error") ? "Couldn't add, retry" : pop.armed ? "Cancel" : "Mine"
-                                onClicked: {
-                                    if (mineRow.st === "")
-                                        pop.armed = !pop.armed;
-                                    else if (mineRow.st.startsWith("error"))
-                                        Lexicon.mine(pop.tok, pop.ctx);
-                                    else
-                                        Lexicon.browse(pop.tok);
-                                }
-                            }
-                            Collapse {
-                                frameSpring: true
-                                animate: !pop.still
-                                horizontal: true
-                                open: mineRow.st === "dup"
-                                Button {
-                                    animate: !pop.still
-                                    style: "tonal"
-                                    text: "Replace"
-                                    onClicked: Lexicon.mine(pop.tok, pop.ctx, true)
-                                }
-                            }
-                        }
-                    }
-
-                    // ---- the lines the sentence takes: shown once mined, adjustable afterwards ----
-                    Rectangle {
-                        id: spanBox
-
-                        readonly property var info: pop.spanInfo
-                        readonly property int line: info ? info.line : 0
-                        readonly property int selA: info ? pop.spanA : 0
-                        readonly property int selB: info ? pop.spanB : 0
-                        readonly property int lo: info ? info.lines[0].i : 0
-                        readonly property int hi: info ? info.lines[info.lines.length - 1].i : 0
-                        readonly property bool open: info !== null && !pop.cutting && !pop.plain && pop.canMine && pop.phase === "ready" && (mineRow.st !== "" || pop.armed)
-                        SpringValue {
-                            id: spanReveal
-                            target: spanBox.open ? 1 : 0
-                            instant: pop.still
-                            stiffness: 460
-                            ratio: 0.9
-                            epsilon: 0.002
-                        }
-                        readonly property real reveal: spanReveal.value
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: (spanCol.implicitHeight + 22) * Math.max(0, reveal)
-                        Layout.topMargin: -10 * (1 - Math.min(1, Math.max(0, reveal)))
-                        visible: open || reveal > 0.01
-                        opacity: Math.min(1, Math.max(0, reveal))
-                        radius: Motion.shapeLarge
-                        color: Colors.surface
-                        clip: true
-
-                        ColumnLayout {
-                            id: spanCol
-                            x: 14
-                            y: 11
-                            width: parent.width - 28
-                            spacing: 6
-
-                            RowLayout {
-                                Layout.fillWidth: true
-                                spacing: 4
-                                StyledText {
-                                    text: "Sentence"
-                                    color: Colors.primary
-                                    role: "labelMedium"
-                                    emphasized: true
-                                    preset: "eyebrow"
-                                }
-                                Item { Layout.fillWidth: true }
-                                StyledText {
-                                    text: "before"
-                                    color: Colors.on_surface_variant
-                                    role: "labelSmall"
-                                }
-                                IconButton {
-                                    size: "xs"
-                                    icon: "remove"
-                                    enabled: spanBox.selA < spanBox.line
-                                    onClicked: pop.setSpan(spanBox.selA + 1, spanBox.selB)
-                                    Tooltip { text: "Fewer lines before" }
-                                }
-                                IconButton {
-                                    size: "xs"
-                                    icon: "add"
-                                    enabled: spanBox.selA > spanBox.lo
-                                    onClicked: pop.setSpan(spanBox.selA - 1, spanBox.selB)
-                                    Tooltip { text: "More lines before" }
-                                }
-                                StyledText {
-                                    text: "after"
-                                    color: Colors.on_surface_variant
-                                    role: "labelSmall"
-                                    Layout.leftMargin: 6
-                                }
-                                IconButton {
-                                    size: "xs"
-                                    icon: "remove"
-                                    enabled: spanBox.selB > spanBox.line
-                                    onClicked: pop.setSpan(spanBox.selA, spanBox.selB - 1)
-                                    Tooltip { text: "Fewer lines after" }
-                                }
-                                IconButton {
-                                    size: "xs"
-                                    icon: "add"
-                                    enabled: spanBox.selB < spanBox.hi
-                                    onClicked: pop.setSpan(spanBox.selA, spanBox.selB + 1)
-                                    Tooltip { text: "More lines after" }
-                                }
-                            }
-                            Repeater {
-                                model: spanBox.info ? spanBox.info.lines : []
-                                StyledText {
-                                    id: ln
-                                    required property var modelData
-                                    readonly property bool inSpan: modelData.i >= spanBox.selA && modelData.i <= spanBox.selB
-                                    SpringValue {
-                                        id: lnSpring
-                                        target: ln.inSpan ? 1 : 0
-                                        instant: pop.still
-                                        stiffness: 480
-                                        ratio: 0.9
-                                        epsilon: 0.002
-                                    }
-                                    readonly property real r: lnSpring.value
-                                    Layout.fillWidth: true
-                                    Layout.preferredHeight: implicitHeight * Math.max(0, r)
-                                    visible: r > 0.01
-                                    opacity: Math.min(1, Math.max(0, r))
-                                    clip: true
-                                    jp: true
-                                    text: modelData.text
-                                    wrapMode: Text.Wrap
-                                    color: modelData.i === spanBox.line ? Colors.on_surface : Colors.on_surface_variant
-                                    role: "bodyMedium"
-                                    emphasized: modelData.i === spanBox.line
-                                    transform: Translate { y: (1 - ln.r) * (ln.modelData.i < spanBox.line ? -10 : 10) }
-                                }
-                            }
-                            Collapse {
-                                frameSpring: true
-                                animate: !pop.still
-                                open: mineRow.st === ""
-                                Layout.fillWidth: true
-                                Button {
-                                    icon: "check"
-                                    text: "Confirm"
-                                    onClicked: {
-                                        pop.armed = false;
-                                        Lexicon.mine(pop.tok, pop.ctx);
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // ---- compact utility action strip (non-lookupOnly modes) ----
-                    Collapse {
-                        frameSpring: true
-                        animate: !pop.still
-                        open: !pop.cutting && !pop.lookupOnly
-                        Layout.fillWidth: true
-                        Flow {
-                            spacing: 6
-                            Collapse {
-                                frameSpring: true
-                                animate: !pop.still
-                                horizontal: true
-                                open: pop.isName
-                                InfoPill {
-                                    animate: !pop.still
-                                    text: "Name"
-                                    container: Colors.secondary_container
-                                    content: Colors.on_secondary_container
-                                }
-                            }
-                            Button {
-                                style: "tonal"
-                                size: "xs"
-                                icon: "badge"
-                                text: pop.isName ? "Not a name" : "Name"
-                                onClicked: {
-                                    Lexicon.setName(pop.tok, pop.isName ? 0 : 1);
-                                    pop.closeRequested();
-                                }
-                            }
-                            Button {
-                                style: "tonal"
-                                size: "xs"
-                                icon: "content_cut"
-                                text: "Fix cut"
-                                onClicked: pop.startCut()
-                            }
-                            Collapse {
-                                frameSpring: true
-                                animate: !pop.still
-                                horizontal: true
-                                open: pop.phase === "ready" && pop.alts.length > 1
-                                Button {
-                                    style: pop.choosing ? "filled" : "tonal"
-                                    size: "xs"
-                                    icon: "translate"
-                                    text: pop.alts.length + " meanings"
-                                    onClicked: pop.choosing = !pop.choosing
-                                }
-                            }
+                        Button {
+                            style: pop.choosing ? "filled" : "tonal"
+                            size: "xs"
+                            icon: "translate"
+                            text: pop.alts.length + " meanings"
+                            onClicked: pop.choosing = !pop.choosing
                         }
                     }
 
@@ -1288,36 +1133,33 @@ Item {
                                                 width: sec.width - 32
                                                 spacing: 6
 
-                                                // Dictionary badge pill + tags on one compact wrapping row
-                                                Flow {
+                                                // Dictionary header + tags on one clean editorial row
+                                                RowLayout {
                                                     Layout.fillWidth: true
-                                                    spacing: 5
-                                                    Rectangle {
-                                                        height: 22
-                                                        width: Math.min(inner.width, dictLbl.implicitWidth + 16)
-                                                        radius: height / 2
-                                                        color: Colors.surface_container_high
-                                                        StyledText {
-                                                            id: dictLbl
-                                                            anchors.centerIn: parent
-                                                            width: Math.min(implicitWidth, inner.width - 16)
-                                                            role: "labelSmall"
-                                                            emphasized: true
-                                                            preset: "badge"
-                                                            color: Colors.primary
-                                                            elide: Text.ElideRight
-                                                            text: sec.modelData.dict
-                                                        }
+                                                    spacing: 6
+                                                    readonly property string tagLine: (sec.modelData.tags || []).slice(0, 5).join(" · ")
+                                                    StyledText {
+                                                        role: "labelMedium"
+                                                        emphasized: true
+                                                        preset: "eyebrow"
+                                                        color: Colors.primary
+                                                        elide: Text.ElideRight
+                                                        Layout.maximumWidth: inner.width * (parent.tagLine !== "" ? 0.6 : 1)
+                                                        text: sec.modelData.dict
                                                     }
-                                                    Repeater {
-                                                        model: (sec.modelData.tags || []).slice(0, 5)
-                                                        InfoPill {
-                                                            animate: !pop.still
-                                                            required property string modelData
-                                                            text: modelData
-                                                            container: Colors.secondary_container
-                                                            content: Colors.on_secondary_container
-                                                        }
+                                                    StyledText {
+                                                        visible: parent.tagLine !== ""
+                                                        role: "labelSmall"
+                                                        color: Colors.on_surface_variant
+                                                        text: "·"
+                                                    }
+                                                    StyledText {
+                                                        visible: parent.tagLine !== ""
+                                                        Layout.fillWidth: true
+                                                        role: "labelSmall"
+                                                        color: Colors.on_surface_variant
+                                                        elide: Text.ElideRight
+                                                        text: parent.tagLine
                                                     }
                                                 }
 
@@ -1402,6 +1244,367 @@ Item {
             shown: pop.inKanji
             ch: pop.kanjiChar
             onCloseRequested: pop.kanjiChar = ""
+        }
+
+        // the mining sub-page: dedicated full-card view for sentence span curation and Anki export
+        Item {
+            id: minePage
+            x: 32 * (1 - Math.min(1, pop.mt))
+            y: 0
+            width: card.width
+            height: card.height
+            opacity: Math.max(0, pop.mt * 1.6 - 0.6)
+            visible: pop.mt > 0.01
+            clip: true
+
+            readonly property var info: pop.spanInfo
+            readonly property int line: info ? info.line : 0
+            readonly property int selA: info ? pop.spanA : 0
+            readonly property int selB: info ? pop.spanB : 0
+            readonly property int lo: info ? info.lines[0].i : 0
+            readonly property int hi: info ? info.lines[info.lines.length - 1].i : 0
+
+            component StepPill: Row {
+                id: sp
+                property string label: ""
+                property bool canMinus: false
+                property bool canPlus: false
+                signal minusClicked()
+                signal plusClicked()
+                spacing: 2
+
+                Clickable {
+                    width: 28
+                    height: 28
+                    enabled: sp.canMinus
+                    animate: !pop.still
+                    color: enabled ? Colors.surface_container_highest : Qt.alpha(Colors.on_surface, Motion.disabledContainer)
+                    contentColor: enabled ? Colors.on_surface : Qt.alpha(Colors.on_surface, Motion.disabledContent)
+                    topLeftRadius: height / 2
+                    bottomLeftRadius: height / 2
+                    topRightRadius: pressed ? Motion.shapeExtraSmall / 2 : Motion.shapeExtraSmall
+                    bottomRightRadius: topRightRadius
+                    onClicked: sp.minusClicked()
+                    Icon {
+                        anchors.centerIn: parent
+                        name: "remove"
+                        size: 16
+                        color: parent.contentColor
+                        fadeColor: false
+                    }
+                    Tooltip { text: "Fewer lines " + sp.label.toLowerCase(); below: true }
+                }
+                Rectangle {
+                    height: 28
+                    width: spLabel.implicitWidth + 14
+                    radius: Motion.shapeExtraSmall
+                    color: Colors.surface
+                    StyledText {
+                        id: spLabel
+                        anchors.centerIn: parent
+                        role: "labelSmall"
+                        emphasized: true
+                        color: Colors.on_surface_variant
+                        text: sp.label
+                    }
+                }
+                Clickable {
+                    width: 28
+                    height: 28
+                    enabled: sp.canPlus
+                    animate: !pop.still
+                    color: enabled ? Colors.surface_container_highest : Qt.alpha(Colors.on_surface, Motion.disabledContainer)
+                    contentColor: enabled ? Colors.on_surface : Qt.alpha(Colors.on_surface, Motion.disabledContent)
+                    topLeftRadius: pressed ? Motion.shapeExtraSmall / 2 : Motion.shapeExtraSmall
+                    bottomLeftRadius: topLeftRadius
+                    topRightRadius: height / 2
+                    bottomRightRadius: height / 2
+                    onClicked: sp.plusClicked()
+                    Icon {
+                        anchors.centerIn: parent
+                        name: "add"
+                        size: 16
+                        color: parent.contentColor
+                        fadeColor: false
+                    }
+                    Tooltip { text: "More lines " + sp.label.toLowerCase(); below: true }
+                }
+            }
+
+            Flickable {
+                id: mineFlick
+                anchors.fill: parent
+                contentWidth: width
+                contentHeight: minePageCol.implicitHeight
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+
+                Column {
+                    id: minePageCol
+                    width: mineFlick.width
+                    spacing: 0
+
+                    // Full-bleed editorial top header matching KanjiView
+                    Rectangle {
+                        width: minePageCol.width
+                        implicitHeight: mineHeaderCol.implicitHeight + 28
+                        topLeftRadius: Motion.shapeExtraLarge
+                        topRightRadius: Motion.shapeExtraLarge
+                        color: Colors.surface_container_highest
+
+                        Item {
+                            anchors.fill: parent
+                            visible: pop.watermarkGlyph !== ""
+                            layer.enabled: pop.shown && pop.inMine && pop.watermarkGlyph !== ""
+                            layer.effect: MultiEffect {
+                                maskEnabled: true
+                                maskSource: mineWmMask
+                                maskThresholdMin: 0.5
+                                maskSpreadAtMin: 1.0
+                            }
+                            StyledText {
+                                anchors.right: parent.right
+                                anchors.bottom: parent.bottom
+                                anchors.rightMargin: -10
+                                anchors.bottomMargin: -28
+                                jp: true
+                                emphasized: true
+                                font.pixelSize: 118
+                                color: Qt.alpha(Colors.on_surface, 0.06)
+                                text: pop.watermarkGlyph
+                            }
+                        }
+                        Rectangle {
+                            id: mineWmMask
+                            anchors.fill: parent
+                            topLeftRadius: Motion.shapeExtraLarge
+                            topRightRadius: Motion.shapeExtraLarge
+                            visible: false
+                            layer.enabled: true
+                        }
+
+                        ColumnLayout {
+                            id: mineHeaderCol
+                            x: 16
+                            y: 12
+                            width: parent.width - 32
+                            spacing: 8
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 6
+                                IconButton {
+                                    size: "xs"
+                                    icon: "arrow_back"
+                                    onClicked: pop.inMine = false
+                                    Tooltip { text: "Back to word"; below: true }
+                                }
+                                StyledText {
+                                    Layout.fillWidth: true
+                                    role: "labelLarge"
+                                    emphasized: true
+                                    color: Colors.on_surface_variant
+                                    text: "Mine to Anki"
+                                }
+                                StyledText {
+                                    visible: pop.mineState !== ""
+                                    role: "labelMedium"
+                                    emphasized: true
+                                    color: pop.mineState.startsWith("error") ? Colors.error
+                                         : pop.mineState === "done" ? Colors.primary
+                                         : Colors.secondary
+                                    text: pop.mineState === "adding" ? "Adding…"
+                                        : pop.mineState === "finishing" ? (pop.isManga ? "Adding picture…" : "Adding media…")
+                                        : pop.mineState === "done" ? (pop.mineLines > 1 ? "Mined · " + pop.mineLines + (pop.isManga ? " bubbles" : " lines") : "Mined")
+                                        : pop.mineState === "partial" ? (pop.isManga ? "No picture" : "No audio")
+                                        : pop.mineState === "dup" ? "Already in Anki"
+                                        : pop.mineState === "error:yomitan-offline" ? "Yomitan offline"
+                                        : "Failed"
+                                }
+                            }
+
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                Layout.leftMargin: 4
+                                Layout.rightMargin: 4
+                                spacing: 2
+                                StyledText {
+                                    visible: pop.hasKanji && pop.reading !== ""
+                                    jp: true
+                                    role: "labelMedium"
+                                    emphasized: true
+                                    color: Colors.primary
+                                    text: pop.reading
+                                }
+                                StyledText {
+                                    Layout.fillWidth: true
+                                    jp: true
+                                    emphasized: true
+                                    role: "headlineSmall"
+                                    elide: Text.ElideRight
+                                    color: Colors.on_surface
+                                    text: pop.term
+                                }
+                            }
+                        }
+                    }
+
+                    // Padded mining body
+                    Item {
+                        width: minePageCol.width
+                        implicitHeight: mineBodyCol.implicitHeight + 32
+
+                        ColumnLayout {
+                            id: mineBodyCol
+                            x: 16
+                            y: 14
+                            width: parent.width - 32
+                            spacing: 12
+
+                            // Sentence span controls + tonal quote well
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                visible: minePage.info !== null
+                                spacing: 8
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 6
+                                    StyledText {
+                                        text: pop.isManga ? "Bubbles" : "Sentence"
+                                        color: Colors.primary
+                                        role: "labelMedium"
+                                        emphasized: true
+                                        preset: "eyebrow"
+                                    }
+                                    Item { Layout.fillWidth: true }
+                                    StepPill {
+                                        visible: minePage.info !== null && minePage.info.lines.length > 1
+                                        label: "Before"
+                                        canMinus: minePage.selA < minePage.line
+                                        canPlus: minePage.selA > minePage.lo
+                                        onMinusClicked: pop.setSpan(minePage.selA + 1, minePage.selB)
+                                        onPlusClicked: pop.setSpan(minePage.selA - 1, minePage.selB)
+                                    }
+                                    StepPill {
+                                        visible: minePage.info !== null && minePage.info.lines.length > 1
+                                        label: "After"
+                                        canMinus: minePage.selB > minePage.line
+                                        canPlus: minePage.selB < minePage.hi
+                                        onMinusClicked: pop.setSpan(minePage.selA, minePage.selB - 1)
+                                        onPlusClicked: pop.setSpan(minePage.selA, minePage.selB + 1)
+                                    }
+                                }
+
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    implicitHeight: mineLinesCol.implicitHeight + 24
+                                    radius: Motion.shapeLarge
+                                    color: Colors.surface
+
+                                    ColumnLayout {
+                                        id: mineLinesCol
+                                        x: 14
+                                        y: 12
+                                        width: parent.width - 28
+                                        spacing: 4
+
+                                        Repeater {
+                                            model: minePage.info ? minePage.info.lines : []
+                                            Item {
+                                                id: mln
+                                                required property var modelData
+                                                readonly property bool isCue: modelData.i === minePage.line
+                                                readonly property bool inSpan: modelData.i >= minePage.selA && modelData.i <= minePage.selB
+                                                SpringValue {
+                                                    id: mlnSpring
+                                                    target: mln.inSpan ? 1 : 0
+                                                    instant: pop.still
+                                                    stiffness: 480
+                                                    ratio: 0.9
+                                                    epsilon: 0.002
+                                                }
+                                                readonly property real r: mlnSpring.value
+                                                Layout.fillWidth: true
+                                                Layout.preferredHeight: mlnText.implicitHeight * Math.max(0, r)
+                                                visible: r > 0.01
+                                                opacity: Math.min(1, Math.max(0, r))
+                                                clip: true
+                                                transform: Translate { y: (1 - mln.r) * (mln.modelData.i < minePage.line ? -10 : 10) }
+
+                                                Rectangle {
+                                                    visible: mln.isCue
+                                                    anchors.left: parent.left
+                                                    anchors.top: parent.top
+                                                    anchors.bottom: parent.bottom
+                                                    anchors.topMargin: 2
+                                                    anchors.bottomMargin: 2
+                                                    width: 3
+                                                    radius: Motion.shapeFull
+                                                    color: Colors.primary
+                                                }
+                                                StyledText {
+                                                    id: mlnText
+                                                    anchors.left: parent.left
+                                                    anchors.leftMargin: mln.isCue ? 10 : 0
+                                                    anchors.right: parent.right
+                                                    jp: true
+                                                    text: mln.modelData.text
+                                                    wrapMode: Text.Wrap
+                                                    color: mln.isCue ? Colors.on_surface : Colors.on_surface_variant
+                                                    role: "bodyMedium"
+                                                    emphasized: mln.isCue
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Primary mining CTA row
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 8
+
+                                Button {
+                                    animate: !pop.still
+                                    Layout.fillWidth: true
+                                    style: pop.mineState === "" || pop.mineState.startsWith("error") ? "filled" : "tonal"
+                                    icon: pop.mineState === "" || pop.mineBusy ? "add_card"
+                                        : pop.mineState.startsWith("error") ? "refresh"
+                                        : "open_in_new"
+                                    enabled: !pop.mineBusy
+                                    text: pop.mineState === "adding" ? "Adding…"
+                                        : pop.mineState === "finishing" ? (pop.isManga ? "Adding picture…" : "Adding audio and picture…")
+                                        : pop.mineState === "done" || pop.mineState === "partial" || pop.mineState === "dup" ? "Open in Anki"
+                                        : pop.mineState === "error:yomitan-offline" ? "Open LibreWolf, then retry"
+                                        : pop.mineState.startsWith("error") ? "Couldn't add, retry"
+                                        : "Mine to Anki"
+                                    onClicked: {
+                                        if (pop.mineState === "" || pop.mineState.startsWith("error"))
+                                            Lexicon.mine(pop.tok, pop.ctx);
+                                        else
+                                            Lexicon.browse(pop.tok);
+                                    }
+                                }
+                                Collapse {
+                                    frameSpring: true
+                                    animate: !pop.still
+                                    horizontal: true
+                                    open: pop.mineState === "dup"
+                                    Button {
+                                        animate: !pop.still
+                                        style: "filled"
+                                        icon: "refresh"
+                                        text: "Replace"
+                                        onClicked: Lexicon.mine(pop.tok, pop.ctx, true)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

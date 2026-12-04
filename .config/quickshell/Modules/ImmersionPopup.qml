@@ -118,7 +118,8 @@ Scope {
                 live: { on: Immersion.liveOn, counted: Immersion.liveCounted, series: Immersion.liveInfo ? Immersion.liveInfo.name : "" },
                 segments: Immersion.segments.length,
                 recent: Immersion.recent.map(r => ({ day: r.day, title: r.title, detail: r.detail, min: Math.round(r.minutes * 10) / 10, counted: r.counted })),
-                series: Immersion.seriesList.map(s => ({ name: s.name, min: Math.round(s.minutes * 10) / 10, eps: s.episodes, counted: s.counted }))
+                series: Immersion.seriesList.map(s => ({ name: s.name, min: Math.round(s.minutes * 10) / 10, eps: s.episodes, counted: s.counted,
+                                                          days: s.days, rewatched: s.rewatched, firstAt: s.firstAt }))
             });
         }
     }

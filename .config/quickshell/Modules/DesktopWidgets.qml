@@ -19,7 +19,7 @@ import qs.Services
 Scope {
     id: root
 
-    readonly property var names: ["quote", "nowplaying", "word", "continue", "clock", "weather"]
+    readonly property var names: ["quote", "nowplaying", "word", "continue", "clock", "weather", "hydration"]
     // lifted over the windows for a look; `raised` holds the top layer until the cards have settled back
     property bool peeking: false
     readonly property bool raised: peeking || lowerLater.running
@@ -80,8 +80,8 @@ Scope {
         if ((face === "simple" || face === "full") && (face === "simple") !== weatherSimple)
             next("weather");
     }
-    readonly property bool anyShown: quoteCard.shown || nowPlayingCard.shown || wordCard.shown || continueCard.shown || clockCard.shown || weatherCard.shown
-    readonly property bool anyHeld: quoteCard.held || nowPlayingCard.held || wordCard.held || continueCard.held || clockCard.held || weatherCard.held
+    readonly property bool anyShown: quoteCard.shown || nowPlayingCard.shown || wordCard.shown || continueCard.shown || clockCard.shown || weatherCard.shown || hydrationCard.shown
+    readonly property bool anyHeld: quoteCard.held || nowPlayingCard.held || wordCard.held || continueCard.held || clockCard.held || weatherCard.held || hydrationCard.held
     function peek() { if (anyShown) peeking = true; }
     function unpeek() {
         if (!peeking)
@@ -295,7 +295,7 @@ Scope {
         WlrLayershell.keyboardFocus: root.peeking ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
         exclusiveZone: 0
         // the TV overlay covers the desktop: the widgets stand down (and stop their idle motion)
-        visible: !Tv.up && !Tv.gameWs && (quoteCard.busy || nowPlayingCard.busy || wordCard.busy || continueCard.busy || clockCard.busy || weatherCard.busy)
+        visible: !Tv.up && !Tv.gameWs && (quoteCard.busy || nowPlayingCard.busy || wordCard.busy || continueCard.busy || clockCard.busy || weatherCard.busy || hydrationCard.busy)
         anchors { left: true; right: true; top: true; bottom: true }
         color: "transparent"
         mask: Region {
@@ -309,6 +309,7 @@ Scope {
             Region { item: continueCard.busy ? continueCard : null }
             Region { item: clockCard.busy ? clockCard : null }
             Region { item: weatherCard.busy ? weatherCard : null }
+            Region { item: hydrationCard.busy ? hydrationCard : null }
         }
 
         Rectangle {
@@ -468,6 +469,26 @@ Scope {
                 anchors.fill: parent
                 simple: root.weatherSimple
                 onToggleFace: root.next("weather")
+            }
+        }
+
+        // Daily hydration tracker — Android 16 color-blocked card with WavyRing hero & inline +1 / -1 controls
+        DesktopCard {
+            id: hydrationCard
+            width: 348
+            height: 196
+            plated: false
+            shown: root.isShown("hydration")
+            above: root.peeking ? 1 : 0
+            posX: root.entry("hydration").x
+            posY: root.entry("hydration").y
+            homeDx: 460
+            homeDy: 20
+            onMoved: (x, y) => root.patch("hydration", { x: x, y: y })
+
+            WidgetHydration {
+                anchors.fill: parent
+                seen: root.seen
             }
         }
     }

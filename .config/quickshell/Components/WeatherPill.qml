@@ -31,8 +31,8 @@ Rectangle {
     readonly property real outer: height / 2
 
     height: 32
-    width: Math.max(height, natural + extra)
-    Behavior on width { Spring { speed: "fast" } }
+    SpringValue { id: segW; target: Math.max(seg.height, seg.natural + seg.extra); stiffness: 800; ratio: 0.6; epsilon: 0.1 }
+    width: segW.value
     color: tone === "alert" ? Colors.error_container : tone === "warn" ? Colors.tertiary_container : Colors.surface_container_highest
     Behavior on color { ColorFade {} }
     topLeftRadius: first ? outer : Motion.shapeSmall

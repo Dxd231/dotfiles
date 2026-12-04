@@ -59,6 +59,11 @@ Item {
     readonly property bool isCard: row.hero || row.topHit
     readonly property bool isSegmented: row.segPos !== "" && !row.isCard
     readonly property bool rowFocused: row.current && row.sub < 0
+    // an app row's pin / hide buttons are built on its first hover or selection (or at once when pinned)
+    property bool trailBuilt: false
+    readonly property bool _trailWant: row.isApp && (row.pinned || row.current || main.hovered)
+    on_TrailWantChanged: if (_trailWant) trailBuilt = true
+    Component.onCompleted: if (_trailWant) trailBuilt = true
     readonly property real selY: sub >= 0 ? subs.y + subs.gap + 6 + sub * (subH + 2) : main.y
     readonly property real selH: sub >= 0 ? subH : main.height
 
@@ -199,11 +204,13 @@ Item {
             onFinished: row.dragFinished()
         }
 
-        // clipped hero fill + sculptural flat tonal corner watermark (under StateLayer)
-        ClippingRectangle {
+        // clipped hero fill + sculptural flat tonal corner watermark (under StateLayer); built only on the card
+        // rows (Top hit, calculator): its outline shape is costly to make on every row of every keystroke
+        Loader {
             z: -1
-            visible: row.isCard
             anchors.fill: parent
+            active: row.isCard
+            sourceComponent: ClippingRectangle {
             radius: topRadS.value
             color: row.hero
                 ? (row.rowFocused ? Colors.tertiary_container : Colors.surface_container_highest)
@@ -219,15 +226,18 @@ Item {
                 shape: row.hero ? "cookie4" : "softBurst"
                 color: Qt.alpha(main.contentColor, 0.09)
             }
+            }
         }
 
         // ---- calculator hero: vivid tertiary_container stage with giant RollingDigits & ConnectedButton pair
-        RowLayout {
+        // (built only on the calculator row)
+        Loader {
             anchors.fill: parent
             anchors.leftMargin: 18
             anchors.rightMargin: 18
+            active: row.hero
+            sourceComponent: RowLayout {
             spacing: 18
-            visible: row.hero
             Item {
                 Layout.preferredWidth: 72
                 Layout.preferredHeight: 72
@@ -298,6 +308,7 @@ Item {
                     key: "⇧↵"
                     onClicked: row.altActivated()
                 }
+            }
             }
         }
 
@@ -477,100 +488,138 @@ Item {
                 opacity: row.rowFocused ? 1 : 0
                 Behavior on opacity { Fade {} }
             }
+            // The trailing controls are built only on the rows that use them (every keystroke builds the
+            // new rows; these were ~40% of a row). The hover-shown app buttons are built on the first hover or
+            // selection, into space that is always reserved, so nothing moves with the pointer.
+
             // vivid Top Hit trailing action pill
-            Rectangle {
-                visible: row.topHit && !row.expanded && opacity > 0.01
+            Loader {
+                active: row.topHit
+                visible: active && !row.expanded && !!item && item.opacity > 0.01
                 Layout.alignment: Qt.AlignVCenter
-                implicitHeight: 34
-                implicitWidth: topHitCue.implicitWidth + 22
-                radius: height / 2
-                color: Colors.primary
-                opacity: row.rowFocused ? 1 : 0
-                Behavior on opacity { Fade {} }
-                Row {
-                    id: topHitCue
-                    anchors.centerIn: parent
-                    spacing: 6
-                    StyledText {
-                        anchors.verticalCenter: parent.verticalCenter
-                        role: "labelLarge"
-                        preset: "badge"
-                        color: Colors.on_primary
-                        text: !row.result ? "Open"
-                            : row.result.kind === "window" ? "Switch"
-                            : row.result.kind === "web" ? "Search"
-                            : "Open"
-                    }
-                    KeyCap {
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: "↵"
-                        tint: Colors.on_primary
+                sourceComponent: Rectangle {
+                    implicitHeight: 34
+                    implicitWidth: topHitCue.implicitWidth + 22
+                    radius: height / 2
+                    color: Colors.primary
+                    opacity: row.rowFocused ? 1 : 0
+                    Behavior on opacity { Fade {} }
+                    Row {
+                        id: topHitCue
+                        anchors.centerIn: parent
+                        spacing: 6
+                        StyledText {
+                            anchors.verticalCenter: parent.verticalCenter
+                            role: "labelLarge"
+                            preset: "badge"
+                            color: Colors.on_primary
+                            text: !row.result ? "Open"
+                                : row.result.kind === "window" ? "Switch"
+                                : row.result.kind === "web" ? "Search"
+                                : "Open"
+                        }
+                        KeyCap {
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: "↵"
+                            tint: Colors.on_primary
+                        }
                     }
                 }
             }
-            // pin to dock: outlined glyph when unpinned, filled when pinned
-            IconButton {
+            // pin to dock: outlined glyph when unpinned, filled when pinned (s: 40 × 40)
+            Loader {
+                active: row.trailBuilt
                 visible: row.isApp
-                icon: "keep"
-                checkable: true
-                checked: row.pinned
-                contentColor: row.topHit && row.rowFocused ? Colors.on_primary_container
-                    : row.pinned ? Colors.primary : Colors.on_surface_variant
-                opacity: row.pinned || main.hovered || hovered ? 1 : 0
-                Behavior on opacity { Fade {} }
-                onClicked: row.pinToggled()
-                Tooltip { text: row.pinned ? "Unpin from dock" : "Pin to dock"; keys: "⇧↵" }
+                Layout.preferredWidth: 40
+                Layout.preferredHeight: 40
+                Layout.alignment: Qt.AlignVCenter
+                sourceComponent: IconButton {
+                    icon: "keep"
+                    checkable: true
+                    checked: row.pinned
+                    contentColor: row.topHit && row.rowFocused ? Colors.on_primary_container
+                        : row.pinned ? Colors.primary : Colors.on_surface_variant
+                    // built on a hover: fades in from 0 like the others
+                    opacity: 0
+                    Component.onCompleted: opacity = Qt.binding(() => row.pinned || main.hovered || hovered ? 1 : 0)
+                    Behavior on opacity { Fade {} }
+                    onClicked: row.pinToggled()
+                    Tooltip { text: row.pinned ? "Unpin from dock" : "Pin to dock"; keys: "⇧↵" }
+                }
             }
             // remove from recent history (Recent strip only)
-            IconButton {
-                visible: row.removable && row.isApp
-                size: "xs"
-                icon: "close"
-                contentColor: row.rowFocused ? Colors.on_secondary_container : Colors.on_surface_variant
-                opacity: main.hovered || hovered ? 1 : 0
-                Behavior on opacity { Fade {} }
-                onClicked: row.removeRequested()
-                Tooltip { text: "Remove from recent" }
+            Loader {
+                active: row.removable && row.isApp
+                visible: active
+                Layout.alignment: Qt.AlignVCenter
+                sourceComponent: IconButton {
+                    size: "xs"
+                    icon: "close"
+                    contentColor: row.rowFocused ? Colors.on_secondary_container : Colors.on_surface_variant
+                    opacity: main.hovered || hovered ? 1 : 0
+                    Behavior on opacity { Fade {} }
+                    onClicked: row.removeRequested()
+                    Tooltip { text: "Remove from recent" }
+                }
             }
-            // hide app from launcher (persisted; restorable from Hidden drawer)
-            IconButton {
+            // hide app from launcher (persisted; restorable from Hidden drawer) (xs: 32 × 32)
+            Loader {
+                active: row.trailBuilt
                 visible: row.isApp
-                size: "xs"
-                icon: "visibility_off"
-                contentColor: row.topHit && row.rowFocused ? Colors.on_primary_container
-                    : row.rowFocused ? Colors.on_secondary_container : Colors.on_surface_variant
-                opacity: main.hovered || hovered ? 1 : 0
-                Behavior on opacity { Fade {} }
-                onClicked: row.hideRequested()
-                Tooltip { text: "Hide from launcher" }
+                Layout.preferredWidth: 32
+                Layout.preferredHeight: 32
+                Layout.alignment: Qt.AlignVCenter
+                sourceComponent: IconButton {
+                    size: "xs"
+                    icon: "visibility_off"
+                    contentColor: row.topHit && row.rowFocused ? Colors.on_primary_container
+                        : row.rowFocused ? Colors.on_secondary_container : Colors.on_surface_variant
+                    opacity: 0
+                    Component.onCompleted: opacity = Qt.binding(() => main.hovered || hovered ? 1 : 0)
+                    Behavior on opacity { Fade {} }
+                    onClicked: row.hideRequested()
+                    Tooltip { text: "Hide from launcher" }
+                }
             }
             // apps with desktop actions unfold them (same as Tab)
-            IconButton {
-                visible: row.acts.length > 0
-                icon: "chevron_right"
-                iconRotation: row.expanded ? 90 : 0
-                contentColor: row.topHit && row.rowFocused ? Colors.on_primary_container
-                    : row.rowFocused ? Colors.on_secondary_container : Colors.on_surface_variant
-                opacity: row.expanded || row.current || main.hovered || hovered ? 1 : 0.45
-                Behavior on opacity { Fade {} }
-                onClicked: row.expandToggled()
-                Tooltip { text: row.expanded ? "Hide actions" : "Show actions"; keys: "Tab" }
+            Loader {
+                active: row.acts.length > 0
+                visible: active
+                Layout.alignment: Qt.AlignVCenter
+                sourceComponent: IconButton {
+                    icon: "chevron_right"
+                    iconRotation: row.expanded ? 90 : 0
+                    contentColor: row.topHit && row.rowFocused ? Colors.on_primary_container
+                        : row.rowFocused ? Colors.on_secondary_container : Colors.on_surface_variant
+                    opacity: row.expanded || row.current || main.hovered || hovered ? 1 : 0.45
+                    Behavior on opacity { Fade {} }
+                    onClicked: row.expandToggled()
+                    Tooltip { text: row.expanded ? "Hide actions" : "Show actions"; keys: "Tab" }
+                }
             }
             // file rows: Quick Look, with its key beside it while the row is selected
-            KeyCap {
-                visible: !!row.result && row.result.kind === "file"
-                text: "⇧Space"
-                tint: main.contentColor
-                opacity: row.rowFocused ? 1 : 0
-                Behavior on opacity { Fade {} }
-            }
-            IconButton {
-                visible: !!row.result && row.result.kind === "file"
-                icon: "visibility"
-                opacity: row.rowFocused || main.hovered || hovered ? 1 : 0
-                Behavior on opacity { Fade {} }
-                onClicked: row.lookToggled()
-                Tooltip { text: "Quick Look"; keys: "⇧Space" }
+            Loader {
+                active: !!row.result && row.result.kind === "file"
+                visible: active
+                Layout.alignment: Qt.AlignVCenter
+                sourceComponent: Row {
+                    spacing: 14
+                    KeyCap {
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: "⇧Space"
+                        tint: main.contentColor
+                        opacity: row.rowFocused ? 1 : 0
+                        Behavior on opacity { Fade {} }
+                    }
+                    IconButton {
+                        anchors.verticalCenter: parent.verticalCenter
+                        icon: "visibility"
+                        opacity: row.rowFocused || main.hovered || hovered ? 1 : 0
+                        Behavior on opacity { Fade {} }
+                        onClicked: row.lookToggled()
+                        Tooltip { text: "Quick Look"; keys: "⇧Space" }
+                    }
+                }
             }
         }
     }

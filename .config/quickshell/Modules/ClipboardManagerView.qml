@@ -366,7 +366,13 @@ Item {
                     height: panelWindow.panelH - 24
                     clip: true
                     spacing: 2
-                    model: root.items
+                    // diffed, not reset: a keystroke filters the same clip objects, so every row still shown is
+                    // kept and only the new ones are built (by identity: comparing 600 clips by content cost more
+                    // than it saved). A new copy re-lists the history as new objects and rebuilds as before.
+                    model: ScriptModel {
+                        values: root.items
+                        comparisonMode: ObjectComparison.Identity
+                    }
                     currentIndex: root.selectedIndex
                     onCountChanged: Qt.callLater(() => { if (list.currentIndex !== root.selectedIndex) list.currentIndex = root.selectedIndex; })
                     Connections {
@@ -613,7 +619,8 @@ Item {
                                     font.weight: Typography.weight("headlineSmall", true)
                                     font.variableAxes: Typography.roleAxes("headlineSmall", true, "editorial")
                                     font.letterSpacing: Typography.trackingFor("headlineSmall", true, "editorial")
-                                    text: pane.text.trim()
+                                    // only while this stage shows: a hidden TextEdit still lays out all of its text
+                                    text: pane.kind === "text" && pane.stats.isShort ? pane.text.trim() : ""
                                 }
                             }
 
@@ -646,7 +653,9 @@ Item {
                                         font.pixelSize: Typography.size(pane.code ? "bodyMedium" : "bodyLarge")
                                         font.weight: Typography.weight(pane.code ? "bodyMedium" : "bodyLarge")
                                         font.letterSpacing: Typography.tracking(pane.code ? "bodyMedium" : "bodyLarge")
-                                        text: pane.kind === "binary" ? "Binary data, " + (pane.e ? pane.e.preview.replace(/^\[\[ binary data |\s*\]\]$/g, "") : "") : pane.text
+                                        // only while this stage shows (it lays out up to 200 KB of text)
+                                        text: pane.kind === "binary" ? "Binary data, " + (pane.e ? pane.e.preview.replace(/^\[\[ binary data |\s*\]\]$/g, "") : "")
+                                            : pane.kind === "text" && !pane.stats.isShort ? pane.text : ""
                                     }
                                 }
                             }

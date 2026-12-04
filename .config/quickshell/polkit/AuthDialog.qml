@@ -35,6 +35,44 @@ PanelWindow {
         return p === "" || /^password$/i.test(p) ? "Enter password" : p;
     }
 
+    // Map freedesktop / polkit policy icon names to native Material Symbols Rounded glyphs
+    // so system actions stay monochrome M3E inside the ShapeBadge instead of loading multi-color theme icons.
+    function nativeIconFor(iconName) {
+        if (!iconName)
+            return "";
+        const n = iconName.trim().toLowerCase();
+        if (n.indexOf("drive-removable-media") === 0 || n.indexOf("usb") !== -1 || n === "rpi-imager")
+            return "usb";
+        if (n.indexOf("drive-harddisk") === 0 || n.indexOf("drive-optical") === 0 || n === "gparted" || n === "partitionmanager")
+            return "hard_drive";
+        if (n.indexOf("preferences-system") === 0 || n.indexOf("system-config") === 0)
+            return "settings";
+        if (n.indexOf("package-") === 0 || n.indexOf("system-software") === 0)
+            return "inventory_2";
+        if (n.indexOf("nm-") === 0 || n.indexOf("network-") === 0)
+            return "wifi";
+        if (n.indexOf("system-suspend") === 0 || n.indexOf("system-hibernate") === 0)
+            return "bedtime";
+        if (n.indexOf("system-reboot") === 0 || n.indexOf("system-shutdown") === 0)
+            return "power_settings_new";
+        if (n.indexOf("audio-") === 0 || n.indexOf("multimedia-") === 0)
+            return "volume_up";
+        if (n === "application-vnd.iccprofile" || n.indexOf("preferences-color") === 0)
+            return "palette";
+        if (n === "stock_person" || n === "system-users" || n.indexOf("user-") === 0)
+            return "person";
+        if (n === "smart-card")
+            return "credit_card";
+        if (n === "kdiskmark")
+            return "speed";
+        if (n === "org.gnome.systemmonitor")
+            return "monitoring";
+        if (n === "dialog-password" || n === "kwalletmanager" || n.indexOf("security-") === 0 || n.indexOf("auth-") === 0)
+            return "shield_lock";
+        return "";
+    }
+    readonly property string nativeIcon: win.f && win.f.iconName ? nativeIconFor(win.f.iconName) : ""
+
     function submit() {
         if (!f || busy || field.text.length === 0)
             return;
@@ -254,14 +292,14 @@ PanelWindow {
                                 width: 28
                                 height: 28
                                 sourceSize: Qt.size(56, 56)
-                                source: win.f && win.f.iconName ? "image://icon/" + win.f.iconName : ""
-                                visible: status === Image.Ready
+                                source: win.f && win.f.iconName && win.nativeIcon === "" ? "image://icon/" + win.f.iconName : ""
+                                visible: !win.failed && win.nativeIcon === "" && status === Image.Ready
                             }
                             Icon {
                                 anchors.centerIn: parent
                                 visible: !appIcon.visible
-                                name: win.failed ? "error" : "shield_lock"
-                                size: 28
+                                name: win.failed ? "error" : (win.nativeIcon !== "" ? win.nativeIcon : "shield_lock")
+                                size: 30
                                 color: win.failed ? Colors.on_error : Colors.on_primary
                             }
                         }
@@ -534,18 +572,6 @@ PanelWindow {
                     Layout.topMargin: 20
                     Layout.fillWidth: true
                     spacing: 10
-
-                    Row {
-                        Layout.alignment: Qt.AlignVCenter
-                        spacing: 6
-                        KeyCap { text: "Esc" }
-                        StyledText {
-                            anchors.verticalCenter: parent.verticalCenter
-                            role: "labelMedium"
-                            color: Colors.on_surface_variant
-                            text: "Cancel"
-                        }
-                    }
 
                     Item { Layout.fillWidth: true }
 

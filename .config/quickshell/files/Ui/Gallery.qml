@@ -248,8 +248,13 @@ Item {
                 readonly property var g: root.geometry(at, root.pos)
                 readonly property bool selected: !!e && root.tab.selection[e.path] === true
                 readonly property bool focused: Math.abs(at - root.pos) < 0.5
-                property real morphR: focused ? Motion.shapeExtraLarge : Motion.shapeMedium
-                Behavior on morphR { Spring { speed: "fast" } }
+                SpringValue {
+                    id: morphRSv
+                    target: slot.focused ? Motion.shapeExtraLarge : Motion.shapeMedium
+                    stiffness: 800
+                    ratio: 0.6
+                    epsilon: 0.2
+                }
                 visible: !!e && g.x + g.w > -4 && g.x < strip.width + 4
                 x: g.x
                 width: Math.max(1, g.w)
@@ -259,7 +264,7 @@ Item {
                     height: root.stripH
                     entry: slot.e || root._none
                     hovered: hit.containsMouse
-                    radius: Math.min(slot.morphR, slot.width / 2)
+                    radius: Math.min(morphRSv.value, slot.width / 2)
                     glyphSize: Math.round(Math.min(slot.width, root.stripH) * 0.4)
                     big: true
                     opacity: slot.e && slot.e.hidden ? 0.55 : 1
@@ -273,12 +278,18 @@ Item {
                 Rectangle {
                     anchors.horizontalCenter: parent.horizontalCenter
                     y: root.stripH + 5
-                    width: slot.focused ? 24 : 0
+                    SpringValue {
+                        id: indW
+                        target: slot.focused ? 24 : 0
+                        stiffness: 800
+                        ratio: 0.6
+                        epsilon: 0.2
+                    }
+                    width: Math.max(0, indW.value)
                     height: 4
                     radius: 2
                     color: Colors.primary
                     opacity: slot.focused ? 1 : 0
-                    Behavior on width { Spring { speed: "fast" } }
                     Behavior on opacity { Fade {} }
                 }
                 MouseArea {

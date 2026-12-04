@@ -27,11 +27,15 @@ Item {
         epsilon: 0.002
     }
 
-    property real _visual: Math.max(0, Math.min(1, value))
-    Behavior on _visual {
-        enabled: progress.animated
-        Spring { expressive: false }
+    SpringValue {
+        id: visS
+        target: Math.max(0, Math.min(1, progress.value))
+        instant: !progress.animated
+        stiffness: 700
+        ratio: 0.9
+        epsilon: 0.001
     }
+    readonly property real _visual: visS.value
 
     Behavior on activeColor { ColorFade {} }
     Behavior on trackColor { ColorFade {} }

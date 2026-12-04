@@ -27,7 +27,7 @@ BarPopup {
 
     onIsOpenChanged: {
         if (isOpen) {
-            AniList.refreshGuide(false);
+            AnimeRecs.refreshIfStale();
             stageTimer.restart();
         } else {
             stageTimer.stop();

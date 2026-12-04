@@ -157,11 +157,12 @@ Item {
                         color: Colors.on_surface
                         text: "Send to device"
                     }
-                    InfoPill {
+                    StyledText {
+                        width: parent.width
+                        role: "labelMedium"
+                        color: Colors.on_surface_variant
+                        elide: Text.ElideRight
                         text: card.itemsText + " · LocalSend"
-                        container: Colors.secondary_container
-                        content: Colors.on_secondary_container
-                        width: Math.min(parent.width, implicitWidth)
                     }
                 }
             }
@@ -266,9 +267,11 @@ Item {
                             thickness: 4
                             amplitude: 2
                             waves: 12
+                            flattenEnds: true
                             value: tile.s && tile.s.total > 0 ? tile.s.done / tile.s.total : 0
-                            waving: tile.st === "sending" && card.open && !!Window.window && Window.window.visible
-                            opacity: tile.st === "sending" ? 1 : 0
+                            indeterminate: tile.st === "waiting" || (tile.st === "sending" && !(tile.s && tile.s.total > 0))
+                            waving: tile.running && card.open && !!Window.window && Window.window.visible
+                            opacity: tile.running ? 1 : 0
                             visible: opacity > 0.01
                             Behavior on opacity { Fade {} }
                         }
@@ -282,8 +285,7 @@ Item {
                             shapeRest: "cookie9"
                             shapeActive: tile.bad ? "boom" : "clover4"
                             active: tile.st === "done" || tile.bad
-                            spinning: tile.st === "waiting" && card.open && !!Window.window && Window.window.visible
-                            badgeScale: tile.st === "sending" ? 0.82 : tap.pressed ? 0.94 : 1
+                            badgeScale: tile.running ? 0.82 : tap.pressed ? 0.94 : 1
                             color: tile.bad ? Colors.error_container : tile.st === "done" ? Colors.tertiary : Colors.primary_container
                             Behavior on color { ColorFade {} }
                             Icon {

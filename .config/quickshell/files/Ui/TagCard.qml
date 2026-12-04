@@ -139,12 +139,12 @@ Item {
                     color: Colors.on_surface
                     text: "Tags"
                 }
-                InfoPill {
+                StyledText {
                     anchors.right: parent.right
                     anchors.verticalCenter: parent.verticalCenter
+                    role: "labelMedium"
+                    color: Colors.on_surface_variant
                     text: card.paths.length === 1 ? "1 item" : card.paths.length + " items"
-                    container: Colors.secondary_container
-                    content: Colors.on_secondary_container
                 }
             }
 
@@ -346,13 +346,6 @@ Item {
                     role: "labelSmall"
                     color: Colors.on_surface_variant
                     text: "Toggle"
-                }
-                KeyCap { text: "Esc" }
-                StyledText {
-                    anchors.verticalCenter: parent.verticalCenter
-                    role: "labelSmall"
-                    color: Colors.on_surface_variant
-                    text: "Close"
                 }
             }
         }

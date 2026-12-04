@@ -207,30 +207,14 @@ Item {
                             topRightRadius: Motion.shapeSmall
                             bottomRightRadius: Motion.shapeSmall
                             color: Colors.secondary
-                            Row {
+                            StyledText {
                                 id: weekday
                                 anchors.centerIn: parent
-                                spacing: 0
-                                StyledText {
-                                    role: "titleMedium"
-                                    emphasized: true
-                                    widthAxis: 118
-                                    roundness: 100
-                                    weightAxis: 880
-                                    gradeAxis: 70
-                                    color: Colors.on_secondary
-                                    text: root.weekdayFull.slice(0, 3)
-                                }
-                                StyledText {
-                                    role: "titleMedium"
-                                    emphasized: false
-                                    widthAxis: 74
-                                    roundness: 25
-                                    weightAxis: 340
-                                    gradeAxis: 0
-                                    color: Qt.alpha(Colors.on_secondary, 0.82)
-                                    text: root.weekdayFull.slice(3)
-                                }
+                                role: "titleMedium"
+                                emphasized: true
+                                preset: "editorial"
+                                color: Colors.on_secondary
+                                text: root.weekdayFull
                             }
                         }
                     }

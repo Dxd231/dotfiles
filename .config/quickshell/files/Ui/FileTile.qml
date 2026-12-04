@@ -82,12 +82,18 @@ Item {
         z: 1
         anchors.fill: parent
         anchors.margins: 4
-        radius: tile.cornerRadius
+        SpringValue {
+            id: bodyR
+            target: tile.cornerRadius
+            stiffness: 800
+            ratio: 0.6
+            epsilon: 0.2
+        }
+        radius: bodyR.value
         // the focused tile's fill is the grid's SelectionFill, gliding under the tiles; the rest of a
         // selection fills here
         color: tile.dropping ? Colors.primary_container : Qt.alpha(Colors.secondary_container, tile.selected && !tile.focused ? 1 : 0)
         Behavior on color { ColorFade { speed: "fast" } }
-        Behavior on radius { Spring { speed: "fast" } }
 
         // hover lifts, a press sinks
         SpringValue {
@@ -120,8 +126,14 @@ Item {
             y: 8
             width: parent.width - 16
             height: width * tile.ratio
-            radius: tile.pictureRadius
-            Behavior on radius { Spring { speed: "fast" } }
+            SpringValue {
+                id: picR
+                target: tile.pictureRadius
+                stiffness: 800
+                ratio: 0.6
+                epsilon: 0.2
+            }
+            radius: picR.value
             cover: tile.cover
             big: tile.ratio !== 1 || tile.cover
             hovered: hit.containsMouse

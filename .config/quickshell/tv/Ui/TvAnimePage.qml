@@ -62,7 +62,7 @@ Item {
     readonly property var libRows: [
         { key: "continue", title: "Continue watching", shape: "wide", items: cont },
         { key: "library", title: "Library", shape: "banner", swap: _filt, items: (filters[filterI] ? filters[filterI].items : []).map(_libCard) },
-        { key: "recs", title: "Because you finished…", shape: "poster", items: TvGuide.recItems }
+        { key: "recs", title: "For you", shape: "poster", items: TvGuide.recItems }
     ].filter(r => r.items.length > 0)
     readonly property int libI: rows.findIndex(r => r.key === "library")
     // the focus is on the Library row's filter group (rowI === libI)
@@ -151,6 +151,8 @@ Item {
             a.push("episodes");
         if (!part.finished && (part.list || []).length > 0)
             a.push("mark");
+        if (TvGuide.favoriteKeyOf(part) !== "")
+            a.push("heart");
         return a;
     }
     function colOf(i) {
@@ -289,6 +291,14 @@ Item {
             case "parts": _down("parts:"); break;
             case "episodes": _down("eps:"); break;
             case "mark": TvState.alt(part); break;
+            case "heart": {
+                const k = TvGuide.favoriteKeyOf(part);
+                if (k !== "") {
+                    const on = TvGuide.toggleFavorite(k);
+                    TvState.say(on ? "Added to favorites" : "Removed from favorites", "favorite");
+                }
+                break;
+            }
             }
             return;
         }
@@ -312,10 +322,19 @@ Item {
             TvState.act(part, { path: x.path });
         } else if (r.key === "continue") {
             TvState.act(_byKey[x.key] || x, null);
+        } else if (r.key === "recs") {
+            TvState.act(x, null);
         } else {
             // a Library card opens the show's details page (a franchise: its parts as tabs over the episodes)
             TvState.openAnime(_byKey[x.key] || x);
         }
+    }
+    function skipFocusedRec() {
+        const r = rows[rowI], x = item;
+        if (spot !== "rows" || !r || r.key !== "recs" || !x)
+            return false;
+        TvGuide.skipRec(x);
+        return true;
     }
     // the pointer takes a spot (hover), or takes it and presses OK (click); i = the pill, or the row's column
     function point(s, r, i, press) {
@@ -577,10 +596,18 @@ Item {
                             TvPill {
                                 required property string modelData
                                 required property int index
+                                readonly property bool _hearted: modelData === "heart" && TvGuide.itemFavorite(heroText.it)
                                 filled: modelData === "play"
-                                icon: modelData === "play" ? heroText.pt.primaryIcon || "play_arrow" : modelData === "mark" ? "check" : ""
-                                text: modelData === "play" ? heroText.pt.primary || "Play" : modelData === "parts" ? "Seasons & movies"
-                                    : modelData === "episodes" ? "Episodes" : "Mark watched"
+                                active: _hearted
+                                icon: modelData === "play" ? heroText.pt.primaryIcon || "play_arrow"
+                                    : modelData === "mark" ? "check"
+                                    : modelData === "heart" ? "favorite" : ""
+                                iconFilled: modelData === "heart" ? _hearted : true
+                                text: modelData === "play" ? heroText.pt.primary || "Play"
+                                    : modelData === "parts" ? "Seasons & movies"
+                                    : modelData === "episodes" ? "Episodes"
+                                    : modelData === "heart" ? (_hearted ? "Favorited" : "Favorite")
+                                    : "Mark watched"
                                 focused: pg.keys && pg.spot === "hero" && pg.action === index
                                 pressed: focused && TvState.pressing
                                 onHovered: pg.point("hero", 0, index, false)
@@ -677,6 +704,11 @@ Item {
                     enabled: !wrap.isRecs && opacity > 0.5
                     onCardHovered: c => pg.point("rows", wrap.index, c, false)
                     onCardClicked: c => pg.point("rows", wrap.index, c, true)
+                    onCardSkipped: c => {
+                        const x = wrap.rowData && wrap.rowData.items ? wrap.rowData.items[c] : null;
+                        if (x)
+                            TvGuide.skipRec(x);
+                    }
                 }
                 TvRecRow {
                     id: recR
@@ -695,6 +727,11 @@ Item {
                     enabled: wrap.isRecs && opacity > 0.5
                     onCardHovered: c => pg.point("rows", wrap.index, c, false)
                     onCardClicked: c => pg.point("rows", wrap.index, c, true)
+                    onCardSkipped: c => {
+                        const x = wrap.rowData && wrap.rowData.items ? wrap.rowData.items[c] : null;
+                        if (x)
+                            TvGuide.skipRec(x);
+                    }
                 }
                 // a peeking row's label takes a click
                 MouseArea {

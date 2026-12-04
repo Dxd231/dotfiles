@@ -41,7 +41,7 @@ Item {
     Layout.fillWidth: !horizontal
     visible: open || reveal > 0.01
     opacity: _r
-    clip: true
+    clip: _r < 0.999
 
     Item {
         id: holder

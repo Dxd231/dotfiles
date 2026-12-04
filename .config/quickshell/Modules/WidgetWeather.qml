@@ -265,7 +265,7 @@ Item {
                     HoverHandler { id: placeHover }
 
                     Tooltip {
-                        text: "Collapse to double circle"
+                        text: "Collapse widget"
                         hovered: placeHover.hovered
                     }
 

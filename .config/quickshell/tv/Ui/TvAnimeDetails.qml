@@ -62,7 +62,8 @@ Item {
     readonly property var shelves: [parts.length > 1 ? "seasons" : "", epCards.length > 0 ? "eps" : "", relCards.length > 0 ? "related" : ""]
         .filter(s => s !== "")
     // the hero's pills
-    readonly property var actions: ["play", "mark"]
+    readonly property var actions: TvGuide.favoriteKeyOf(it) !== "" ? ["play", "mark", "heart"] : ["play", "mark"]
+    readonly property bool _hearted: TvGuide.itemFavorite(it)
 
     // ---- navigator (TvState.animeNav) ----
     // spot: hero (the pills) | seasons | eps | related
@@ -138,7 +139,13 @@ Item {
         if (spot === "hero") {
             if (actions[action] === "play")
                 _play(cur, playPill);
-            else
+            else if (actions[action] === "heart") {
+                const k = TvGuide.favoriteKeyOf(it);
+                if (k !== "") {
+                    const on = TvGuide.toggleFavorite(k);
+                    TvState.say(on ? "Added to favorites" : "Removed from favorites", "favorite");
+                }
+            } else
                 TvState.alt(it);
         } else if (spot === "seasons") {
             if (seasonHover >= 0 && seasonHover !== partAt) {
@@ -435,6 +442,18 @@ Item {
                         pressed: focused && TvState.pressing
                         onHovered: ad.point("hero", 1, false)
                         onClicked: ad.point("hero", 1, true)
+                    }
+                    TvPill {
+                        visible: ad.actions.indexOf("heart") >= 0
+                        filled: false
+                        active: ad._hearted
+                        icon: "favorite"
+                        iconFilled: ad._hearted
+                        text: ad._hearted ? "Favorited" : "Favorite"
+                        focused: ad._top && ad.spot === "hero" && ad.action === 2
+                        pressed: focused && TvState.pressing
+                        onHovered: ad.point("hero", 2, false)
+                        onClicked: ad.point("hero", 2, true)
                     }
                 }
             }

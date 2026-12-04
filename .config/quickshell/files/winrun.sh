@@ -2,6 +2,7 @@
 # Runs a Windows program (.exe/.msi/.bat/.cmd/.lnk) from its own folder (many games look for their data there).
 #   qs-winrun [--runner proton|proton:<dir>|wine|bottles] [--prefix <dir>] [--tool winecfg|winetricks] [<file>]
 #   qs-winrun --list      the runners on this machine as JSON lines: {"id":…,"name":…}
+# With no --runner, a program uses the runner picked for it in Finder (qs-files/winrunners.tsv: path<TAB>runner).
 # proton (the default) = umu-run with the newest Proton in Steam's compatibilitytools.d, found at every run, so
 # an update never leaves a dead path behind (what broke the old proton-ge.desktop). Each program folder gets its
 # own prefix under /mnt/GAME_DISK/prefixes/<slug> (matching TV mode's naming; generic folders like Downloads use
@@ -74,7 +75,7 @@ if [ "$1" = "--list" ]; then
     exit 0
 fi
 
-runner=proton
+runner=""
 tool=""
 prefix="${QS_WINRUN_PREFIX:-}"
 while [ $# -gt 0 ]; do
@@ -96,6 +97,13 @@ if [ -n "$file" ]; then
     file="$(readlink -f -- "$file")"
     cd "$(dirname "$file")"
 fi
+# the runner picked for this program, unless its Proton has since been removed
+choices="${XDG_DATA_HOME:-$HOME/.local/share}/qs-files/winrunners.tsv"
+if [ -z "$runner" ] && [ -n "$file" ] && [ -f "$choices" ]; then
+    runner="$(f="$file" awk -F'\t' '$1 == ENVIRON["f"] { r = $2 } END { print r }' "$choices")"
+    case "$runner" in proton:*) [ -x "$tools/${runner#proton:}/proton" ] || runner="" ;; esac
+fi
+[ -n "$runner" ] || runner=proton
 
 run() {
     if [ -n "$QS_WINRUN_DRY" ]; then

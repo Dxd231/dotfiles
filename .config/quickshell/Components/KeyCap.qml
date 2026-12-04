@@ -12,11 +12,11 @@ Rectangle {
     property bool large: false
 
     implicitHeight: large ? 28 : 20
-    implicitWidth: Math.max(implicitHeight, label.implicitWidth + (large ? 16 : 10))
+    SpringValue { id: capW; target: Math.max(cap.implicitHeight, label.implicitWidth + (cap.large ? 16 : 10)); stiffness: 800; ratio: 0.6; epsilon: 0.1 }
+    implicitWidth: capW.value
     radius: Motion.shapeExtraSmall
     color: Qt.alpha(tint, 0.14)
     Behavior on color { ColorFade {} }
-    Behavior on implicitWidth { Spring { speed: "fast" } }
 
     SwapText {
         id: label

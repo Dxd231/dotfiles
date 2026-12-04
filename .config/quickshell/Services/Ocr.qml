@@ -117,7 +117,7 @@ Singleton {
     // ---- entry points ----
     // freeze the focused monitor and open the selection overlay
     // the screenshot picker is up (or about to be): it owns the keyboard and the screen
-    readonly property bool _captureUp: Capture.phase === "capturing" || Capture.phase === "selecting" || Capture.phase === "counting"
+    readonly property bool _captureUp: Capture.phase === "capturing" || Capture.phase === "selecting" || Capture.phase === "counting" || Annotate.mode !== ""
     function snip() {
         if (phase === "capturing" || phase === "selecting" || _captureUp)
             return;

@@ -24,7 +24,8 @@ PanelWindow {
     readonly property string mode: msg ? "message" : r ? r.state : ""
     readonly property var from: msg ? msg.from : r ? r.from : null
     readonly property string who: from ? from.alias : ""
-    readonly property real frac: r && r.total > 0 ? r.done / r.total : 0
+    readonly property bool hasTotal: !!(r && r.total > 0)
+    readonly property real frac: hasTotal ? r.done / r.total : 0
 
     function what(files) {
         if (!files || !files.length)
@@ -125,12 +126,14 @@ PanelWindow {
                 thickness: 4
                 amplitude: 2
                 value: win.frac
+                indeterminate: win.fMode === "receiving" && !win.hasTotal
                 waving: win.fMode === "receiving" && win.shown
                 activeColor: Colors.primary
                 trackColor: Colors.surface_container_low
             }
             StyledText {
                 anchors.verticalCenter: parent.verticalCenter
+                visible: win.hasTotal
                 role: "labelMedium"
                 emphasized: true
                 preset: "clock"

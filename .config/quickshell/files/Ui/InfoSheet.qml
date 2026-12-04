@@ -480,18 +480,16 @@ Item {
                             text: sheet.nameError
                         }
                     }
-                    Flow {
+                    StyledText {
                         width: parent.width
-                        spacing: 6
-                        InfoPill {
-                            text: sheet.kindText
-                            container: Colors.primary_container
-                            content: Colors.on_primary_container
-                        }
-                        InfoPill {
-                            text: sheet.size ? Format.size(sheet.size.bytes) + (sheet.anyDir && !sheet.size.done ? "…" : "") : "Counting…"
-                            container: Colors.secondary_container
-                            content: Colors.on_secondary_container
+                        role: "labelMedium"
+                        color: Colors.on_surface_variant
+                        elide: Text.ElideRight
+                        text: {
+                            const sizeText = sheet.size
+                                ? Format.size(sheet.size.bytes) + (sheet.anyDir && !sheet.size.done ? "…" : "")
+                                : "Counting…";
+                            return sheet.kindText + " · " + sizeText;
                         }
                     }
                 }
@@ -570,17 +568,21 @@ Item {
                                     text: row.modelData.value
                                 }
                             }
-                            // the count still running (folders take a while)
-                            LoadingIndicator {
+                            // the count still running (folders can take > 5 s: M3E indeterminate WavyRing)
+                            WavyRing {
                                 id: spin
                                 width: 24
                                 height: 24
+                                thickness: 3
+                                amplitude: 1.2
+                                waves: 0
+                                indeterminate: true
+                                waving: opacity > 0.5
                                 anchors.right: parent.right
                                 anchors.rightMargin: 16
                                 anchors.verticalCenter: parent.verticalCenter
                                 visible: opacity > 0.01
                                 opacity: row.live && sheet.anyDir && sheet.counting ? 1 : 0
-                                running: opacity > 0.5
                                 Behavior on opacity { Fade {} }
                             }
                         }

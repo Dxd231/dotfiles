@@ -17,7 +17,6 @@ import qs.Services
 PanelWindow {
     id: win
 
-    required property var dock
     // SUPER+↓ hands the selected app to Mission Control's App Exposé
     property var missionControl: null
 
@@ -43,7 +42,7 @@ PanelWindow {
     readonly property string previewTitle: {
         if (!current)
             return "";
-        const t = previewWin ? dock.windowTitleOf(previewWin) : "";
+        const t = previewWin ? Dock.windowTitleOf(previewWin) : "";
         return (t && t.length > 0) ? t : current.name;
     }
     readonly property var wsKanji: ["一", "二", "三", "四", "五", "六", "七", "八", "九", "十"]
@@ -94,7 +93,7 @@ PanelWindow {
             return 1000 + (h === undefined ? 999 : h);
         };
         const wins = Hyprland.toplevels.values.filter(t => {
-            if (!t || !t.address || !dock.isGenuineWindow(t) || (t.lastIpcObject && t.lastIpcObject.pinned))
+            if (!t || !t.address || !Dock.isGenuineWindow(t) || (t.lastIpcObject && t.lastIpcObject.pinned))
                 return false;
             // scratchpads stay out; minimized and hidden windows are parked on special:min and count
             return Desktop.isMinimized(t.address) || (t.workspace && t.workspace.id >= 1);
@@ -102,12 +101,12 @@ PanelWindow {
         const byKey = new Map();
         const out = [];
         for (const t of wins) {
-            const key = dock.appKey(t);
+            const key = Dock.appKey(t);
             let app = byKey.get(key);
             if (!app) {
                 const raw = String(t.wayland?.appId || t.lastIpcObject?.class || "");
-                const de = dock.matchDesktopEntry(raw, dock.windowTitleOf(t), t);
-                app = { key: key, raw: raw, name: (de && de.name) || raw, icon: dock.iconForApp(raw, t), wins: [] };
+                const de = Dock.matchDesktopEntry(raw, Dock.windowTitleOf(t), t);
+                app = { key: key, raw: raw, name: (de && de.name) || raw, icon: Dock.iconForApp(raw, t), wins: [] };
                 byKey.set(key, app);
                 out.push(app);
             }
@@ -165,7 +164,7 @@ PanelWindow {
         const app = current;
         if (what === "quit") {
             for (const t of app.wins)
-                dock.closeToplevel(t);
+                Dock.closeToplevel(t);
             // the selection stays put, so it falls on the app after it, as on macOS
             const rest = apps.filter(a => a !== app);
             offset -= (index >= rest.length && rest.length > 0) ? 1 : 0;
@@ -202,7 +201,7 @@ PanelWindow {
         if (hidden)
             Desktop.restore(_norm(hidden.address), live.length === 0);
         if (live.length > 0)
-            dock.focusToplevel(live[0]);
+            Dock.focusToplevel(live[0]);
         else if (!hidden && wins.length > 0)
             Desktop.restore(_norm(wins.reduce((a, b) => Desktop.minimizedAt(b.address) > Desktop.minimizedAt(a.address) ? b : a).address));
     }
@@ -212,13 +211,13 @@ PanelWindow {
         const a = Hyprland.activeToplevel;
         if (!a)
             return;
-        const key = dock.appKey(a);
+        const key = Dock.appKey(a);
         const wins = Hyprland.toplevels.values.filter(t => t && t.address && t.workspace && t.workspace.id >= 1
-            && !Desktop.isMinimized(t.address) && dock.isGenuineWindow(t) && dock.appKey(t) === key);
+            && !Desktop.isMinimized(t.address) && Dock.isGenuineWindow(t) && Dock.appKey(t) === key);
         if (wins.length < 2)
             return;
         const rank = t => { const i = mru.indexOf(_norm(t.address)); return i === -1 ? 1e6 : i; };
-        dock.focusToplevel(wins.reduce((x, y) => rank(y) > rank(x) ? y : x));
+        Dock.focusToplevel(wins.reduce((x, y) => rank(y) > rank(x) ? y : x));
     }
 
     Timer {

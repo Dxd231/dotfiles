@@ -54,6 +54,60 @@ QtObject {
     property bool closing: false
     // where the view was scrolled to when the tab went to the back
     property real scroll: 0
+    // engagement tracking for Smart Session Restore (anti-mess pruning)
+    property double openedAt: Date.now()
+    property double dwellMs: 0
+    property bool acted: false
+    function markActed() {
+        acted = true;
+    }
+    function currentDwell() {
+        return dwellMs + Math.max(0, Date.now() - openedAt);
+    }
+    function snapshot() {
+        const chipKeys = Object.keys(chips).filter(k => chips[k]);
+        const chipObj = {};
+        for (const k of chipKeys)
+            chipObj[k] = true;
+        return {
+            path: path,
+            name: name,
+            isVirtual: isVirtual,
+            back: (back || []).slice(-6),
+            forward: (forward || []).slice(0, 4),
+            scroll: Math.round(scroll || 0),
+            current: current || "",
+            query: query || "",
+            chips: chipObj,
+            scope: scope || "folder",
+            deep: !!deep,
+            dwellMs: Math.round(currentDwell()),
+            acted: !!acted
+        };
+    }
+    function applySnapshot(snap) {
+        if (!snap || !snap.path)
+            return;
+        back = Array.isArray(snap.back) ? snap.back.slice(-6) : [];
+        forward = Array.isArray(snap.forward) ? snap.forward.slice(0, 4) : [];
+        scroll = Number(snap.scroll) || 0;
+        dwellMs = Number(snap.dwellMs) || 0;
+        openedAt = Date.now();
+        acted = !!snap.acted;
+        path = "";
+        go(snap.path, "in");
+        if (snap.current)
+            current = snap.current;
+        const hasChips = snap.chips && Object.keys(snap.chips).length > 0;
+        if (snap.query || hasChips) {
+            searchOpen = true;
+            query = snap.query || "";
+            chips = hasChips ? Object.assign({}, snap.chips) : ({});
+            scope = snap.scope || "folder";
+            deep = !!snap.deep;
+            _searchChanged();
+        }
+    }
     // raised after each fresh listing has landed, so the view can play its entrance
     signal listed(int travel)
 
@@ -292,6 +346,9 @@ QtObject {
         if (how !== "back" && how !== "forward" && path !== "") {
             back = back.concat([path]);
             forward = [];
+            acted = true;
+        } else if (path !== "") {
+            acted = true;
         }
         travel = how === "back" ? -1 : path === "" ? 0 : 1;
         // going up lands on the folder we came out of
@@ -503,6 +560,8 @@ QtObject {
         if (q === query)
             return;
         query = q;
+        if (q)
+            acted = true;
         _searchChanged();
     }
     function toggleChip(id) {
@@ -512,6 +571,7 @@ QtObject {
         else
             c[id] = true;
         chips = c;
+        acted = true;
         _searchChanged();
     }
     function setScope(sc) {
@@ -860,6 +920,27 @@ QtObject {
             reload(false);
         });
     }
+    function newFile() {
+        if (inTrash || scattered)
+            return;
+        Ops.mkfile(path, p => {
+            selectNext = [p];
+            renameNext = p;
+            reload(false);
+        });
+    }
+    function restoreSelected() {
+        if (!inTrash)
+            return;
+        const ps = selectedPaths();
+        if (ps.length)
+            Ops.restore(ps, tab);
+    }
+    function emptyTrash() {
+        if (!inTrash || !entries.length)
+            return;
+        Ops.askEmptyTrash(entries.map(e => e.path));
+    }
     function entryAt(i) {
         return i >= 0 && i < entries.length ? entries[i] : null;
     }
@@ -876,14 +957,18 @@ QtObject {
             picker.activate(e);
         else if (e.dir)
             go(e.path, "in");
-        else if (extractable(e))
+        else if (extractable(e) && !mountable(e))
             extract([e.path]);
         else
             Fs.open(e.path);
     }
     // ---- zip and archives (helper archive.rs, run as a job with the progress pill)
+    // disk images open by mounting (Fs.open → the default handler, run.sh --mount); Extract stays in the menu
+    function mountable(e) {
+        return !!e && !e.dir && /\.iso$/i.test(e.name);
+    }
     function extractable(e) {
-        return !!e && !e.dir && /\.(zip|7z|rar|tar|tgz|tbz2?|txz|tzst|iso|tar\.(gz|bz2|xz|zst|lz4|lz))$/i.test(e.name);
+        return !!e && !e.dir && /\.(zip|7z|rar|tar|tgz|tbz2?|txz|tzst|iso|tar\.(gz|bz2|xz|zst|lz4|lz)|gz|z|xz|lzma|bz2|zst|lz4)$/i.test(e.name);
     }
     // the selection can be zipped: it is not in the Trash, and sits in one folder
     function canCompress() {

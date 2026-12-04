@@ -317,17 +317,23 @@ Item {
             }
         }
 
-        // Thinking indicator
+        // Thinking indicator (> 5 s AI query: M3E indeterminate circular wavy progress)
         Column {
             anchors.horizontalCenter: parent.horizontalCenter
             topPadding: 80
             spacing: 18
             visible: TvAsk.loading
-            LoadingIndicator {
+            WavyRing {
                 anchors.horizontalCenter: parent.horizontalCenter
-                running: TvAsk.loading
-                width: 64; height: 64
-                color: TvState.accent
+                width: 64
+                height: 64
+                thickness: 6
+                amplitude: 2.5
+                waves: 0
+                indeterminate: true
+                waving: TvAsk.loading
+                activeColor: TvState.accent
+                trackColor: TvState.accentContainer
             }
             StyledText {
                 anchors.horizontalCenter: parent.horizontalCenter

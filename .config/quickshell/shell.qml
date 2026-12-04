@@ -9,6 +9,9 @@ import qs.Services
 import qs.Components
 import "./Modules"
 import "./Modules/TopBar"
+import "./Modules/Music"
+import "./Modules/Dock"
+import "./Modules/Annotate"
 
 ShellRoot {
     id: shell
@@ -21,6 +24,8 @@ ShellRoot {
         Launcher.toast = copyToast;
         Clipboard.toast = copyToast;
         Ocr.toast = copyToast;
+        Annotate.toast = copyToast;
+        Annotate.uiReady = true;
         Health.refresh();   // singletons load on first use; this one only serves `qs ipc call health ...`
         MemWatch.sample();   // first sample, which also starts the leak watch
         Manga.request({ op: "ping" });   // wakes the manga helper: it scans the library and writes manga.json for the shelf and heatmap
@@ -45,6 +50,12 @@ ShellRoot {
         }
         if (!hasSpotify && Soloist.usable)
             list.unshift(Soloist.player);
+        if (YtMusicPlayer.usable) {
+            if (Music.activeSource === "ytmusic" || YtMusicPlayer.player.playbackState === MprisPlaybackState.Playing)
+                list.unshift(YtMusicPlayer.player);
+            else
+                list.push(YtMusicPlayer.player);
+        }
         return list;
     }
     readonly property var activePlayer: {
@@ -79,6 +90,7 @@ ShellRoot {
         albumPopup: albumPopup
         tasksPopup: taskPopup
         tasksQuickMenu: taskQuickMenu
+        hydrationPopup: hydrationPopup
         immersionPopup: immersionPopup
         ankiPopup: ankiPopup
         systemStatusPopup: systemStatusPopup
@@ -110,6 +122,11 @@ ShellRoot {
     TaskQuickMenu {
         id: taskQuickMenu
         anchorItem: bar.tasksChip
+    }
+
+    HydrationPopup {
+        id: hydrationPopup
+        anchorItem: bar.hydrationChip
     }
 
     ImmersionPopup {
@@ -179,11 +196,9 @@ ShellRoot {
     }
     SnapPreview {}
     SnapLayouts {}
-    SnapAssist {
-        dock: appdock
-    }
+    SnapAssist {}
 
-    AppDock {
+    DockBar {
         id: appdock
         launcher: appLauncher
         missionControl: missionControl
@@ -191,12 +206,10 @@ ShellRoot {
 
     AppLauncher {
         id: appLauncher
-        dock: appdock
     }
 
     AppSwitcher {
         id: appSwitcher
-        dock: appdock
         missionControl: missionControl
     }
     // driven by the SUPER+Tab submap in keybinds.lua: `id` names the session, `steps` is the running total
@@ -211,7 +224,6 @@ ShellRoot {
 
     MissionControl {
         id: missionControl
-        dock: appdock
     }
     IpcHandler {
         target: "mission"
@@ -295,14 +307,14 @@ ShellRoot {
     }
 
     Lazy {
-        id: spotifyLazy
-        want: Spotify.open
-        SpotifyView { armed: spotifyLazy.live }
+        id: musicLazy
+        want: Music.open
+        MusicView { armed: musicLazy.live }
     }
 
-    // one lyrics fetch for the popup's viewer and the now-playing widget; the Spotify player shows Soloist's
+    // one lyrics fetch for the popup's viewer and the now-playing widget; MusicView drives active engine
     Binding { target: Tv; property: "player"; value: shell.activePlayer }
-    Binding { target: Lyrics; property: "player"; value: Spotify.open && Soloist.usable ? Soloist.player : shell.activePlayer }
+    Binding { target: Lyrics; property: "player"; value: Music.open && Music.hasTrack ? Music.activePlayer : shell.activePlayer }
     Binding { target: MediaPalette; property: "useSpotify"; value: Soloist.usable && shell.activePlayer === Soloist.player }
     Binding { target: MediaPalette; property: "sourceUrl"; value: shell.activePlayer ? (shell.activePlayer.trackArtUrl ?? "") : "" }
 
@@ -327,6 +339,11 @@ ShellRoot {
         want: Ocr.phase === "warming" || Ocr.phase === "running" || Ocr.phase === "done" || Ocr.phase === "error"
         OcrCard { armed: ocrCardLazy.live }
     }
+    Lazy {
+        id: annotateLazy
+        want: Annotate.want
+        AnnotateView { armed: annotateLazy.live }
+    }
     // OCR: snip a region (auto engine), read the last region again, OCR the clipboard image
     // Font set (Google Sans Flex vs classic static Google Sans), saved across restarts
     FileView {
@@ -337,6 +354,61 @@ ShellRoot {
             const v = text().trim();
             if (v === "flex" || v === "classic")
                 Typography.fontSet = v;
+        }
+    }
+    IpcHandler {
+        target: "music"
+        function toggle(): void { Music.toggle(); }
+        function open(): void { Music.openOn(""); }
+        function close(): void { Music.close(); }
+        function playPause(): void { Music.togglePlaying(); }
+        function next(): void { Music.next(); }
+        function prev(): void { Music.previous(); }
+        function radio(): void { Music.startRadio(null); }
+        // read the LibreWolf cookies again (after signing in to YouTube Music there)
+        function reauth(): void { YtMusic.reauth(); }
+        // switch YouTube Music Brand Account by pageId ("" = primary account), persisted in music.json
+        function ytmProfile(pageId: string): void { Music.setYtmPageId(pageId); }
+        function ytmAccounts(): string { YtMusic.loadAccounts(); return JSON.stringify(YtMusic.accounts); }
+        function state(): string {
+            return JSON.stringify({
+                open: Music.open,
+                page: Music.page,
+                sourceFilter: Music.sourceFilter,
+                activeSource: Music.currentSource,
+                playing: Music.playing,
+                track: Music.currentTrack,
+                queueLen: Music.queue.length,
+                queueIndex: Music.queueIndex,
+                ytmAuth: YtMusic.authState,
+                ytmUser: YtMusic.userName,
+                ytmHandle: YtMusic.userHandle,
+                ytmPageId: YtMusic.pageId,
+                spotifyAuth: Spotify.authState
+            });
+        }
+    }
+    // Media keys: drive the bar's player. YT Music (own mpv) and Soloist aren't on D-Bus, so
+    // playerctl can't reach them; keybinds.lua falls back to playerctl when the shell is down.
+    IpcHandler {
+        target: "media"
+        function playPause(): string {
+            const p = shell.activePlayer;
+            if (!p) return "none";
+            p.togglePlaying();
+            return p.identity || "";
+        }
+        function next(): string {
+            const p = shell.activePlayer;
+            if (!p) return "none";
+            p.next();
+            return p.identity || "";
+        }
+        function previous(): string {
+            const p = shell.activePlayer;
+            if (!p) return "none";
+            p.previous();
+            return p.identity || "";
         }
     }
     IpcHandler {

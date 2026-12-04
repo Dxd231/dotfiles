@@ -393,6 +393,7 @@ Scope {
                                 }
                             }
                             RollingDigits {
+                                visible: !!(Capture.job && Capture.job.pct > 0)
                                 role: "labelLarge"
                                 preset: "clock"
                                 color: Colors.on_surface_variant
@@ -402,6 +403,7 @@ Scope {
                         WavyProgress {
                             Layout.fillWidth: true
                             value: Capture.job ? Capture.job.pct : 0
+                            indeterminate: win.working && (!Capture.job || Capture.job.pct <= 0)
                             waving: win.working && win.visible
                         }
                     }

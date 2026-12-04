@@ -1512,11 +1512,27 @@ Singleton {
             tv.reading = true;
         }
     }
-    // a short message over the bottom of the screen: { text, icon, n } (n changes on every call, even the same text)
+    // a short message over the bottom of the screen: { text, icon, actionLabel, onAction, n }
     property var toast: null
     function say(text, icon) {
-        toast = { text: text, icon: icon || "info", n: (toast ? toast.n : 0) + 1 };
+        toastTimer.interval = 2600;
+        toast = { text: text, icon: icon || "info", actionLabel: "", onAction: null, n: (toast ? toast.n : 0) + 1 };
         toastTimer.restart();
+    }
+    function sayAction(text, icon, actionLabel, onAction, durationMs) {
+        toastTimer.interval = durationMs || 4500;
+        toast = { text: text, icon: icon || "info", actionLabel: actionLabel || "", onAction: onAction || null, n: (toast ? toast.n : 0) + 1 };
+        toastTimer.restart();
+    }
+    function runToastAction() {
+        const t = toast;
+        if (!t || typeof t.onAction !== "function")
+            return false;
+        const n = t.n;
+        t.onAction();
+        if (toast && toast.n === n)
+            toast = null;
+        return true;
     }
     Timer {
         id: toastTimer

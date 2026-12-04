@@ -19,7 +19,7 @@ Text {
     property real gradeAxis: -1
     property real slantAxis: 0
     property real weightAxis: -1
-    // M PLUS Rounded 1c ("Rounded Mplus 1c"), for text that is often Japanese (track titles, artists, lyrics)
+    // Rounded-X Mgen+ 1c (Typography.familyJp), for text that is often Japanese (track titles, artists, lyrics)
     property bool jp: false
     // fast | default | slow, for the colour fade
     property string colorSpeed: "fast"
@@ -47,11 +47,12 @@ Text {
     readonly property int _px: Typography.size(role)
 
     color: Colors.on_surface
-    // Google Sans Flex merges M PLUS Rounded 1c via fontconfig; variableAxes drives Flex while
-    // font.weight selects the matching static Rounded Mplus 1c weight (Medium 500 / Bold 700) for JP glyphs.
+    // Google Sans Flex merges Rounded-X Mgen+ 1c via fontconfig; variableAxes drives Flex while
+    // font.weight picks the static Mgen+ weight whose stems match those axes (Typography.fallbackWeight);
+    // Japanese text instead sets Flex to that Mgen+ step (Typography.jpAxes).
     font.family: Typography.flex ? Typography.family : (jp ? Typography.familyJp : Typography.family)
     font.pixelSize: _px
-    font.variableAxes: Typography.roleAxes(role, emphasized, preset, {
+    readonly property var _axes: Typography.roleAxes(role, emphasized, preset, {
         px: _px,
         ROND: roundness,
         wdth: widthAxis,
@@ -61,8 +62,11 @@ Text {
         emphT: _emphT,
         activeT: _activeT
     })
+    // Any text holding kana, kanji or full-width forms is matched like jp text, wherever it is shown.
+    readonly property bool _jpGlyphs: jp || Typography.hasJp(text)
+    font.variableAxes: Typography.flex && _jpGlyphs ? Typography.jpAxes(_axes) : _axes
     font.weight: Typography.flex
-        ? Typography.fallbackWeight(role, _emphT, preset, weightAxis)
+        ? Typography.fallbackWeight(_axes)
         : Typography.weight(role, emphasized, jp)
     font.letterSpacing: Typography.flex ? Typography.lerpTracking(role, _emphT, preset) : Typography.trackingFor(role, emphasized, preset)
     renderType: Text.QtRendering

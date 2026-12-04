@@ -19,14 +19,13 @@ Rectangle {
     implicitHeight: input.implicitHeight + 10
     radius: height / 2
     color: Colors.surface_container_highest
-    scale: 0.94
     opacity: 0
     // focus once the Loader has put us in the scene: taken during creation, it is lost again while the
     // item is attached, and that loss read as "clicked away" and cancelled at once
     Component.onCompleted: {
         input.text = name;
         input.select(0, Format.stemLength(name, dir));
-        scale = 1;
+        _born = true;
         opacity = 1;
         Qt.callLater(() => {
             input.forceActiveFocus();
@@ -35,7 +34,15 @@ Rectangle {
     }
     // only a focus loss after it really had focus is a click away
     property bool _armed: false
-    Behavior on scale { Spring { speed: "fast" } }
+    property bool _born: false
+    SpringValue {
+        id: popScale
+        target: field._born ? 1 : 0.94
+        stiffness: 800
+        ratio: 0.6
+        epsilon: 0.002
+    }
+    scale: popScale.value
     Behavior on opacity { Fade {} }
 
     property bool _closing: false

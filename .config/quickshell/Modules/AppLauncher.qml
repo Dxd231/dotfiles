@@ -10,7 +10,6 @@ import qs.Services
 Scope {
     id: root
 
-    property var dock: null
     property alias isOpenLauncher: panel.isOpen
     // builds the launcher ahead of a likely open (dock hover or shortly after startup so first SUPER+Space is instant)
     function prewarm() { panel.prewarm(); }
@@ -20,12 +19,6 @@ Scope {
         onTriggered: panel.prewarm()
     }
 
-    // the service's window filter, icons and focusing come from the dock, also while the view is unloaded
-    Binding {
-        target: Launcher
-        property: "dock"
-        value: root.dock
-    }
     Connections {
         target: Clipboard
         function onSwitchToLauncher() { panel.show(); }

@@ -41,6 +41,11 @@ Item {
         field.input.selectAll();
     }
 
+    Elevation {
+        anchors.fill: parent
+        level: bar.active ? 2 : 1
+        radius: height / 2
+    }
     TextField {
         id: field
         anchors.fill: parent

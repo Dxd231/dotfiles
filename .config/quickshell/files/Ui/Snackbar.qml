@@ -241,7 +241,7 @@ Item {
                 anchors.rightMargin: 12
                 anchors.bottom: parent.bottom
                 thickness: 4
-                amplitude: 2
+                amplitude: 2.5
                 value: bar._frac
                 indeterminate: !!bar.job && bar.job.total === 0 && bar.job.count <= 1
                 // the wave moves only while work does (no endless motion once it waits on a question)

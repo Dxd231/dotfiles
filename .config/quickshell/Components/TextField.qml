@@ -40,8 +40,8 @@ Rectangle {
     implicitHeight: compact ? 40 : 56
     color: search ? Colors.surface_container_high : Colors.surface_container_highest
     Behavior on color { ColorFade {} }
-    radius: compact ? height / 2 : Motion.shapeLarge
-    Behavior on radius { Spring {} }
+    SpringValue { id: radS; target: field.compact ? field.height / 2 : Motion.shapeLarge; stiffness: 800; ratio: 0.6; epsilon: 0.1 }
+    radius: radS.value
 
     StateLayer {
         hovered: hover.hovered
@@ -72,12 +72,12 @@ Rectangle {
         // one font size, scaled down as the label floats, so it shrinks smoothly instead of snapping
         role: "bodyLarge"
         transformOrigin: Item.TopLeft
-        scale: field.floated ? Typography.size("bodySmall") / Typography.size("bodyLarge") : 1
-        Behavior on scale { Spring { expressive: false } }
-        y: field.floated ? 6 : (field.height - height) / 2
+        SpringValue { id: lblScale; target: field.floated ? Typography.size("bodySmall") / Typography.size("bodyLarge") : 1; stiffness: 1400; ratio: 0.9; epsilon: 0.002 }
+        scale: lblScale.value
+        SpringValue { id: lblY; target: field.floated ? 6 : (field.height - labelText.height) / 2; stiffness: 1400; ratio: 0.9; epsilon: 0.1 }
+        y: lblY.value
         color: field.focused ? field.accentColor : field.inkDimColor
         text: field.label
-        Behavior on y { Spring { expressive: false } }
         opacity: field.compact && input.text.length > 0 ? 0 : 1
         Behavior on opacity { Fade {} }
     }

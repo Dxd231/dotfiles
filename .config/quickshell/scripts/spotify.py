@@ -49,6 +49,10 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+# -I (isolated mode) omits the script's directory from sys.path
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from music_block import filter_blocked
+
 STATE = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "quickshell")
 APP = os.path.join(STATE, "spotify-app.json")
 AUTH = os.path.join(STATE, "spotify-auth.json")
@@ -354,6 +358,9 @@ def track_of(t, pos=None):
     # with MARKET asked, tracks not licensed here (greyed out in the official app) say is_playable false; local files never play
     if t.get("is_playable") is False or t.get("is_local"):
         return None
+    # podcast episodes aren't music: never listed
+    if t.get("type") == "episode" or t["uri"].startswith("spotify:episode:"):
+        return None
     al = t.get("album") or {}
     raw_artists = [a for a in (t.get("artists") or []) if a]
     names = [a.get("name", "") for a in raw_artists]
@@ -539,13 +546,20 @@ def op_albums(a):
 
 
 def op_album_tracks(a):
+    # an album comes whole: pages of 50 until its end (box sets run past 50)
     off = int(a.get("offset") or 0)
-    res = call("GET", "/albums/%s/tracks" % a["target"], dict({"limit": 50, "offset": off}, **MARKET))
-    out = []
-    for i, t in enumerate(res.get("items") or []):
-        # album track objects carry no album: the caller knows it
-        out.append(track_of(t, off + i))
-    return {"items": [t for t in out if t], "total": res.get("total", 0)}
+    out, total = [], 0
+    while True:
+        res = call("GET", "/albums/%s/tracks" % a["target"], dict({"limit": 50, "offset": off}, **MARKET))
+        page = res.get("items") or []
+        total = res.get("total", 0)
+        for i, t in enumerate(page):
+            # album track objects carry no album: the caller knows it
+            out.append(track_of(t, off + i))
+        off += len(page)
+        if not page or off >= total or off >= 1000:
+            break
+    return {"items": [t for t in out if t], "total": total}
 
 
 def op_artist_albums(a):
@@ -576,6 +590,8 @@ def op_recent(a):
             items.append(t)
         # where it was played from (playlist / album / artist), newest first: Home's "Jump back in"
         c = (e.get("context") or {}).get("uri") or ""
+        if c.startswith(("spotify:show:", "spotify:episode:")):
+            c = ""
         if c and c not in contexts:
             contexts.append(c)
         al = raw_t.get("album") or {}
@@ -897,7 +913,7 @@ def handle(req):
         fn = OPS.get(req.get("op"))
         if not fn:
             raise ApiError("unknown op %r" % req.get("op"))
-        emit({"id": rid, "ok": True, "data": fn(req)})
+        emit({"id": rid, "ok": True, "data": filter_blocked(fn(req))})
     except ApiError as e:
         emit({"id": rid, "ok": False, "error": str(e), "code": e.code})
     except Exception as e:  # keep the worker alive whatever one request does

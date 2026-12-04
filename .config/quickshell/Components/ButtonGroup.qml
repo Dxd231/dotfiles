@@ -27,6 +27,11 @@ Item {
         _items = out;
     }
 
+    function _maxCompress(item, bw) {
+        const floor = item && item.minGroupWidth > 0 ? item.minGroupWidth : bw * minCompressRatio;
+        return Math.max(0, bw - floor);
+    }
+
     function _layout() {
         const vis = [];
         const visIdx = [];
@@ -63,20 +68,20 @@ Item {
             const hasL = i > 0;
             const hasR = i < n - 1;
             if (hasL && hasR) {
-                const maxL = base[i - 1] * (1 - minCompressRatio);
-                const maxR = base[i + 1] * (1 - minCompressRatio);
+                const maxL = _maxCompress(vis[i - 1], base[i - 1]);
+                const maxR = _maxCompress(vis[i + 1], base[i + 1]);
                 const giveL = Math.min(maxL, Math.max(-maxL, want / 2));
                 const giveR = Math.min(maxR, Math.max(-maxR, want / 2));
                 delta[i - 1] -= giveL;
                 delta[i + 1] -= giveR;
                 delta[i] += giveL + giveR;
             } else if (hasL) {
-                const maxL = base[i - 1] * (1 - minCompressRatio);
+                const maxL = _maxCompress(vis[i - 1], base[i - 1]);
                 const giveL = Math.min(maxL, Math.max(-maxL, want));
                 delta[i - 1] -= giveL;
                 delta[i] += giveL;
             } else if (hasR) {
-                const maxR = base[i + 1] * (1 - minCompressRatio);
+                const maxR = _maxCompress(vis[i + 1], base[i + 1]);
                 const giveR = Math.min(maxR, Math.max(-maxR, want));
                 delta[i + 1] -= giveR;
                 delta[i] += giveR;
@@ -89,6 +94,8 @@ Item {
             vis[i].x = xPos;
             vis[i].y = (maxH - h) / 2;
             vis[i].width = w;
+            if (vis[i].groupDelta !== undefined)
+                vis[i].groupDelta = delta[i];
             xPos += w + (i < n - 1 ? spacing : 0);
         }
         implicitWidth = totalBase + (n - 1) * spacing;

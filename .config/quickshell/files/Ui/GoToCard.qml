@@ -208,7 +208,6 @@ Item {
                     spacing: 6
                     KeyCap { text: "Tab" }
                     KeyCap { text: "↵" }
-                    KeyCap { text: "Esc" }
                 }
             }
 

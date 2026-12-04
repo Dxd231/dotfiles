@@ -1,7 +1,7 @@
 #!/bin/sh
-# Assembles the SDDM theme from the shell's own components, so the two can't drift apart:
-# Components/*.qml + Motion/Typography are copied with the `qs` imports dropped (the greeter has no
-# Quickshell), and an icon table trimmed to the glyphs used is embedded as IconPaths.qml.
+# Assembles the SDDM theme from the shell's core M3E components, so the two can't drift apart:
+# Components/*.qml + Motion/Typography/Shapes are copied with `qs` imports dropped (the greeter
+# has no Quickshell), and an icon table trimmed to the glyphs used is embedded as IconPaths.qml.
 # Output: ~/.cache/quickshell-sddm/theme (or $1)
 set -e
 SRC="$(cd "$(dirname "$0")" && pwd)"
@@ -9,11 +9,11 @@ SHELL_DIR="$SRC/.."
 OUT="${1:-$HOME/.cache/quickshell-sddm/theme}"
 rm -rf "$OUT"; mkdir -p "$OUT/state"
 
-for c in WavyRing MorphShape LoadingIndicator RollingDigits Icon Elevation Spring Fade ColorFade \
-         StyledText IconButton StateLayer Clickable ShapeBadge Appear ShapeField Backdrop AnalogClock SpringValue \
-         MaterialShape SwapText Collapse; do
+for c in SpringValue Fade ColorFade Elevation StateLayer Clickable Icon StyledText IconButton \
+         ShapeBadge MorphShape MaterialShape LoadingIndicator Collapse Tooltip KeyCap SwapText; do
     grep -v '^import qs' "$SHELL_DIR/Components/$c.qml" > "$OUT/$c.qml"
 done
+cp "$SHELL_DIR/Components/TooltipState.js" "$OUT/"
 for s in Motion Typography Shapes; do
     cp "$SHELL_DIR/$s.qml" "$OUT/$s.qml"
 done
@@ -28,7 +28,11 @@ python3 - "$SHELL_DIR/Components/icons.json" "$OUT/IconPaths.qml" <<'PY'
 import json, sys
 src, dst = sys.argv[1:]
 d = json.load(open(src))
-keep = ["lock", "error", "password", "keyboard_capslock", "bedtime", "restart_alt", "power_settings_new", "desktop_windows", "arrow_forward", "check", "person"]
+keep = [
+    "person", "swap_horiz", "arrow_forward", "check", "error",
+    "keyboard_capslock", "desktop_windows",
+    "bedtime", "restart_alt", "power_settings_new"
+]
 def pick(key, fallback):
     tbl = d.get(key) or d[fallback]
     return {n: tbl[n] for n in keep if n in tbl}

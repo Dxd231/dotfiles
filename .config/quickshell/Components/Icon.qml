@@ -30,16 +30,14 @@ Item {
     Behavior on color { enabled: icon.fadeColor; ColorFade { speed: icon.colorSpeed } }
 
     property bool _ready: false
-    property real _pop: 1
-    Behavior on _pop { id: popBehavior; Spring { speed: "fast" } }
+    SpringValue { id: popS; target: 1; stiffness: 800; ratio: 0.6; epsilon: 0.002 }
+    readonly property real _pop: popS.value
     Component.onCompleted: _ready = true
     on_PathChanged: {
         if (!_ready || !kick || !visible)
             return;
-        popBehavior.enabled = false;
-        _pop = 0.4;
-        popBehavior.enabled = true;
-        _pop = 1;
+        popS.jump(0.4);
+        popS.target = 1;
     }
 
     // Default (geometry) renderer in a layer drawn at 4x the icon's size with 4x MSAA, then mipmapped

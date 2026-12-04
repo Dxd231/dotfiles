@@ -212,7 +212,7 @@ PanelWindow {
                             icon: UiCues.enabled ? "graphic_eq" : "volume_off"
                             iconSize: 16
                             onClicked: UiCues.toggle()
-                            Tooltip { text: UiCues.enabled ? "UI sounds: on" : "UI sounds: off" }
+                            Tooltip { text: UiCues.enabled ? "UI sounds on" : "UI sounds off" }
                         }
                         IconButton {
                             size: "xs"
@@ -635,8 +635,8 @@ PanelWindow {
                             onClicked: if (notifStack.n) notifStack.n.setFullscreenSilence(!notifStack.n.fullscreenSilence)
                             Tooltip {
                                 text: notifStack.n && notifStack.n.fullscreenSilence
-                                    ? "Silence in fullscreen: on"
-                                    : "Silence in fullscreen: off"
+                                    ? "Fullscreen silence on"
+                                    : "Fullscreen silence off"
                             }
                         }
 

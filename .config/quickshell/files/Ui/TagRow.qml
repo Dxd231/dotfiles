@@ -77,9 +77,15 @@ Rectangle {
                         size: 16
                         color: Colors.surface_container_lowest
                         opacity: sw.st === "off" ? 0 : 1
-                        scale: sw.st === "off" ? 0.4 : 1
+                        SpringValue {
+                            id: swIconScale
+                            target: sw.st === "off" ? 0.4 : 1
+                            stiffness: 800
+                            ratio: 0.6
+                            epsilon: 0.002
+                        }
+                        scale: swIconScale.value
                         Behavior on opacity { Fade {} }
-                        Behavior on scale { Spring { speed: "fast" } }
                     }
                 }
             }

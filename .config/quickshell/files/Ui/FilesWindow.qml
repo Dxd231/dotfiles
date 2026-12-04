@@ -22,6 +22,7 @@ Rectangle {
 
     color: Colors.surface
     focus: true
+    onActiveFocusChanged: if (activeFocus) Ops.refreshClipboard()
 
     function refocus() {
         win.forceActiveFocus();
@@ -35,6 +36,8 @@ Rectangle {
             if (travel !== 0) {
                 win.view.restore(0);
                 win._land();
+                if (Sessions.bannerVisible && win.tab.path !== Places.home)
+                    Sessions.dismissBanner();
             }
             // a new folder slides in from the side it came from and fades up; the same one just fades
             slide.jump(travel * 36);
@@ -159,6 +162,10 @@ Rectangle {
         function onPathChanged() {
             look.shown = false;
             info.close();
+            fabMenu.expanded = false;
+        }
+        function onSelCountChanged() {
+            fabMenu.expanded = false;
         }
     }
     // the next / previous item (Quick Look's ←/→)
@@ -242,6 +249,7 @@ Rectangle {
                 win.refocus();
             }
             onMenuAsked: (place, at) => win.openPlaceMenu(place, side.mapToItem(win, at.x, at.y))
+            onEjectAsked: p => win.eject(p)
             onEditDone: win.refocus()
         }
 
@@ -397,57 +405,25 @@ Rectangle {
                 // a search over the whole row: the lines below step down so the 40 px pill doesn't sit on them
                 Item {
                     width: 1
-                    height: searchBar.over && searchBar.active ? 8 : 0
-                    Behavior on height { Spring { speed: "fast" } }
+                    SpringValue {
+                        id: searchStep
+                        target: searchBar.over && searchBar.active ? 8 : 0
+                        stiffness: 800
+                        ratio: 0.6
+                        epsilon: 0.1
+                    }
+                    height: searchStep.value
                 }
                 Row {
                     id: statusRow
-                    spacing: 8
-                    Rectangle {
-                        id: statusPill
+                    spacing: 10
+                    SwapText {
+                        id: statusText
                         anchors.verticalCenter: parent.verticalCenter
-                        height: 26
-                        width: statusText.implicitWidth + 24
-                        radius: height / 2
-                        color: Colors.surface_container_high
-                        clip: true
-                        SwapText {
-                            id: statusText
-                            x: 12
-                            anchors.verticalCenter: parent.verticalCenter
-                            role: "labelMedium"
-                            emphasized: true
-                            color: Colors.on_surface
-                            value: win.statusPrimary
-                        }
-                    }
-                    Rectangle {
-                        id: freePill
-                        visible: win.showFreeSpace
-                        anchors.verticalCenter: parent.verticalCenter
-                        height: 26
-                        width: freeRow.implicitWidth + 24
-                        radius: height / 2
-                        color: Colors.secondary_container
-                        Row {
-                            id: freeRow
-                            anchors.centerIn: parent
-                            spacing: 6
-                            Icon {
-                                anchors.verticalCenter: parent.verticalCenter
-                                name: "hard_drive"
-                                size: 14
-                                color: Colors.on_secondary_container
-                            }
-                            StyledText {
-                                anchors.verticalCenter: parent.verticalCenter
-                                role: "labelMedium"
-                                preset: "clock"
-                                emphasized: true
-                                color: Colors.on_secondary_container
-                                text: Format.size(win.tab.free) + " free"
-                            }
-                        }
+                        role: "bodyMedium"
+                        preset: "clock"
+                        color: Colors.on_surface_variant
+                        value: win.status
                     }
                     // typing filtered this folder only: one tap walks the folders below too
                     Clickable {
@@ -477,7 +453,7 @@ Rectangle {
                                 preset: "badge"
                                 color: deepAsk.contentColor
                                 // a narrow headline keeps the short word, so the chip stays inside the pane
-                                text: statusPill.width + 12 + 230 > header.width ? "Subfolders" : "Search subfolders"
+                                text: statusText.implicitWidth + 12 + 230 > header.width ? "Subfolders" : "Search subfolders"
                             }
                             KeyCap {
                                 anchors.verticalCenter: parent.verticalCenter
@@ -513,6 +489,12 @@ Rectangle {
                     SearchChips {
                         tab: win.tab
                     }
+                }
+                // Smart Resume Banner (non-intrusive offer on bare fresh launch)
+                ResumeBanner {
+                    id: resumeBanner
+                    width: parent.width
+                    onPickRequested: s => sessionHub.show(s)
                 }
             }
 
@@ -715,14 +697,18 @@ Rectangle {
                 anchors.horizontalCenter: parent.horizontalCenter
                 anchors.bottom: parent.bottom
                 anchors.bottomMargin: 16
+                maxWidth: Math.max(0, pane.width - 32)
                 menuOpen: menu.open
                 layoutOpen: layoutMenu.open
+                fabMenuOpen: fabMenu.expanded
                 onMenu: {
                     layoutMenu.open = false;
+                    fabMenu.expanded = false;
                     menu.open = !menu.open;
                 }
                 onLayouts: {
                     menu.open = false;
+                    fabMenu.expanded = false;
                     layoutMenu.open = !layoutMenu.open;
                 }
                 previewOpen: Places.prefs.preview && win.previewFits
@@ -730,8 +716,11 @@ Rectangle {
                 onPreview: Places.set("preview", !Places.prefs.preview)
                 moreOpen: itemMenu.open && itemMenu.up
                 onPin: win.pinSelection()
+                onFabAction: id => win.runFabAction(id)
+                onFabMenuToggle: p => win.toggleFabMenu(toolbar.mapToItem(win, p.x, p.y))
                 onTags: p => tagCard.show(win.tab, win.tab.selectedPaths(), toolbar.mapToItem(win, p.x, p.y - 8), true)
                 onMore: p => {
+                    fabMenu.expanded = false;
                     const at = toolbar.mapToItem(win, p.x, p.y - 8);
                     win.openMenu(-2, at);
                 }
@@ -768,6 +757,37 @@ Rectangle {
         onClosed: open = false
         onOpenChanged: if (!open) win.refocus()
         onTriggered: id => win.act(id)
+    }
+
+    // Upward M3E FabMenu blooming 8 px above the toolbar's detached FAB (right-click or Quick Actions)
+    property point fabMenuAnchor: Qt.point(0, 0)
+    Item {
+        id: fabMenuOverlay
+        anchors.fill: parent
+        z: 155
+        visible: fabMenu.showing
+
+        MouseArea {
+            anchors.fill: parent
+            enabled: fabMenu.expanded
+            acceptedButtons: Qt.LeftButton | Qt.RightButton
+            onClicked: fabMenu.expanded = false
+        }
+
+        FabMenu {
+            id: fabMenu
+            direction: "up"
+            alignment: "right"
+            containerColor: toolbar.selecting ? Colors.tertiary_container : Colors.primary_container
+            contentColor: toolbar.selecting ? Colors.on_tertiary_container : Colors.on_primary_container
+            x: Math.max(16, Math.min(parent.width - width - 16, win.fabMenuAnchor.x - width))
+            y: Math.max(16, win.fabMenuAnchor.y - 8 - height)
+            onTriggered: key => {
+                fabMenu.expanded = false;
+                win.runFabAction(key);
+            }
+            onExpandedChanged: if (!expanded) win.refocus()
+        }
     }
 
     // the tag card ("Tags…"): takes the keys while it is open
@@ -816,6 +836,21 @@ Rectangle {
         anchors.fill: parent
         z: 150
         onClosed: win.refocus()
+    }
+
+    // Modal Session Hub (Ctrl+Shift+S / FAB menu / Resume Banner "Pick…")
+    SessionHubCard {
+        id: sessionHub
+        anchors.fill: parent
+        z: 160
+        onClosed: win.refocus()
+    }
+
+    function toggleSessionHub() {
+        if (sessionHub.open)
+            sessionHub.close();
+        else
+            sessionHub.show(null);
     }
 
     // Get Info (Ctrl+I): a modal side sheet under the menus and the tag card (its "Tags…" opens over it)
@@ -1287,17 +1322,43 @@ Rectangle {
                 if (list.length)
                     openG.splice(1, 0, { id: "openwith", text: "Open with", icon: "apps", apps: list });
                 win.itemPaths = ps;
-                // Windows programs: Run with ▸ the Protons, Wine, Bottles, then Wine's own tools
+                // Windows programs: unified Run with ▸ (primary runners + expandable older Protons, trailing pin for default, then Wine tools & launcher shortcut)
                 if (!ps.every(p => Fs.isWindows(p))) {
                     finish();
                     return;
                 }
-                Fs.request({ op: "runners" }, rr => {
-                    const rows = (rr.runners || []).slice().sort((a, b) => !!b.default - !!a.default).map(x => ({ id: "run:" + x.id, text: x.name, icon: x.id === "bottles" ? "wine_bar" : "play_arrow", note: x.default ? "Default" : "" }));
-                    const groups = [rows, [{ id: "wintool:winecfg", text: "Wine settings", icon: "settings" }, { id: "wintool:winetricks", text: "Winetricks", icon: "build" }]];
+                Fs.request({ op: "runners", path: ps.length === 1 ? ps[0] : undefined }, rr => {
+                    if (ask !== win._menuAsk)
+                        return;
+                    const raw = rr.runners || [];
+                    const chosen = rr.chosen || "";
+                    const icon = x => x.id === "bottles" ? "wine_bar" : "play_arrow";
+                    // preserve qs-winrun --list order (Protons newest→oldest, then Wine/Bottles); avoid unstable JS sort
+                    const protons = raw.filter(x => x.id.startsWith("proton:"));
+                    const nonProtons = raw.filter(x => !x.id.startsWith("proton:"));
+                    const newest = protons.find(x => x.default) || protons[0] || null;
+                    const pinnedProton = chosen && chosen.startsWith("proton:") && (!newest || chosen !== newest.id)
+                        ? protons.find(x => x.id === chosen) || null : null;
+                    const primaryList = [];
+                    if (newest)
+                        primaryList.push(newest);
+                    if (pinnedProton)
+                        primaryList.push(pinnedProton);
+                    nonProtons.forEach(x => primaryList.push(x));
+                    const primaryIds = {};
+                    primaryList.forEach(x => primaryIds[x.id] = true);
+                    const extraList = protons.filter(x => !primaryIds[x.id]);
+                    const mapRunner = x => ({ id: x.id, name: x.name, icon: icon(x), isNewest: !!x.default });
+                    const runners = {
+                        primary: primaryList.map(mapRunner),
+                        extra: extraList.map(mapRunner),
+                        chosen: chosen
+                    };
+                    const groups = [[{ id: "wintool:winecfg", text: "Wine settings", icon: "settings" },
+                                     { id: "wintool:winetricks", text: "Winetricks", icon: "build" }]];
                     const put = () => {
-                        if (rows.length)
-                            openG.splice(list.length ? 2 : 1, 0, { id: "runwith", text: "Run with", icon: "play_circle", items: groups });
+                        if (primaryList.length)
+                            openG.splice(list.length ? 2 : 1, 0, { id: "runwith", text: "Run with", icon: "play_circle", runners: runners, items: groups });
                         finish();
                     };
                     // one program: a shortcut in the app launcher (added, or taken out again)
@@ -1306,8 +1367,14 @@ Rectangle {
                         return;
                     }
                     Fs.request({ op: "shortcut", action: "state", path: ps[0] }, s => {
-                        groups.push([s.exists ? { id: "shortcut:remove", text: "Remove from launcher", icon: "remove_from_queue" }
-                                              : { id: "shortcut:add", text: "Add to launcher", icon: "add_to_queue" }]);
+                        if (ask !== win._menuAsk)
+                            return;
+                        // the launcher files it under Games or Apps: picked when adding, movable later
+                        groups.push(s.exists ? [s.kind === "app" ? { id: "shortcut:game", text: "Move to Games", icon: "sports_esports" }
+                                                                 : { id: "shortcut:app", text: "Move to Apps", icon: "apps" },
+                                                { id: "shortcut:remove", text: "Remove from launcher", icon: "remove_from_queue" }]
+                                             : [{ id: "shortcut:addgame", text: "Add as game", icon: "sports_esports" },
+                                                { id: "shortcut:addapp", text: "Add as app", icon: "add_to_queue" }]);
                         put();
                     });
                 });
@@ -1426,6 +1493,12 @@ Rectangle {
             _showMenu(g, at, false);
             return;
         }
+        if (place.kind === "image") {
+            g.push([{ id: "place-newtab", text: "Open in new tab", icon: "tab" }]);
+            g.push([{ id: "place-eject", text: "Eject", icon: "eject" }]);
+            _showMenu(g, at, false);
+            return;
+        }
         if (place.kind === "device") {
             g.push([{ id: "place-newtab", text: "Open in new tab", icon: "tab" }]);
             g.push([{ id: "place-forget", text: "Forget device", icon: "eject" }]);
@@ -1446,6 +1519,15 @@ Rectangle {
         }
         _showMenu(g, at, false);
     }
+    // a mounted disc image: this window's tabs inside it go home first, then it is unmounted (a failure comes
+    // as a notification from mountimage.sh)
+    function eject(path) {
+        for (const t of win.tabs.list) {
+            if (t.path === path || String(t.path).startsWith(path + "/"))
+                t.go(Places.home, "out");
+        }
+        Places.eject(path);
+    }
     function act(id) {
         const t = tab;
         if (id.startsWith("tag:")) {
@@ -1455,7 +1537,15 @@ Rectangle {
         } else if (id.startsWith("run:")) {
             win.itemPaths.forEach(p => Fs.runWindows(p, id.slice(4), ""));
         } else if (id.startsWith("shortcut:")) {
-            Ops.shortcut(win.itemPaths[0], id.slice(9) === "add");
+            const what = id.slice(9);
+            if (what === "remove")
+                Ops.shortcut(win.itemPaths[0], false);
+            else if (what === "addgame" || what === "addapp")
+                Ops.shortcut(win.itemPaths[0], true, false, what === "addapp" ? "app" : "game");
+            else
+                Ops.shortcutKind(win.itemPaths[0], what);
+        } else if (id.startsWith("runner:")) {
+            Ops.alwaysRun(win.itemPaths, id.slice(7));
         } else if (id.startsWith("wintool:")) {
             // open winecfg/winetricks on this program's Proton prefix
             Fs.runWindows(win.itemPaths[0] || "", "", id.slice(8));
@@ -1469,6 +1559,8 @@ Rectangle {
             side.renaming = _place.path;
         } else if (id === "place-forget") {
             Nearby.forget(_place.device);
+        } else if (id === "place-eject") {
+            win.eject(_place.path);
         } else if (id === "place-tagdelete") {
             Tags.remove(_place.name);
         } else if (id.startsWith("tagcolor:")) {
@@ -1518,6 +1610,8 @@ Rectangle {
             t.extractSelected();
         else if (id === "goto")
             goTo.show(t);
+        else if (id === "sessions")
+            win.toggleSessionHub();
         else if (id === "terminal")
             t.openTerminal(t.selCount === 1 && t.entryAt(t.currentIndex) && t.entryAt(t.currentIndex).dir ? t.current : "");
         else if (id === "paste")
@@ -1526,6 +1620,148 @@ Rectangle {
             t.selectAll();
         else if (id === "hidden")
             Places.set("hidden", !Places.prefs.hidden);
+    }
+
+    function toggleFabMenu(at) {
+        if (fabMenu.expanded) {
+            fabMenu.expanded = false;
+            return;
+        }
+        menu.open = false;
+        layoutMenu.open = false;
+        itemMenu.open = false;
+        win.fabMenuAnchor = at;
+        if (toolbar.writable) {
+            Ops.clipboard(() => {
+                fabMenu.items = win._buildFabMenuItems();
+                fabMenu.expanded = true;
+            });
+        } else {
+            fabMenu.items = win._buildFabMenuItems();
+            fabMenu.expanded = true;
+        }
+    }
+
+    function _buildFabMenuItems() {
+        const t = tab;
+        const sel = toolbar.selectedEntries;
+        const items = [];
+        // 1. Trash with selection
+        if (t.inTrash && t.selCount >= 1) {
+            items.push({ key: "restore", icon: "undo", label: t.selCount > 1 ? "Put back " + t.selCount + " items" : "Put back" });
+            items.push({ key: "trash", icon: "delete_forever", label: "Delete for good", containerColor: Colors.error_container, contentColor: Colors.on_error_container });
+            items.push({ key: "info", icon: "info", label: "Get Info" });
+            return items;
+        }
+        // 2. Trash without selection
+        if (t.inTrash) {
+            if (t.count > 0)
+                items.push({ key: "emptytrash", icon: "delete_sweep", label: "Empty Trash", containerColor: Colors.error_container, contentColor: Colors.on_error_container });
+            items.push({ key: "goto", icon: "folder_open", label: "Go to folder" });
+            items.push({ key: "newtab", icon: "add", label: "New tab" });
+            return items;
+        }
+        // 3. Images / Videos selected → direct Quick Actions pills
+        if (toolbar.canQuickMedia) {
+            if (MediaTools.canQuickImage(sel)) {
+                if (MediaTools.hasMagick)
+                    items.push({ key: "qa:img_convert", icon: "transform", label: "Convert image…" });
+                if (MediaTools.hasRembg)
+                    items.push({ key: "qa:img_rmbg", icon: "auto_awesome", label: "Remove background…" });
+                if (MediaTools.hasMagick) {
+                    items.push({ key: "qa:img_optimize", icon: "compress", label: "Optimize" });
+                    items.push({ key: "qa:img_pdf", icon: "picture_as_pdf", label: "Create PDF" });
+                }
+            } else if (MediaTools.canQuickVideo(sel)) {
+                items.push({ key: "qa:vid_convert", icon: "movie", label: "Convert video…" });
+                items.push({ key: "qa:vid_trim", icon: "content_cut", label: "Trim video…" });
+                items.push({ key: "qa:vid_audio", icon: "music_note", label: "Extract audio (MP3)" });
+                items.push({ key: "qa:vid_gif", icon: "gif", label: "Make GIF…" });
+            }
+            items.push({ key: "share", icon: "send", label: "Send to device…" });
+            items.push({ key: "info", icon: "info", label: "Get Info" });
+            return items;
+        }
+        // 4. Archive(s) selected
+        if (t.selCount >= 1 && t.canExtract()) {
+            items.push({ key: "extract", icon: "unarchive", label: t.selCount > 1 ? "Extract " + t.selCount + " archives" : "Extract here" });
+            items.push({ key: "share", icon: "send", label: "Send to device…" });
+            items.push({ key: "info", icon: "info", label: "Get Info" });
+            return items;
+        }
+        // 5. General multi-select (2+)
+        if (toolbar.selecting) {
+            items.push({ key: "share", icon: "send", label: "Send to device…" });
+            if (t.canCompress())
+                items.push({ key: "compress", icon: "folder_zip", label: "Compress " + t.selCount + " items" });
+            items.push({ key: "tags", icon: "label", label: "Tags…" });
+            items.push({ key: "info", icon: "info", label: "Get Info" });
+            return items;
+        }
+        // 6. Writable folder (0 or ordinary single selection)
+        if (toolbar.writable) {
+            if (toolbar.canPasteHere)
+                items.push({ key: "paste", icon: "content_paste", label: Ops.clipCount === 1 ? "Paste" : "Paste " + Ops.clipCount + " items", containerColor: Colors.secondary_container, contentColor: Colors.on_secondary_container });
+            items.push({ key: "newfolder", icon: "create_new_folder", label: "New folder" });
+            items.push({ key: "newfile", icon: "draft", label: "New file" });
+            items.push({ key: "terminal", icon: "terminal", label: "Open terminal" });
+            items.push({ key: "goto", icon: "folder_open", label: "Go to folder" });
+            items.push({ key: "sessions", icon: "history", label: "Sessions…" });
+            if (t.filtering)
+                items.push({ key: "clearsearch", icon: "search_off", label: "Clear search" });
+            return items;
+        }
+        // 7. Virtual locations (Recents, Tags, Nearby Device)
+        if (t.filtering)
+            items.push({ key: "clearsearch", icon: "search_off", label: "Clear search" });
+        else
+            items.push({ key: "search", icon: "search", label: "Search" });
+        items.push({ key: "goto", icon: "folder_open", label: "Go to folder" });
+        items.push({ key: "sessions", icon: "history", label: "Sessions…" });
+        items.push({ key: "newtab", icon: "add", label: "New tab" });
+        return items;
+    }
+
+    function runFabAction(id) {
+        const t = tab;
+        if (id.startsWith("qa:"))
+            win.runQuickAction(id.slice(3), t.selectedPaths());
+        else if (id === "newfolder")
+            t.newFolder();
+        else if (id === "newfile")
+            t.newFile();
+        else if (id === "paste")
+            t.paste();
+        else if (id === "terminal")
+            t.openTerminal("");
+        else if (id === "goto")
+            goTo.show(t);
+        else if (id === "sessions")
+            win.toggleSessionHub();
+        else if (id === "newtab")
+            win.tabs.add(t.path);
+        else if (id === "restore")
+            t.restoreSelected();
+        else if (id === "emptytrash")
+            t.emptyTrash();
+        else if (id === "trash")
+            t.trashSelected();
+        else if (id === "extract")
+            t.extractSelected();
+        else if (id === "compress")
+            t.compressSelected();
+        else if (id === "share")
+            shareCard.show(t.selectedPaths(), Qt.point(win.fabMenuAnchor.x || (pane.x + pane.width / 2), pane.y + pane.height - 16 - 64 - 8), true);
+        else if (id === "tags")
+            tagCard.show(t, t.selectedPaths(), Qt.point(win.fabMenuAnchor.x || (pane.x + pane.width / 2), pane.y + pane.height - 16 - 64 - 8), true);
+        else if (id === "info")
+            win.showInfo();
+        else if (id === "deepsearch")
+            t.startDeep();
+        else if (id === "clearsearch")
+            t.clearSearch(true);
+        else if (id === "search")
+            win.openSearch();
     }
     // open the selection: one item as Enter does; several open in their apps, folders in background tabs
     function openSelected() {
@@ -1540,7 +1776,7 @@ Rectangle {
                 return;
             if (x.dir)
                 win.tabs.add(x.path, false);
-            else if (t.extractable(x))
+            else if (t.extractable(x) && !t.mountable(x))
                 archives.push(x.path);
             else
                 Fs.open(x.path);
@@ -1574,13 +1810,21 @@ Rectangle {
             e.accepted = true;
             return;
         }
-        if (menu.open || itemMenu.open || layoutMenu.open) {
+        if (menu.open || itemMenu.open || layoutMenu.open || fabMenu.expanded) {
             if (e.key === Qt.Key_Escape) {
                 menu.open = false;
                 layoutMenu.open = false;
                 itemMenu.open = false;
+                fabMenu.expanded = false;
                 e.accepted = true;
             }
+            return;
+        }
+        // Session Hub is modal: Esc or Ctrl+Shift+S closes it
+        if (sessionHub.open) {
+            if (e.key === Qt.Key_Escape || (ctrl && (e.modifiers & Qt.ShiftModifier) && e.key === Qt.Key_S))
+                sessionHub.close();
+            e.accepted = true;
             return;
         }
         // Help cheat sheet is modal: Esc, F1 or ? closes it
@@ -1595,6 +1839,13 @@ Rectangle {
             if (e.key === Qt.Key_Escape || ctrl && e.key === Qt.Key_I)
                 info.close();
             e.accepted = true;
+            return;
+        }
+        if (path.overflowOpen) {
+            if (e.key === Qt.Key_Escape) {
+                path.overflowOpen = false;
+                e.accepted = true;
+            }
             return;
         }
         if (path.editing) {
@@ -1677,6 +1928,8 @@ Rectangle {
             path.edit();
         else if (ctrl && shift && e.key === Qt.Key_G)
             goTo.show(t);
+        else if (ctrl && shift && e.key === Qt.Key_S)
+            win.toggleSessionHub();
         else if (ctrl && alt && e.key === Qt.Key_T)
             t.openTerminal();
         else if ((ctrl && e.key === Qt.Key_R) || e.key === Qt.Key_F5)

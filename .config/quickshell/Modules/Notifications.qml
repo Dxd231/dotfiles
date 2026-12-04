@@ -208,9 +208,9 @@ Scope {
         } catch (e) {}
     }
 
-    // task and calendar reminders carry their ids in the action id; the shell answers those itself
+    // task, calendar, and hydration reminders carry their ids in the action id; the shell answers those itself
     function invokeAction(action) {
-        if (!Alarm.handleAction(action.identifier) && !Spotify.handleAction(action.identifier) && !Calendar.handleAction(action.identifier))
+        if (!Alarm.handleAction(action.identifier) && !Spotify.handleAction(action.identifier) && !Calendar.handleAction(action.identifier) && !Hydration.handleAction(action.identifier))
             Tasks.handleAction(action.identifier);
         action.invoke();
     }

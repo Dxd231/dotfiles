@@ -362,6 +362,31 @@ Item {
                     elide: Text.ElideRight
                 }
             }
+            // local heart medallion on hearted anime/franchise library cards (top-left, springs in on toggle)
+            readonly property bool _hearted: (card.item.kind === "anime" || card.item.kind === "franchise")
+                && !String(card.item.key || "").startsWith("ep:")
+                && !String(card.item.key || "").startsWith("pt:")
+                && TvGuide.itemFavorite(card.item)
+            SpringValue {
+                id: heartPop
+                target: clip._hearted ? 1 : 0
+                stiffness: clip._hearted ? 580 : 680
+                ratio: clip._hearted ? 0.54 : 0.9
+                epsilon: 0.002
+            }
+            ShapeIcon {
+                visible: heartPop.value > 0.01
+                opacity: Math.min(1, heartPop.value * 1.4)
+                scale: heartPop.value
+                anchors.left: parent.left
+                anchors.top: parent.top
+                anchors.margins: 10
+                width: 34
+                height: 34
+                shape: "heart"
+                iconShown: false
+                color: Colors.tertiary
+            }
             // a volume read to the end, an episode or a part watched
             Rectangle {
                 visible: card._shelf && !!card.item.finished || card._wide && !!card.item.watched

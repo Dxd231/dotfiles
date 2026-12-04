@@ -48,14 +48,32 @@ Clickable {
 
     // Auto-size only when using built-in icon/label; custom-content subclasses bind implicitWidth themselves
     readonly property bool _autoSize: icon !== ""
+    readonly property real _padLBase: badge ? 5 : 12
+    readonly property real _padRBase: 12
+    readonly property real _shrinkL: _padLBase - 2
+    readonly property real _shrinkR: _padRBase - 4
+    // Width delta written by ButtonGroup during press-expansion (> 0) or neighbor squish (< 0).
+    // Stays 0 for standalone pills and during showLabel open/close springs.
+    property real groupDelta: 0
+    readonly property real _livePadL: groupDelta >= 0
+        ? _padLBase + groupDelta / 2
+        : Math.max(2, _padLBase + groupDelta * (_shrinkL / (_shrinkL + _shrinkR)))
+    readonly property real _livePadR: groupDelta >= 0
+        ? _padRBase + groupDelta / 2
+        : Math.max(4, _padRBase + groupDelta * (_shrinkR / (_shrinkL + _shrinkR)))
+    // Floor width when compressed by a sibling in a ButtonGroup so labels never clip.
+    property real minGroupWidth: _autoSize && showLabel
+        ? Math.max(pillHeight, implicitWidth - _shrinkL - _shrinkR)
+        : 0
+
     SpringValue {
         id: autoW
         target: pill.badge
             ? (pill.showLabel
-                ? 5 + pill.badgeSize + 6 + labelDigits.implicitWidth + (pill.extraRight > 0 ? 6 + pill.extraRight : 0) + 12
+                ? pill._padLBase + pill.badgeSize + 6 + labelDigits.implicitWidth + (pill.extraRight > 0 ? 6 + pill.extraRight : 0) + pill._padRBase
                 : Math.max(pill.pillHeight, pill.badgeSize + 10))
             : (pill.showLabel
-                ? 12 + 20 + 6 + labelDigits.implicitWidth + (pill.extraRight > 0 ? 6 + pill.extraRight : 0) + 12
+                ? pill._padLBase + 20 + 6 + labelDigits.implicitWidth + (pill.extraRight > 0 ? 6 + pill.extraRight : 0) + pill._padRBase
                 : pill.pillHeight)
         stiffness: 380
         ratio: 0.8
@@ -101,27 +119,32 @@ Clickable {
 
     ShapeBadge {
         id: medallion
-        visible: pill._autoSize && pill.badge
-        x: pill.showLabel ? 5 : Math.round((pill.width - pill.badgeSize) / 2)
+        visible: pill._autoSize && pill.badge && opacity > 0
+        x: pill.showLabel ? pill._livePadL : Math.round((pill.width - pill.badgeSize) / 2)
         anchors.verticalCenter: parent.verticalCenter
         width: pill.badgeSize
         height: pill.badgeSize
+        opacity: pill.checked ? 0 : 1
+        Behavior on opacity { Fade {} }
         shapeRest: pill.badgeShape
         shapeActive: pill.badgeActiveShape
         calmRest: false
-        active: pill.badgeActive || pill.hovered || pill.checked
-        hovered: pill.hovered
+        active: pill.badgeActive
+        hovered: false
+        ownHover: false
         color: pill.badgeColor
-        badgeScale: pill.pressed ? 0.92 : pill.hovered ? 1.07 : 1.0
+        badgeScale: pill.pressed ? 0.92 : pill.checked ? 0.72 : 1.0
     }
 
     Icon {
         id: glyph
         visible: pill._autoSize
-        x: pill.badge ? medallion.x + (medallion.width - width) / 2 : iconXSpring.value
+        x: pill.badge
+            ? medallion.x + (medallion.width - width) / 2
+            : iconXSpring.value + (pill.showLabel ? (pill._livePadL - pill._padLBase) : pill.groupDelta / 2)
         SpringValue {
             id: iconXSpring
-            target: pill.showLabel ? 12 : Math.round((pill.pillHeight - 20) / 2)
+            target: pill.showLabel ? pill._padLBase : Math.round((pill.pillHeight - 20) / 2)
             stiffness: 380
             ratio: 0.8
         }
@@ -136,7 +159,7 @@ Clickable {
     Item {
         visible: pill._autoSize && opacity > 0
         x: pill.badge ? (medallion.x + medallion.width + 6) : (glyph.x + glyph.width + 6)
-        width: Math.max(0, pill.width - x - 12 - (pill.extraRight > 0 ? pill.extraRight + 6 : 0))
+        width: Math.max(0, pill.width - x - pill._livePadR - (pill.extraRight > 0 ? pill.extraRight + 6 : 0))
         height: parent.height
         clip: true
         opacity: pill.showLabel ? 1 : 0

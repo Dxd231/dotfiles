@@ -25,9 +25,8 @@ Clickable {
     readonly property color _fgVariant: highlighted ? Colors.on_secondary_container : Colors.on_surface_variant
 
     // rows rise in as a wave from top to bottom each time their page opens (delay follows screen y)
-    property real appear: 1
-    property bool snap: false
-    Behavior on appear { enabled: !row.snap; Spring { speed: "default" } }
+    SpringValue { id: appearS; target: 1; stiffness: 380; ratio: 0.8; epsilon: 0.002 }
+    readonly property real appear: appearS.value
     opacity: Math.max(0, Math.min(1, appear * 1.6))
     scale: 0.94 + 0.06 * appear
     transform: Translate { y: (1 - row.appear) * 14 }
@@ -35,9 +34,7 @@ Clickable {
     Component.onCompleted: if (visible) _enter()
     onVisibleChanged: _enter()
     function _enter() {
-        snap = true;
-        appear = 0;
-        snap = false;
+        appearS.jump(0);
         if (visible) {
             enterDelay.interval = Math.max(0, Math.min(500, (mapToItem(null, 0, 0).y - 100) * 0.45));
             enterDelay.restart();
@@ -47,24 +44,22 @@ Clickable {
     }
     Timer {
         id: enterDelay
-        onTriggered: row.appear = 1
+        onTriggered: appearS.target = 1
     }
 
     width: parent ? parent.width : 0
-    implicitHeight: body.implicitHeight + 24
-    Behavior on implicitHeight { Spring { speed: "default" } }
+    SpringValue { id: rowH; target: body.implicitHeight + 24; stiffness: 380; ratio: 0.8; epsilon: 0.1 }
+    implicitHeight: rowH.value
     clip: true
 
     restRadius: Motion.shapeExtraSmall
     pressedRadius: Motion.shapeMedium
     // the outer corners spring as rows are added, removed or reordered around this one
-    property real _top: first ? Motion.shapeLarge : radius
-    property real _bottom: last ? Motion.shapeLarge : radius
-    Behavior on _top { Spring {} }
-    Behavior on _bottom { Spring {} }
-    topLeftRadius: Math.max(0, _top)
+    SpringValue { id: topS; target: row.first ? Motion.shapeLarge : row.radius; stiffness: 800; ratio: 0.6; epsilon: 0.1 }
+    SpringValue { id: botS; target: row.last ? Motion.shapeLarge : row.radius; stiffness: 800; ratio: 0.6; epsilon: 0.1 }
+    topLeftRadius: Math.max(0, topS.value)
     topRightRadius: topLeftRadius
-    bottomLeftRadius: Math.max(0, _bottom)
+    bottomLeftRadius: Math.max(0, botS.value)
     bottomRightRadius: bottomLeftRadius
     color: highlighted ? Colors.secondary_container : Colors.surface
     contentColor: _fg
@@ -99,10 +94,10 @@ Clickable {
                     color: row.highlighted ? Colors.on_primary : Colors.on_secondary_container
                     Icon {
                         opacity: row.badgeIcon !== "" ? 1 : 0
-                        scale: row.badgeIcon !== "" ? 1 : 0.3
+                        SpringValue { id: badgeS; target: row.badgeIcon !== "" ? 1 : 0.3; stiffness: 800; ratio: 0.6; epsilon: 0.002 }
+                        scale: badgeS.value
                         visible: opacity > 0
                         Behavior on opacity { Fade {} }
-                        Behavior on scale { Spring { speed: "fast" } }
                         anchors.right: parent.right
                         anchors.bottom: parent.bottom
                         anchors.margins: -3
@@ -133,8 +128,8 @@ Clickable {
             }
 
             LoadingIndicator {
-                property real on: row.busy ? 1 : 0
-                Behavior on on { Spring { expressive: false } }
+                SpringValue { id: busyS; target: row.busy ? 1 : 0; stiffness: 700; ratio: 0.9; epsilon: 0.002 }
+                readonly property real on: busyS.value
                 visible: on > 0.01
                 opacity: Math.min(1, on)
                 running: visible

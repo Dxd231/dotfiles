@@ -28,7 +28,7 @@ Scope {
     property string filter: "all" // all | video (shown as Anime) | manga | book
     readonly property bool hovering: panelHover.hovered
 
-    // overlays inside the panel: "" | "fix" (pick another AniList entry) | "connect"
+    // overlays inside the panel: "" | "fix" (pick another AniList entry) | "connect" | "mal"
     property string sheet: ""
     // the sheet that was last up: its contents stay while the card fades out, instead of emptying first
     property string lastSheet: ""
@@ -41,7 +41,10 @@ Scope {
     // the menu's rows in groups; unavailable ones are left out rather than greyed
     readonly property var menuGroups: {
         const g = menuShown === "card" ? [
-            [{ id: "pin", text: targetPinned ? "Unpin" : "Pin", icon: "push_pin", on: pinKey !== "" }],
+            [
+                { id: "heart", text: targetHearted ? "Remove favorite" : "Favorite", icon: "favorite", on: favKeyOf(menuItem) !== "" },
+                { id: "pin", text: targetPinned ? "Unpin" : "Pin", icon: "push_pin", on: pinKey !== "" }
+            ],
             [
                 { id: "open", text: (AniList.entryFor(alKey(target), alSeason(target)) || {}).source === "kitsu" ? "Open on Kitsu" : "Open on AniList", icon: "open_in_new", on: !!AniList.entryFor(alKey(target), alSeason(target)) && kindOf(target) !== "book" },
                 { id: "fix", text: "Fix match…", icon: "edit", on: kindOf(target) !== "book" },
@@ -49,8 +52,16 @@ Scope {
             ],
             [{ id: "remove", text: "Remove from shelf", icon: "delete", on: pinKey !== "" }]
         ] : menuShown === "account" ? [
-            [{ id: "sync", text: "Sync now", icon: "sync", on: true }],
-            [{ id: "out", text: "Disconnect", icon: "logout", on: true }]
+            [
+                { id: "connect", text: "Connect AniList", icon: "sync", on: !AniList.connected },
+                { id: "sync", text: "Sync now", icon: "sync", on: AniList.connected }
+            ],
+            [
+                { id: "mal", text: (AnimeRecs.sources || {}).mal === "off" ? "Connect MyAnimeList" : "MyAnimeList", icon: "key", on: true }
+            ],
+            [
+                { id: "out", text: "Disconnect", icon: "logout", on: AniList.connected }
+            ]
         ] : [];
         let n = 0;
         return g.map(x => x.filter(e => e.on).map(e => Object.assign({}, e, { n: n++ }))).filter(x => x.length > 0);
@@ -72,8 +83,23 @@ Scope {
     }
     property string pinKey: ""
     property bool targetPinned: false
-    // the card the menu was opened on, for "Remove from shelf"
+    // the card the menu was opened on, for "Remove from shelf" & "Favorite"
     property var menuItem: null
+    readonly property bool targetHearted: isHearted(menuItem)
+    function favKeyOf(s) {
+        if (!s || kindOf(s) !== "video")
+            return "";
+        if (s.key)
+            return String(s.key);
+        if (root.show && root.show.key)
+            return String(root.show.key);
+        return Number(s.alId) > 0 ? ("al:" + Number(s.alId)) : "";
+    }
+    function isHearted(s) {
+        AnimeRecs.favorites;
+        const k = favKeyOf(s);
+        return k !== "" && AnimeRecs.favoriteOf(k);
+    }
     onOpenChanged: {
         if (open) {
             _restage();
@@ -400,10 +426,6 @@ Scope {
                                 selected: root.menu === "account"
                                 showCheck: false
                                 onClicked: {
-                                    if (!AniList.connected) {
-                                        root.sheet = "connect";
-                                        return;
-                                    }
                                     const p = account.mapToItem(panel, 0, account.height + 4);
                                     root.menuX = Math.min(p.x, panel.width - 208);
                                     root.menuY = p.y;
@@ -625,6 +647,29 @@ Scope {
                                                     color: Colors.on_primary_container
                                                 }
                                             }
+
+                                            // Resting M3E heart medallion on hearted anime cards
+                                            readonly property bool _hearted: root.isHearted(cell.modelData)
+                                            SpringValue {
+                                                id: shelfHeartPop
+                                                target: parent._hearted ? 1 : 0
+                                                stiffness: parent._hearted ? 580 : 680
+                                                ratio: parent._hearted ? 0.54 : 0.9
+                                                epsilon: 0.002
+                                            }
+                                            ShapeIcon {
+                                                visible: shelfHeartPop.value > 0.01
+                                                opacity: Math.min(1, shelfHeartPop.value * 1.4)
+                                                scale: shelfHeartPop.value
+                                                anchors.left: parent.left
+                                                anchors.top: parent.top
+                                                anchors.margins: 7
+                                                width: 24
+                                                height: 24
+                                                shape: "heart"
+                                                iconShown: false
+                                                color: Colors.tertiary
+                                            }
                                         }
 
                                         // Uniform-height tonal footer so every poster edge aligns across the row
@@ -815,23 +860,14 @@ Scope {
                 }
             }
 
-            // ---- menu (card / account) ----
+            // ---- menu (card / account, androidx SegmentedMenuTokens via MenuGroup) ----
             MouseArea {
                 anchors.fill: parent
                 visible: root.menu !== ""
                 acceptedButtons: Qt.AllButtons
                 onClicked: root.menu = ""
             }
-            Elevation {
-                anchors.fill: menuCard
-                radius: menuCard.radius
-                level: 2
-                visible: menuCard.visible
-                opacity: menuCard.opacity
-                scale: menuCard.scale
-                transformOrigin: menuCard.transformOrigin
-            }
-            Rectangle {
+            Item {
                 id: menuCard
                 visible: root.menu !== "" || opacity > 0
                 SpringValue {
@@ -859,10 +895,8 @@ Scope {
                 }
                 x: menuXSpring.value
                 y: menuYSpring.value
-                width: 200
-                height: menuCol.implicitHeight + 16
-                radius: Motion.shapeExtraLarge
-                color: Colors.surface_container_highest
+                width: 212
+                height: menuCol.implicitHeight
                 transformOrigin: Item.TopLeft
                 opacity: root.menu !== "" ? 1 : 0
                 scale: menuScaleSpring.value
@@ -870,16 +904,17 @@ Scope {
 
                 Column {
                     id: menuCol
-                    anchors.fill: parent
-                    anchors.margins: 8
-                    spacing: 8
+                    width: parent.width
+                    spacing: 2
                     Repeater {
+                        id: menuGrpRep
                         model: root.menuGroups
-                        Column {
+                        MenuGroup {
                             id: grp
                             required property var modelData
+                            required property int index
                             width: menuCol.width
-                            spacing: 2
+                            position: menuGrpRep.count === 1 ? "only" : index === 0 ? "first" : index === menuGrpRep.count - 1 ? "last" : "middle"
                             Repeater {
                                 model: grp.modelData
                                 MenuItem {
@@ -887,10 +922,10 @@ Scope {
                                     required property var modelData
                                     required property int index
                                     width: grp.width
+                                    grouped: true
                                     text: modelData.text
                                     icon: modelData.icon
                                     tone: modelData.id === "remove" || modelData.id === "out" ? "error" : "normal"
-                                    position: grp.modelData.length === 1 ? "only" : index === 0 ? "first" : index === grp.modelData.length - 1 ? "last" : "middle"
                                     Appear {
                                         shown: root.menu !== ""
                                         delay: modelData.n * 18
@@ -901,7 +936,11 @@ Scope {
                                     onClicked: {
                                         const t = root.target;
                                         root.menu = "";
-                                        if (modelData.id === "pin")
+                                        if (modelData.id === "heart") {
+                                            const k = root.favKeyOf(root.menuItem);
+                                            if (k !== "")
+                                                AnimeRecs.toggleFavorite(k);
+                                        } else if (modelData.id === "pin")
                                             Immersion.togglePin(root.pinKey);
                                         else if (modelData.id === "open")
                                             AniList.openEntry(root.alKey(t), root.alSeason(t));
@@ -914,7 +953,13 @@ Scope {
                                             const part = root.kindOf(c) === "video" ? root.partLabel(c) : c.name;
                                             Immersion.removeFromShelf(root.pinKey, c.last, root.show ? root.showTitle + " " + part : (c.title || c.name));
                                         }
-                                        else if (modelData.id === "sync")
+                                        else if (modelData.id === "connect")
+                                            root.sheet = "connect";
+                                        else if (modelData.id === "mal") {
+                                            AnimeRecs.clearMalState();
+                                            malClientField.text = "";
+                                            root.sheet = "mal";
+                                        } else if (modelData.id === "sync")
                                             AniList.syncProgress();
                                         else
                                             AniList.logout();
@@ -957,7 +1002,11 @@ Scope {
                             role: "titleLarge"
                             emphasized: true
                             preset: "editorial"
-                            text: root.lastSheet === "fix" ? (root.isManga(root.target) ? "Pick the right manga" : "Pick the right anime") : "Connect AniList"
+                            text: root.lastSheet === "fix"
+                                ? (root.isManga(root.target) ? "Pick the right manga" : "Pick the right anime")
+                                : root.lastSheet === "mal"
+                                    ? ((AnimeRecs.sources || {}).mal === "ok" ? "MyAnimeList" : "Connect MyAnimeList")
+                                    : "Connect AniList"
                             color: Colors.on_surface
                         }
                     }
@@ -1161,6 +1210,125 @@ Scope {
                         onClicked: AniList.login(tokenField.text.trim(), clientField.text.trim())
                     }
                     Item { Layout.fillHeight: true; visible: root.lastSheet === "connect" }
+
+                    // connect MyAnimeList
+                    Rectangle {
+                        Layout.fillWidth: true
+                        visible: root.lastSheet === "mal"
+                        implicitHeight: malStatusRow.implicitHeight + 20
+                        radius: Motion.shapeLarge
+                        color: (AnimeRecs.sources || {}).mal === "ok" ? Colors.secondary_container : Colors.surface_container_high
+
+                        RowLayout {
+                            id: malStatusRow
+                            anchors.fill: parent
+                            anchors.margins: 10
+                            spacing: 10
+                            Icon {
+                                name: (AnimeRecs.sources || {}).mal === "ok" ? "check" : (AnimeRecs.sources || {}).mal === "off" ? "key" : "error"
+                                size: 18
+                                color: (AnimeRecs.sources || {}).mal === "ok" ? Colors.on_secondary_container
+                                     : (AnimeRecs.sources || {}).mal === "off" ? Colors.on_surface_variant : Colors.error
+                            }
+                            StyledText {
+                                Layout.fillWidth: true
+                                role: "bodySmall"
+                                wrapMode: Text.Wrap
+                                text: (AnimeRecs.sources || {}).mal === "ok"
+                                    ? "Connected — MyAnimeList recommendations are active alongside AniList. Paste a new ID below to replace it."
+                                    : (AnimeRecs.sources || {}).mal === "off"
+                                        ? "Optional — add a MyAnimeList client ID to combine a second recommendation pool with AniList."
+                                        : "MyAnimeList status: " + String((AnimeRecs.sources || {}).mal || "error")
+                                color: (AnimeRecs.sources || {}).mal === "ok" ? Colors.on_secondary_container : Colors.on_surface_variant
+                            }
+                        }
+                    }
+                    Repeater {
+                        model: [
+                            "Create an app at myanimelist.net/apiconfig (type Other, any redirect URL)",
+                            "Paste its Client ID below — stored locally in mal-auth.json"
+                        ]
+                        RowLayout {
+                            required property string modelData
+                            required property int index
+                            Layout.fillWidth: true
+                            visible: root.lastSheet === "mal"
+                            spacing: 10
+                            ShapeBadge {
+                                Layout.alignment: Qt.AlignTop
+                                Layout.preferredWidth: 28
+                                Layout.preferredHeight: 28
+                                shapeRest: "cookie4"
+                                color: Colors.secondary_container
+                                StyledText {
+                                    anchors.centerIn: parent
+                                    role: "labelMedium"
+                                    emphasized: true
+                                    preset: "clock"
+                                    text: String(index + 1)
+                                    color: Colors.on_secondary_container
+                                }
+                            }
+                            StyledText {
+                                Layout.fillWidth: true
+                                Layout.alignment: Qt.AlignVCenter
+                                role: "bodyMedium"
+                                wrapMode: Text.Wrap
+                                text: modelData
+                                color: Colors.on_surface_variant
+                            }
+                        }
+                    }
+                    Button {
+                        visible: root.lastSheet === "mal"
+                        style: "tonal"
+                        icon: "open_in_new"
+                        text: "Open MAL API config"
+                        onClicked: Quickshell.execDetached(["librewolf", "--new-window", "https://myanimelist.net/apiconfig"])
+                    }
+                    TextField {
+                        id: malClientField
+                        Layout.fillWidth: true
+                        visible: root.lastSheet === "mal"
+                        label: "Client ID"
+                        leadingIcon: "key"
+                        onAccepted: t => AnimeRecs.saveMalClient(t)
+                        Keys.onEscapePressed: root.sheet = ""
+                    }
+                    RowLayout {
+                        visible: root.lastSheet === "mal" && AnimeRecs.malError !== ""
+                        Layout.fillWidth: true
+                        spacing: 6
+                        Icon { name: "error"; size: 18; color: Colors.error }
+                        StyledText {
+                            Layout.fillWidth: true
+                            role: "labelMedium"
+                            wrapMode: Text.Wrap
+                            text: AnimeRecs.malError
+                            color: Colors.error
+                        }
+                    }
+                    RowLayout {
+                        visible: root.lastSheet === "mal" && AnimeRecs.malSaved && AnimeRecs.malError === ""
+                        Layout.fillWidth: true
+                        spacing: 6
+                        Icon { name: "check"; size: 18; color: Colors.primary }
+                        StyledText {
+                            Layout.fillWidth: true
+                            role: "labelMedium"
+                            wrapMode: Text.Wrap
+                            text: "Saved — refreshing suggestions…"
+                            color: Colors.primary
+                        }
+                    }
+                    Button {
+                        visible: root.lastSheet === "mal"
+                        icon: "check"
+                        text: AnimeRecs.malSaving ? "Checking…" : "Save & refresh"
+                        enabled: !AnimeRecs.malSaving && malClientField.text.trim() !== ""
+                        onClicked: AnimeRecs.saveMalClient(malClientField.text)
+                    }
+                    Item { Layout.fillHeight: true; visible: root.lastSheet === "mal" }
                 }
             }
         }

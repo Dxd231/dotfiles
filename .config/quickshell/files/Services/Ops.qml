@@ -27,6 +27,10 @@ Singleton {
     readonly property var conflict: conflicts.length ? conflicts[0] : null
     // what the last Cut put on the clipboard ({ "<path>": true }): those items show dimmed until pasted
     property var cutPaths: ({})
+    // last known file clipboard (refreshed on copy/cut/paste and window focus)
+    property var clipPaths: []
+    property string clipMode: "copy"
+    readonly property int clipCount: clipPaths.length
 
     // an Undo changed permissions or a default app behind the info sheet's back: it reads them again
     signal permsChanged()
@@ -86,6 +90,11 @@ Singleton {
             return;
         confirm = { paths: paths, text: "Delete " + _count(paths.length, "“" + _name(paths[0]) + "”") + " for good?", seq: ++_seq };
     }
+    function askEmptyTrash(paths) {
+        if (!paths.length)
+            return;
+        confirm = { paths: paths, text: "Empty Trash (" + paths.length + (paths.length === 1 ? " item)?" : " items)?"), seq: ++_seq };
+    }
     function confirmDelete(tab) {
         const c = confirm;
         confirm = null;
@@ -102,6 +111,24 @@ Singleton {
         confirm = null;
     }
 
+    // ---- put back from the Trash (undo moves them back to the Trash)
+    function restore(paths, tab) {
+        if (!paths.length)
+            return;
+        Fs.request({ op: "restore", items: paths.map(p => ({ file: p })) }, r => {
+            const restored = r.restored || [];
+            if (tab)
+                tab.reload(false);
+            if (!restored.length) {
+                say(_errors(r) || "Nothing could be put back");
+                return;
+            }
+            const e = _push({ kind: "restore", paths: restored, label: "Put back " + _count(restored.length, "“" + _name(restored[0]) + "”") });
+            const err = _errors(r);
+            say(err ? e.label + ". " + err : e.label, e);
+        });
+    }
+
     // ---- a new folder; `done(path)` gets it (the window starts renaming it)
     function mkdir(dir, done) {
         Fs.request({ op: "mkdir", path: dir }, r => {
@@ -110,6 +137,19 @@ Singleton {
                 return;
             }
             _push({ kind: "mkdir", path: r.path, label: "New folder" });
+            if (done)
+                done(r.path);
+        });
+    }
+
+    // ---- a new empty file; `done(path)` gets it (the window starts renaming it)
+    function mkfile(dir, done) {
+        Fs.request({ op: "mkfile", path: dir }, r => {
+            if (r.error) {
+                say(r.error.replace(/ \(os error \d+\)$/, ""));
+                return;
+            }
+            _push({ kind: "mkfile", path: r.path, label: "New file" });
             if (done)
                 done(r.path);
         });
@@ -266,12 +306,24 @@ Singleton {
             if (cut)
                 paths.forEach(p => c[p] = true);
             cutPaths = c;
+            clipPaths = paths.slice();
+            clipMode = cut ? "cut" : "copy";
             say(_count(paths.length, "“" + _name(paths[0]) + "”") + (cut ? " will move when you paste" : " copied"));
         });
     }
     // what a paste would bring: done({ mode: "copy"|"cut", paths })
     function clipboard(done) {
-        Fs.request({ op: "clip_get" }, r => done({ mode: r.mode || "copy", paths: r.paths || [] }));
+        Fs.request({ op: "clip_get" }, r => {
+            const ps = r.paths || [];
+            const mode = r.mode || "copy";
+            clipPaths = ps;
+            clipMode = mode;
+            if (done)
+                done({ mode: mode, paths: ps });
+        });
+    }
+    function refreshClipboard() {
+        clipboard(null);
     }
     // paste into `dest`: a cut moves (then empties the clipboard, as Nautilus does), a copy copies;
     // `done(result)` gets the job's result (its `done` list says where things landed)
@@ -291,6 +343,8 @@ Singleton {
                     if ((r.done || []).length) {
                         Fs.request({ op: "clip_clear" });
                         cutPaths = {};
+                        clipPaths = [];
+                        clipMode = "copy";
                     }
                     if (done)
                         done(r);
@@ -408,17 +462,50 @@ Singleton {
     }
 
     // ---- a Windows program's shortcut in the app launcher (a .desktop the helper writes); undo does the opposite
-    function shortcut(path, add, quiet) {
-        Fs.request({ op: "shortcut", action: add ? "add" : "remove", path: path }, r => {
+    // `type`: "game" (the default) or "app", the launcher section it lands in
+    function shortcut(path, add, quiet, type) {
+        Fs.request({ op: "shortcut", action: add ? "add" : "remove", path: path, kind: type || "game" }, r => {
             if (r.error) {
                 say(r.error);
                 return;
             }
             if (quiet)
                 return;
-            const e = _push({ kind: "shortcut", path: path, added: add, undone: add ? "Removed from the launcher" : "Back in the launcher" });
-            say(add ? "Added “" + r.name + "” to the launcher" : "Removed “" + r.name + "” from the launcher", e);
+            const e = _push({ kind: "shortcut", path: path, added: add, type: r.kind, undone: add ? "Removed from the launcher" : "Back in the launcher" });
+            say(add ? "Added “" + r.name + "” to " + (r.kind === "app" ? "Apps" : "Games") : "Removed “" + r.name + "” from the launcher", e);
         });
+    }
+    // move a program's launcher entry between Games and Apps
+    function shortcutKind(path, type, quiet) {
+        Fs.request({ op: "shortcut", action: "kind", path: path, kind: type }, r => {
+            if (r.error) {
+                say(r.error);
+                return;
+            }
+            if (quiet)
+                return;
+            const back = type === "app" ? "game" : "app";
+            const e = _push({ kind: "shortcutkind", path: path, type: back, undone: "Back in " + (back === "app" ? "Apps" : "Games") });
+            say("Moved “" + r.name + "” to " + (type === "app" ? "Apps" : "Games"), e);
+        });
+    }
+
+    // ---- the runner a Windows program starts with ("" = the newest GE-Proton); undo puts the old picks back
+    function alwaysRun(paths, runner) {
+        const done = [];
+        paths.forEach(p => Fs.request({ op: "winrunner", path: p, runner: runner }, r => {
+            done.push(r.error ? null : { path: p, was: r.was || "" });
+            if (done.length < paths.length)
+                return;
+            const ok = done.filter(d => d);
+            if (ok.length < done.length)
+                say(r.error || "Couldn't save the runner");
+            if (!ok.length)
+                return;
+            const what = ok.length === 1 ? "“" + _name(ok[0].path) + "”" : ok.length + " programs";
+            const e = _push({ kind: "runner", items: ok, undone: what + " runs as before" });
+            say(what + (runner ? " now runs with " + runner.replace(/^proton:/, "").replace(/-x86_64$/, "") : " runs with the newest GE-Proton"), e);
+        }));
     }
 
     // ---- undo: the latest step, or `entry` when it is still the latest
@@ -438,9 +525,11 @@ Singleton {
         };
         if (e.kind === "trash") {
             Fs.request({ op: "restore", items: e.items }, back("Put back " + _count(e.items.length, "“" + _name(e.items[0].from) + "”")));
-        } else if (e.kind === "copy" || e.kind === "mkdir" || e.kind === "archive" || e.kind === "tool") {
-            const paths = e.kind === "mkdir" ? [e.path] : e.done.map(d => d.to);
-            const said = back(e.kind === "mkdir" ? "Removed the new folder" : e.undone || "Moved the " + (paths.length === 1 ? "copy" : "copies") + " to the Trash");
+        } else if (e.kind === "restore") {
+            Fs.request({ op: "trash", paths: e.paths }, back("Moved back to the Trash"));
+        } else if (e.kind === "copy" || e.kind === "mkdir" || e.kind === "mkfile" || e.kind === "archive" || e.kind === "tool") {
+            const paths = (e.kind === "mkdir" || e.kind === "mkfile") ? [e.path] : e.done.map(d => d.to);
+            const said = back(e.kind === "mkdir" ? "Removed the new folder" : e.kind === "mkfile" ? "Removed the new file" : e.undone || "Moved the " + (paths.length === 1 ? "copy" : "copies") + " to the Trash");
             // what a replace sent to the Trash comes back once the copies are out of its way
             Fs.request({ op: "trash", paths: paths }, r => {
                 if (e.replaced && e.replaced.length)
@@ -473,7 +562,13 @@ Singleton {
                 ops.defaultsChanged();
             });
         } else if (e.kind === "shortcut") {
-            shortcut(e.path, !e.added, true);
+            shortcut(e.path, !e.added, true, e.type);
+            say(e.undone);
+        } else if (e.kind === "shortcutkind") {
+            shortcutKind(e.path, e.type, true);
+            say(e.undone);
+        } else if (e.kind === "runner") {
+            e.items.forEach(d => Fs.request({ op: "winrunner", path: d.path, runner: d.was }, () => {}));
             say(e.undone);
         } else if (e.kind === "rename") {
             Fs.request({ op: "rename", path: e.path, name: e.name }, back("Renamed back to “" + e.name + "”"));

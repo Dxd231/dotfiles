@@ -24,7 +24,7 @@ PanelWindow {
         && Lyrics.synced
         && Lyrics.isPlaying
         && !Tv.gameWs
-        && !Spotify.open
+        && !Music.open
         && hasContent
 
     WlrLayershell.namespace: "quickshell:lyric_pill"

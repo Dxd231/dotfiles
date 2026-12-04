@@ -6,13 +6,147 @@ import qs
 
 // Weekly Airing & Live Guide (Arc 4 / G5):
 // - 7-day anime airing schedule from scripts/anilist.py guide (cached in anilist-guide.json)
-// - "Because you finished..." anime recommendations for TvAnimePage
+// - the anime suggestions for TvAnimePage: the main shell's own ranking (Services/AnimeRecs.qml,
+//   scripts/anime_recs.py), read-only from immersion/anime-recs.json
+// - the hearts on anime shows: read-only from immersion/anime-favorites.json; toggled through the main shell's
+//   IPC (`recs favorite <showKey>`), which owns the file
 // - YouTube Live / Upcoming streams from TvYouTube.loadLive()
 Singleton {
     id: gd
 
     property var airing: []
+    // [{id, title, romaji, becauseOf, seedKey, seedId, seedSignal, sharedTag, reason, sources: ["anilist","mal"],
+    //   matchScore 0-100, planning, cover, format, episodes, score, genres, year, siteUrl}], best first
     property var recommendations: []
+    // your top AniList tags, strongest first
+    property var taste: []
+    // hearts: [{keys: [show keys], ids: [AniList ids], at}]
+    property var favorites: []
+    // optimistic local heart toggles (key -> bool), cleared when anime-favorites.json reloads from the main shell
+    property var _optFav: ({})
+    function isFavorite(keys, ids) {
+        const has = (a, b) => (a || []).some(x => (b || []).indexOf(x) >= 0);
+        return favorites.some(f => has(f.keys, keys) || has(f.ids, ids));
+    }
+    // the stable key passed to the main shell's `recs favorite <key>` for a library/franchise/rec item
+    function favoriteKeyOf(it) {
+        if (!it)
+            return "";
+        if (it.showKey)
+            return String(it.showKey);
+        if (it.cont && it.cont.showKey)
+            return String(it.cont.showKey);
+        if (Array.isArray(it.parts)) {
+            for (let i = 0; i < it.parts.length; i++) {
+                if (it.parts[i] && it.parts[i].showKey)
+                    return String(it.parts[i].showKey);
+            }
+        }
+        const id = Number(it.alId || it.anilistId || 0);
+        return id > 0 ? ("al:" + id) : "";
+    }
+    // a library or franchise item (TvAnime: showKey, alId, parts) is hearted
+    function itemFavorite(it) {
+        if (!it)
+            return false;
+        const keys = [];
+        const ids = [];
+        const add = x => {
+            if (!x)
+                return;
+            if (x.showKey && keys.indexOf(x.showKey) < 0)
+                keys.push(x.showKey);
+            const id = Number(x.alId || x.anilistId || 0);
+            if (id > 0 && ids.indexOf(id) < 0)
+                ids.push(id);
+        };
+        add(it);
+        if (it.cont)
+            add(it.cont);
+        if (Array.isArray(it.parts))
+            it.parts.forEach(add);
+        if (keys.length === 0 && ids.length === 0)
+            return false;
+        for (let i = 0; i < keys.length; i++) {
+            if (_optFav[keys[i]] !== undefined)
+                return !!_optFav[keys[i]];
+        }
+        for (let i = 0; i < ids.length; i++) {
+            const ak = "al:" + ids[i];
+            if (_optFav[ak] !== undefined)
+                return !!_optFav[ak];
+        }
+        return isFavorite(keys, ids);
+    }
+    // heart / un-heart a show (its folder key, or "al:<AniList id>"); optimistic in TV while the main shell writes the file
+    function toggleFavorite(showKey) {
+        const k = String(showKey || "");
+        if (!k)
+            return false;
+        const cur = _optFav[k] !== undefined ? !!_optFav[k]
+            : k.indexOf("al:") === 0 ? isFavorite([], [Number(k.slice(3))])
+            : isFavorite([k], []);
+        const next = Object.assign({}, _optFav);
+        next[k] = !cur;
+        _optFav = next;
+        _callMain(["recs", "favorite", k]);
+        return !cur;
+    }
+    // skip a suggestion (AniList id): the main shell adds it to Immersion's dismissed list and re-ranks, and
+    // anime-recs.json comes back without it a few seconds later
+    function dismissRec(id) {
+        if (Number(id) > 0)
+            _callMain(["recs", "dismiss", String(id)]);
+    }
+    // optimistic hide + Undo window before flushing `recs dismiss` to the main shell
+    property var _hiddenRecIds: []
+    property int _pendingDismissId: 0
+    Timer {
+        id: dismissCommitTimer
+        interval: 4500
+        onTriggered: gd._commitPendingDismiss()
+    }
+    function _commitPendingDismiss() {
+        const id = _pendingDismissId;
+        if (id <= 0)
+            return;
+        _pendingDismissId = 0;
+        dismissRec(id);
+    }
+    function skipRec(it) {
+        const id = Number(it && (it.anilistId || it.id) || 0);
+        if (id <= 0)
+            return;
+        if (_pendingDismissId > 0 && _pendingDismissId !== id) {
+            dismissCommitTimer.stop();
+            _commitPendingDismiss();
+        }
+        if (_hiddenRecIds.indexOf(id) < 0)
+            _hiddenRecIds = _hiddenRecIds.concat([id]);
+        _pendingDismissId = id;
+        dismissCommitTimer.restart();
+        TvState.sayAction("Suggestion skipped", "visibility_off", "Undo", () => gd.undoSkipRec(), 4500);
+    }
+    function undoSkipRec() {
+        const id = _pendingDismissId;
+        if (id <= 0)
+            return;
+        dismissCommitTimer.stop();
+        _pendingDismissId = 0;
+        _hiddenRecIds = _hiddenRecIds.filter(x => x !== id);
+        TvState.say("Restored", "undo");
+    }
+    property var _callQueue: []
+    function _callMain(args) {
+        if (TvState.mainShell === "none")
+            return;
+        if (mainCall.running) {
+            _callQueue = _callQueue.concat([args]);
+            return;
+        }
+        mainCall.command = ["qs", "ipc", "-p", TvState.mainShell, "call"].concat(args);
+        mainCall.running = true;
+    }
     property var liveStreams: []
     property bool loading: false
     property bool loadingLive: false
@@ -54,7 +188,7 @@ Singleton {
     }
 
     // Recommendations formatted as TvCard-compatible poster items for TvAnimePage
-    readonly property var recItems: recommendations.map(r => {
+    readonly property var recItems: recommendations.filter(r => _hiddenRecIds.indexOf(r.id) < 0).map(r => {
         const title = r.title || r.romaji || "";
         const cov = r.cover ? "file://" + r.cover : "";
         return {
@@ -65,7 +199,7 @@ Singleton {
             title: title,
             jp: /[぀-ヿ一-鿿]/.test(title),
             caption: title,
-            detail: r.becauseOf ? ("Like " + r.becauseOf) : ((r.format || "TV") + (r.score ? " · " + r.score + "%" : "")),
+            detail: r.reason || (r.becauseOf ? ("Like " + r.becauseOf) : ((r.format || "TV") + (r.score ? " · " + r.score + "%" : ""))),
             meta: [r.format || "TV", r.year ? String(r.year) : "", r.score ? r.score + "%" : ""].filter(s => s !== ""),
             thumb: cov,
             thumbNarrow: false,
@@ -78,6 +212,13 @@ Singleton {
             genres: r.genres || [],
             score: r.score || 0,
             becauseOf: r.becauseOf || "",
+            reason: r.reason || "",
+            seedKey: r.seedKey || "",
+            seedSignal: r.seedSignal || "",
+            sharedTag: r.sharedTag || "",
+            sources: r.sources || ["anilist"],
+            matchScore: r.matchScore || 0,
+            planning: !!r.planning,
             format: r.format || "TV",
             year: r.year || 0,
             episodes: r.episodes || 0,
@@ -142,7 +283,6 @@ Singleton {
             try {
                 const d = JSON.parse(text() || "{}");
                 gd.airing = Array.isArray(d.airing) ? d.airing : [];
-                gd.recommendations = Array.isArray(d.recommendations) ? d.recommendations : [];
             } catch (e) {}
         }
     }
@@ -156,11 +296,54 @@ Singleton {
                     const d = JSON.parse(text.trim() || "{}");
                     if (Array.isArray(d.airing))
                         gd.airing = d.airing;
-                    if (Array.isArray(d.recommendations))
-                        gd.recommendations = d.recommendations;
                 } catch (e) {}
             }
         }
         onExited: gd.loading = false
+    }
+
+    FileView {
+        id: recsFile
+        path: Paths.state + "/immersion/anime-recs.json"
+        watchChanges: true
+        printErrors: false
+        onFileChanged: reload()
+        onLoaded: {
+            try {
+                const d = JSON.parse(text() || "{}");
+                const items = Array.isArray(d.items) ? d.items : [];
+                gd.recommendations = items;
+                gd.taste = Array.isArray(d.taste) ? d.taste : [];
+                // drop hidden ids once the re-ranked file has removed them
+                const liveIds = items.map(x => x.id);
+                gd._hiddenRecIds = gd._hiddenRecIds.filter(id => id === gd._pendingDismissId || liveIds.indexOf(id) >= 0);
+            } catch (e) {}
+        }
+    }
+    FileView {
+        id: favFile
+        path: Paths.state + "/immersion/anime-favorites.json"
+        watchChanges: true
+        printErrors: false
+        onFileChanged: reload()
+        onLoaded: {
+            try {
+                const d = JSON.parse(text() || "{}");
+                gd.favorites = Array.isArray(d.items) ? d.items : [];
+                gd._optFav = ({});
+            } catch (e) {}
+        }
+    }
+    Process {
+        id: mainCall
+        // the main shell rewrites the file; a watch set up before the file existed may miss its creation
+        onExited: {
+            favFile.reload();
+            if (gd._callQueue.length > 0) {
+                const next = gd._callQueue[0];
+                gd._callQueue = gd._callQueue.slice(1);
+                gd._callMain(next);
+            }
+        }
     }
 }

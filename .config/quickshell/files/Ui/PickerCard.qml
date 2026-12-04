@@ -216,6 +216,13 @@ Item {
             return;
         const ctrl = e.modifiers & Qt.ControlModifier, alt = e.modifiers & Qt.AltModifier, shift = e.modifiers & Qt.ShiftModifier;
         e.accepted = true;
+        if (path.overflowOpen) {
+            if (e.key === Qt.Key_Escape)
+                path.overflowOpen = false;
+            else
+                e.accepted = false;
+            return;
+        }
         if (path.editing) {
             if (e.key === Qt.Key_Escape)
                 path.cancel();
@@ -372,6 +379,9 @@ Item {
                         width: 40
                         height: 40
                         shapeRest: "cookie9"
+                        shapeActive: "cookie9"
+                        calmRest: false
+                        ownHover: false
                         color: card.confirming ? Colors.error_container : Colors.primary_container
                         Icon {
                             anchors.centerIn: parent

@@ -118,6 +118,7 @@ Scope {
                             Layout.preferredHeight: 44
                             shapeRest: "cookie9"
                             shapeActive: "clover4"
+                            calmRest: false
                             active: Session.restoring
                             spinning: root.shown && Session.restoring
                             color: Colors.primary
@@ -130,7 +131,7 @@ Scope {
                         }
                         ColumnLayout {
                             Layout.fillWidth: true
-                            spacing: 1
+                            spacing: 2
                             StyledText {
                                 Layout.fillWidth: true
                                 role: "titleMedium"
@@ -143,19 +144,11 @@ Scope {
                                 Layout.fillWidth: true
                                 role: "bodySmall"
                                 color: Colors.on_primary_container
-                                opacity: 0.82
+                                opacity: 0.84
                                 text: Session.restoring
                                     ? Session.placed + " of " + Session.items.length + " in place"
-                                    : "Saved " + root.ago(Session.last.savedAt)
+                                    : Session.items.length + (Session.items.length === 1 ? " app · " : " apps · ") + "Saved " + root.ago(Session.last.savedAt)
                             }
-                        }
-                        InfoPill {
-                            Layout.alignment: Qt.AlignVCenter
-                            container: Colors.primary
-                            content: Colors.on_primary
-                            text: Session.restoring
-                                ? Session.placed + "/" + Session.items.length
-                                : Session.items.length + (Session.items.length === 1 ? " app" : " apps")
                         }
                     }
                 }
@@ -227,11 +220,12 @@ Scope {
                                     size: 18
                                     color: Colors.primary
                                 }
-                                InfoPill {
+                                StyledText {
                                     Layout.alignment: Qt.AlignVCenter
+                                    role: "labelMedium"
+                                    emphasized: true
                                     jp: root.isKanjiWs(row.modelData)
-                                    container: row.modelData.done ? Colors.primary : Colors.secondary_container
-                                    content: row.modelData.done ? Colors.on_primary : Colors.on_secondary_container
+                                    color: row.modelData.done ? Colors.on_primary_container : Colors.on_surface_variant
                                     text: root.wsLabel(row.modelData)
                                 }
                             }

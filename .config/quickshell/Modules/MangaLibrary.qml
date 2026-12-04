@@ -212,20 +212,13 @@ Item {
                 text: "Manga"
                 Layout.fillWidth: true
             }
-            Rectangle {
-                implicitHeight: 40
-                implicitWidth: statsLabel.implicitWidth + 32
-                radius: Motion.shapeFull
-                color: Colors.secondary_container
-                StyledText {
-                    id: statsLabel
-                    anchors.centerIn: parent
-                    role: "labelLarge"
-                    emphasized: true
-                    preset: "badge"
-                    color: Colors.on_secondary_container
-                    text: "Today " + Manga.fmtTime(Manga.stats.today.secs) + "   ·   Week " + Manga.fmtTime(Manga.stats.week.secs)
-                }
+            StyledText {
+                id: statsLabel
+                role: "labelLarge"
+                emphasized: true
+                preset: "badge"
+                color: Colors.on_surface_variant
+                text: "Today " + Manga.fmtTime(Manga.stats.today.secs) + "  ·  Week " + Manga.fmtTime(Manga.stats.week.secs)
             }
             // where the page text recognition stands; opens its card
             Clickable {
@@ -278,7 +271,6 @@ Item {
                 onClicked: lib.closeRequested()
                 Tooltip { text: "Close"; keys: "Esc"; below: true }
             }
-            KeyCap { text: "Esc" }
         }
 
         // ================================================================ continue reading hero banner
@@ -402,6 +394,7 @@ Item {
                                 height: 28
                                 shapeRest: "cookie9"
                                 shapeActive: "sunny"
+                                calmRest: false
                                 active: heroMouse.containsMouse || heroContBtn.hovered
                                 spinning: lib.shown && (heroMouse.containsMouse || heroContBtn.hovered)
                                 color: Colors.primary
@@ -413,38 +406,31 @@ Item {
                                     color: Colors.on_primary
                                 }
                             }
-                            Rectangle {
+                            StyledText {
+                                id: heroEyebrow
                                 anchors.verticalCenter: parent.verticalCenter
-                                implicitWidth: heroEyebrow.implicitWidth + 20
-                                implicitHeight: 26
-                                radius: Motion.shapeFull
-                                color: Colors.primary_container
-                                StyledText {
-                                    id: heroEyebrow
-                                    anchors.centerIn: parent
-                                    role: "labelMedium"
-                                    emphasized: true
-                                    preset: "eyebrow"
-                                    color: Colors.on_primary_container
-                                    text: lib.hero && lib.hero.resume ? "CONTINUE" : "UP NEXT"
-                                }
+                                role: "labelMedium"
+                                emphasized: true
+                                preset: "eyebrow"
+                                color: Colors.primary
+                                text: lib.hero && lib.hero.resume ? "CONTINUE" : "UP NEXT"
                             }
-                            Rectangle {
+                            StyledText {
                                 anchors.verticalCenter: parent.verticalCenter
                                 visible: lib.hero && lib.hero.vol && lib.hero.vol.title !== ""
-                                implicitWidth: heroVolPill.implicitWidth + 20
-                                implicitHeight: 26
-                                radius: Motion.shapeFull
-                                color: Colors.secondary_container
-                                StyledText {
-                                    id: heroVolPill
-                                    anchors.centerIn: parent
-                                    role: "labelMedium"
-                                    emphasized: true
-                                    jp: true
-                                    color: Colors.on_secondary_container
-                                    text: lib.hero ? lib.hero.vol.title : ""
-                                }
+                                role: "labelMedium"
+                                color: Colors.on_surface_variant
+                                text: "·"
+                            }
+                            StyledText {
+                                id: heroVolPill
+                                anchors.verticalCenter: parent.verticalCenter
+                                visible: lib.hero && lib.hero.vol && lib.hero.vol.title !== ""
+                                role: "labelMedium"
+                                emphasized: true
+                                jp: true
+                                color: Colors.on_surface_variant
+                                text: lib.hero ? lib.hero.vol.title : ""
                             }
                         }
 
@@ -485,19 +471,13 @@ Item {
                     }
 
                     // Primary Continue CTA
-                    Row {
+                    Button {
+                        id: heroContBtn
                         Layout.alignment: Qt.AlignVCenter
-                        spacing: 8
-                        Button {
-                            id: heroContBtn
-                            text: lib.hero && lib.hero.resume ? "Continue" : "Start"
-                            icon: "play_arrow"
-                            onClicked: lib.continueHero()
-                        }
-                        KeyCap {
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: "C"
-                        }
+                        text: lib.hero && lib.hero.resume ? "Continue" : "Start"
+                        icon: "play_arrow"
+                        onClicked: lib.continueHero()
+                        Tooltip { text: lib.hero && lib.hero.resume ? "Continue reading" : "Start reading"; keys: "C" }
                     }
                 }
             }
@@ -750,6 +730,7 @@ Item {
                                     visible: badgeScale > 0.02
                                     shapeRest: "clover4"
                                     shapeActive: "sunny"
+                                    calmRest: false
                                     active: cell.lit || cell.focused
                                     spinning: lib.shown && (cell.lit || cell.focused)
                                     color: Colors.tertiary
@@ -790,6 +771,7 @@ Item {
                                     visible: badgeScale > 0.02
                                     shapeRest: "cookie9"
                                     shapeActive: "sunny"
+                                    calmRest: false
                                     active: cell.lit || cell.focused
                                     spinning: lib.shown && (cell.lit || cell.focused)
                                     color: Colors.primary
@@ -859,6 +841,7 @@ Item {
                                     Manga.request({ op: "progress", vol: id, page: 0, reset: true }, () => Manga.refreshLibrary());
                                 }
                                 onClicked: trigger()
+                                Tooltip { text: resetBtn.armed ? "Confirm reset" : "Reset progress"; keys: "R" }
                                 Timer { id: disarmT; interval: 4000; running: resetBtn.armed; onTriggered: if (resetBtn.armed) lib.armedVol = -1 }
                                 Icon {
                                     x: 10

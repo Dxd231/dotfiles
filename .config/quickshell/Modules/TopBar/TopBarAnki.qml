@@ -17,7 +17,7 @@ TopBarPill {
     iconFilled: true
     label: due ? Math.max(1, AnkiReview.learnDue) + " due" : Anki.minedToday + "/" + Anki.todayGoal
     labelEmphasized: due || Anki.goalMet
-    tip: due ? "Anki · review learning step" : "Anki"
+    tip: due ? "Anki review due" : "Anki"
     checked: !!popup && popup.isOpen
 
     badge: true
@@ -25,13 +25,13 @@ TopBarPill {
     badgeActiveShape: "cookie9"
     badgeActive: due || Anki.goalMet
     badgeColor: checked ? Qt.alpha(Colors.on_primary, 0.22)
-        : due ? Colors.tertiary
+        : due ? Qt.alpha(Colors.on_tertiary_container, 0.16)
         : Anki.goalMet ? Colors.secondary
-        : Colors.tertiary_container
+        : Colors.primary_container
     badgeIconColor: checked ? Colors.on_primary
-        : due ? Colors.on_tertiary
+        : due ? Colors.on_tertiary_container
         : Anki.goalMet ? Colors.on_secondary
-        : Colors.on_tertiary_container
+        : Colors.on_primary_container
 
     color: checked ? Colors.primary
         : due ? Colors.tertiary_container

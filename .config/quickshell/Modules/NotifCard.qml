@@ -48,8 +48,8 @@ Item {
 
     // history cards pop in on a stagger driven from the center (1 = in place); popups ignore it
     property real appearTarget: 1
-    property real appear: appearTarget
-    Behavior on appear { Spring { speed: "default" } }
+    SpringValue { id: appearS; target: card.appearTarget; stiffness: 380; ratio: 0.8; epsilon: 0.002 }
+    readonly property real appear: appearS.value
     property real shakeX: 0
 
     property bool expanded: false
@@ -195,14 +195,12 @@ Item {
         readonly property real outerRadius: card.isPopup
             ? (pressed ? Motion.shapeLarge : Motion.shapeExtraLarge)
             : (pressed ? Motion.shapeMedium : Motion.shapeLargeIncreased)
-        topLeftRadius: card.joinedTop ? 0 : card.isPopup || card.first ? outerRadius : radius
+        SpringValue { id: topRadS; target: card.joinedTop ? 0 : card.isPopup || card.first ? surface.outerRadius : surface.radius; stiffness: 380; ratio: 0.8; epsilon: 0.1 }
+        SpringValue { id: botRadS; target: card.joinedBottom ? 0 : card.isPopup || card.last ? surface.outerRadius : surface.radius; stiffness: 380; ratio: 0.8; epsilon: 0.1 }
+        topLeftRadius: Math.max(0, topRadS.value)
         topRightRadius: topLeftRadius
-        bottomLeftRadius: card.joinedBottom ? 0 : card.isPopup || card.last ? outerRadius : radius
+        bottomLeftRadius: Math.max(0, botRadS.value)
         bottomRightRadius: bottomLeftRadius
-        Behavior on topLeftRadius { Spring { speed: "default" } }
-        Behavior on topRightRadius { Spring { speed: "default" } }
-        Behavior on bottomLeftRadius { Spring { speed: "default" } }
-        Behavior on bottomRightRadius { Spring { speed: "default" } }
         opacity: Math.max(0, Math.min(1, card.appear * 1.6)) * (1 - card.swipeProgress)
         scale: 0.9 + 0.1 * card.appear
         transform: Translate { x: card.swipeOffset; y: (1 - card.appear) * 18 }
@@ -299,9 +297,9 @@ Item {
                     checked: card.menuOpen
                     opacity: (card.hovered || card.menuOpen) ? 1 : 0
                     enabled: opacity > 0.1
-                    scale: (card.hovered || card.menuOpen) ? 1 : 0.85
+                    SpringValue { id: moreS; target: (card.hovered || card.menuOpen) ? 1 : 0.85; stiffness: 800; ratio: 0.6; epsilon: 0.002 }
+                    scale: moreS.value
                     Behavior on opacity { Fade { speed: "fast" } }
-                    Behavior on scale { Spring { speed: "fast" } }
                     onClicked: card.menuOpen = !card.menuOpen
                     Tooltip { text: "More actions" }
                 }
@@ -332,9 +330,9 @@ Item {
                     style: "standard"
                     opacity: (card.hovered || card.menuOpen) ? 1 : 0
                     enabled: opacity > 0.1
-                    scale: (card.hovered || card.menuOpen) ? 1 : 0.85
+                    SpringValue { id: closeS; target: (card.hovered || card.menuOpen) ? 1 : 0.85; stiffness: 800; ratio: 0.6; epsilon: 0.002 }
+                    scale: closeS.value
                     Behavior on opacity { Fade { speed: "fast" } }
-                    Behavior on scale { Spring { speed: "fast" } }
                     onClicked: card.triggerClose()
                     Tooltip { text: card.isPopup ? "Hide" : "Dismiss" }
                 }
@@ -416,12 +414,14 @@ Item {
             }
 
             // D-Bus value-hint progress bar (downloads, builds, transfers)
-            LinearProgress {
+            WavyProgress {
                 Layout.fillWidth: true
                 Layout.topMargin: 6
                 visible: card.hasProgress && !card.compact
                 value: card.progress / 100
                 thickness: 4
+                amplitude: card.progress > 0 && card.progress < 100 ? 2 : 0
+                waving: card.progress > 0 && card.progress < 100 && !card.critical
                 activeColor: card.critical ? Colors.error : Colors.primary
                 trackColor: Colors.surface_container_highest
             }

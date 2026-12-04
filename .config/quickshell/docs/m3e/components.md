@@ -18,9 +18,10 @@ Part of `docs/m3e/` (index: `README.md`). Shell surfaces built from these live i
   outline (no borders here), so `Chip` is the *elevated* chip: unselected `surface_container_low` + level-1 shadow
   (2 on hover, 0 disabled), selected `secondary_container` keeps the shadow. On popups (`surface_container`) it
   reads a step darker than the panel; that is the spec, not a bug. [user chose exact, 2026-11-21]
-- **Loading indicator** [MDC LoadingIndicator.md]: for waits under ~5 s; it replaces most indeterminate circular
-  spinners. Morphing shapes, optionally contained in a round container. → `LoadingIndicator`. Longer or
-  measurable work: `WavyProgress` / `WavyRing`.
+- **Loading indicator** [MDC `docs/components/LoadingIndicator.md`; M3 loading-indicator/guidelines, 2026-12-04]: for
+  short, indeterminate-only waits between `200 ms` and `5 s` (replaces most indeterminate circular spinners). Morphing
+  shapes, optionally contained in a round container. → `LoadingIndicator`. Never transitions into a determinate bar.
+  Longer (`> 5 s`), measurable, or indeterminate→determinate work: `WavyProgress` / `WavyRing` (full usage matrix below).
 - **Toolbars**: emphasize one action; floating toolbars use round buttons. [M3 via m3-catalog] → a 56 px
   `surface_container_high` pill, groups 16 px apart, no dividers. [shell]
   Dock focus = a small `primary` dot gliding under the focused app (the user's macOS-like pick, 2026-11-08), running
@@ -198,3 +199,23 @@ Part of `docs/m3e/` (index: `README.md`). Shell surfaces built from these live i
 - **Panes** [m3.material.io/styles/spacing, 2026-11-09]: panes are layout containers; medium and up use 24 dp margins and
   a 24 dp spacer between panes (a drag handle sits in it when resizable). No official pane corner radius was found. Files
   uses 12 px margins/spacer (Hyprland already gaps the window) and extra-large corners on both panes. [shell]
+
+## Wavy progress indicators (`WavyProgress`, `WavyRing`, `WavyProgressMath.js`)
+Ported directly from `androidx.compose.material3` (`WavyProgressIndicator.kt`, `internal/LinearWavyProgressModifiers.kt`, `internal/CircularWavyProgressModifiers.kt`, `ProgressIndicator.kt`, `tokens/{Linear,Circular}ProgressIndicatorTokens.kt`, `tokens/MotionTokens.kt`) **[androidx]**:
+- **Linear (`WavyProgress.qml`):** Quadratic-to-cubic Bézier wave (`controlY = min(height - strokeWidth, amplitude * 2)`) sliced by arc-length `CubicPathMeasure` (`progressPathScale = fullLength / fullWidth`). Tokens: thickness `4` (thick `8`), amplitude `3`, determinate wavelength `40`, indeterminate wavelength `20`, gap `4`, stop dot `4` (shrinks smoothly as progress reaches the end), wave speed `1 wavelength/s`. Amplitude eases over `500 ms` (`EasingStandard (0.2, 0, 0, 1)` increasing, `EasingEmphasizedAccelerate (0.3, 0, 0.8, 0.15)` decreasing); `flattenEnds` flattens at `<= 0.1` and `>= 0.95` on progress bars and stays off on media scrubbers (`handle: true`) **[shell]**. Indeterminate runs the 2-line `1750 ms` cycle (head/tail delays `0/250/650/900 ms`, durations `1000/1000/850/850 ms`) with `2.5×` accelerated exit handoff to determinate.
+- **Circular (`WavyRing.qml`):** Smooth circular track (`RoundedPolygon.circle(n).normalized()`) + wavy active arc morphed from `circle` to `RoundedPolygon.star(n, innerRadius=0.75, rounding=CornerRounding(0.35, 0.4), innerRounding=CornerRounding(0.5)).normalized()` via `GraphicsShapes.js`, sliced along arc-length with counter-rotated wave drift (`-waveOffset * 360°`). Tokens: thickness `4` (thick `8`), amplitude `1.6` at `48 px` container, wavelength `15` (`n = max(5, round(2πr / wavelength))`), gap `4`. Indeterminate runs the `6000 ms` cycle (`1080°` global rotation + 4×`90°` `EasingEmphasizedDecelerate` bursts every `1500 ms` + `0.10 → 0.87 → 0.10` sweep) with `300..600 ms` handoff. Preserves shell extensions (`overdrive` second lap + inner cubic wave, `secondValue` 3-way split, `quicken`/`pace`, explicit `waves`/`gap`, `flattenEnds: false` by default on goal dials) **[shell]**.
+
+### When to use `LoadingIndicator` vs `WavyProgress` vs `WavyRing` vs flat `LinearProgress`
+Grounded in `mdc docs/components/LoadingIndicator.md`, `mdc docs/components/ProgressIndicator.md`, and `m3.material.io` Expressive guidelines (verified 2026-12-04) **[M3][MDC]**:
+
+| Scenario / Expected wait | Component | Variant & rules |
+|---|---|---|
+| **Instant (`< 200 ms`)** | None | Do not show an indicator; delay appearance ~200–250 ms for fast local ops (e.g. `FilesWindow` slow-disk timer) so quick loads never flash. |
+| **Short indeterminate (`200 ms – 5 s`)**, unmeasurable | `LoadingIndicator` | Shape-morphing indicator; replaces indeterminate circular spinners for quick fetches, searches, local DB/disk reads, pull-to-refresh, PAM/polkit checks, video seek buffering, app launch. **`contained: true`** over busy imagery/video or floating refresh; **`contained: false`** on clean tonal surfaces or inline beside text/in buttons. **Never** transition a `LoadingIndicator` into a determinate progress indicator. |
+| **Long wait (`> 5 s`)**, unmeasurable | `WavyProgress` or `WavyRing` (`indeterminate: true`, `waving: true`) | Use a progress indicator when waits routinely exceed 5 s (e.g. Proton/gamescope game launch, AI/LLM thinking, long Wi-Fi/BT scans, recursive folder size). The wavy active track makes long waits feel less static. |
+| **Starts unknown, then reports progress** | `WavyProgress` or `WavyRing` (`indeterminate` → `value`) | Bind `indeterminate` to the connecting/probing/waiting phase and `value` (`0..1`) once progress arrives (downloads, file copy/extract, LocalSend send/receive, ffmpeg encode, batch OCR/upgrade). Both components run the authentic androidx exit→determinate handoff automatically. |
+| **Measurable / ongoing active process** | `WavyProgress` (linear) or `WavyRing` (circular) | **Linear (`WavyProgress`):** along the edge/top/bottom of a card, header, snackbar, toast, download row, or media scrubber (`handle: true` for scrubbers; `showStop: true` + `flattenEnds: true` for progress bars). **Circular (`WavyRing`):** centered inside a card, avatar, dial, countdown, or hero ring. |
+| **Static metrics, paused states, or micro slots (`< 24 px`)** | Flat `LinearProgress` or `WavyProgress` with `amplitude: 0` | M3E cautions that waves lose legibility at very small sizes and shouldn't animate when nothing is actively running. Keep static meters (disk %, daily task ratio, volume bar), paused transfers/media, and micro indicators flat. |
+
+- **Track thickness** [MDC `docs/components/ProgressIndicator.md`]: default `4 px`, thick `8 px` (for thick circular wavy, recommended container size is `>= 52 px`; thick flat circular `>= 44 px`).
+- **Consistency** [M3]: keep the same variant (linear vs circular) for equivalent actions across a surface.

@@ -14,7 +14,6 @@ import qs.Services
 Variants {
     id: root
     model: Quickshell.screens
-    property var dock: null
 
     PanelWindow {
         id: win
@@ -43,7 +42,7 @@ Variants {
                     continue;
                 const cls = o.class || o.initialClass || "";
                 out.push({ addr: a, handle: t, title: o.title || cls, rw: Math.max(1, o.size[0]), rh: Math.max(1, o.size[1]),
-                           icon: root.dock ? root.dock.iconForApp(cls, t, o.title) : "" });
+                           icon: Dock.iconForApp(cls, t, o.title) });
             }
             items = out;
             layout();
@@ -80,7 +79,7 @@ Variants {
         // ---- the grid: rows of equal height, as large as fits (Mission Control's math), a title under each ----
         readonly property int pad: 20
         readonly property int gap: 16
-        readonly property int labelH: 36
+        readonly property int labelH: 40
         property var slots: ({})
         function layout() {
             const out = {};
@@ -195,7 +194,7 @@ Variants {
                     width: slot.w
                     height: slot.h + win.labelH
                     z: hover.containsMouse ? 1 : 0
-                    opacity: card.hoveredIndex >= 0 && card.hoveredIndex !== thumb.index ? 0.84 : 1
+                    opacity: card.hoveredIndex >= 0 && card.hoveredIndex !== thumb.index ? 0.68 : 1
                     Behavior on opacity { Fade {} }
 
                     Appear {
@@ -223,7 +222,7 @@ Variants {
                         height: thumb.slot.h
                         radius: Motion.shapeLarge + (Motion.shapeExtraLarge - Motion.shapeLarge) * lift.value
                         color: Colors.surface_container_highest
-                        scale: 1 + 0.04 * lift.value
+                        scale: 1 + 0.03 * lift.value
 
                         ScreencopyView {
                             id: view
@@ -250,31 +249,55 @@ Variants {
                         }
                     }
 
+                    // Match Mission Control's morphing ShapeBadge + primary_container title pill
                     Row {
-                        id: label
-                        x: 4
+                        id: labelRow
+                        anchors.horizontalCenter: parent.horizontalCenter
                         anchors.top: frame.bottom
                         anchors.topMargin: 8
-                        width: parent.width - 8
-                        spacing: 8
-                        Image {
-                            id: labelIcon
+                        spacing: 6
+
+                        ShapeBadge {
+                            id: labelBadge
+                            width: 28
+                            height: 28
                             anchors.verticalCenter: parent.verticalCenter
-                            width: 20
-                            height: 20
-                            sourceSize: Qt.size(40, 40)
-                            source: thumb.modelData.icon || ""
-                            smooth: true
+                            shapeRest: "circle"
+                            shapeActive: "cookie9"
+                            active: hover.containsMouse
+                            calmRest: false
+                            hovered: hover.containsMouse
+                            color: hover.containsMouse ? Colors.primary_container : Colors.surface_container_high
+
+                            Image {
+                                anchors.centerIn: parent
+                                width: 16
+                                height: 16
+                                sourceSize: Qt.size(32, 32)
+                                source: thumb.modelData.icon || ""
+                                smooth: true
+                            }
                         }
-                        StyledText {
+
+                        Rectangle {
                             anchors.verticalCenter: parent.verticalCenter
-                            width: Math.min(implicitWidth, label.width - labelIcon.width - label.spacing)
-                            role: "labelLarge"
-                            emphasized: true
-                            elide: Text.ElideRight
-                            color: hover.containsMouse ? Colors.primary : Colors.on_surface
+                            height: 28
+                            width: Math.min(titleTxt.implicitWidth + 20, Math.max(48, thumb.width - labelBadge.width - labelRow.spacing))
+                            radius: Motion.shapeFull
+                            color: hover.containsMouse ? Colors.primary_container : Colors.surface_container_high
                             Behavior on color { ColorFade {} }
-                            text: thumb.modelData.title
+
+                            StyledText {
+                                id: titleTxt
+                                anchors.centerIn: parent
+                                width: Math.min(implicitWidth, parent.width - 20)
+                                role: "labelLarge"
+                                emphasized: true
+                                elide: Text.ElideRight
+                                color: hover.containsMouse ? Colors.on_primary_container : Colors.on_surface
+                                Behavior on color { ColorFade {} }
+                                text: thumb.modelData.title
+                            }
                         }
                     }
 
@@ -291,6 +314,18 @@ Variants {
                         onClicked: Desktop.assistPick(thumb.modelData.addr)
                     }
                 }
+            }
+
+            IconButton {
+                anchors.top: parent.top
+                anchors.right: parent.right
+                anchors.margins: 10
+                z: 5
+                size: "xs"
+                style: "tonal"
+                icon: "close"
+                onClicked: Desktop.closeAssist()
+                Tooltip { text: "Dismiss"; keys: "Esc"; below: true }
             }
         }
     }

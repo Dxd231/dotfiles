@@ -33,6 +33,24 @@ Singleton {
     property var prefs: ({ sort: "name", desc: false, hidden: false, foldersFirst: true, preview: false, views: {} })
     property bool _loaded: false
 
+    // unmount a disc image mounted from Finder (mountimage.sh --eject) and drop it from the sidebar; `done(ok)`
+    function eject(path, done) {
+        _ejecting = path;
+        ejector.command = [Quickshell.shellDir.replace(/\/+$/, "") + "/mountimage.sh", "--eject", path];
+        ejector.done = done || null;
+        ejector.running = true;
+    }
+    property string _ejecting: ""
+    Process {
+        id: ejector
+        property var done: null
+        onExited: code => {
+            places._ejecting = "";
+            places.refresh();
+            if (done)
+                done(code === 0);
+        }
+    }
     function refresh() {
         Fs.request({ op: "places" }, r => {
             if (r.error)

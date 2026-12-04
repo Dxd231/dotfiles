@@ -251,9 +251,34 @@ def add_interlude_dots(lines, min_gap=5.0):
 
     return result
 
+def _lyricsfile_yaml(raw, title, artist):
+    """LRCLIB's lyricsfile is YAML; a line may carry `words:` (per-word timings, themselves
+    `- text:` entries), which a plain split would turn into extra lines."""
+    import yaml
+    doc = yaml.safe_load(raw) or {}
+    lines = []
+    for ln in doc.get("lines") or []:
+        if not isinstance(ln, dict) or ln.get("start_ms") is None:
+            continue
+        text = clean_lrc_line(str(ln.get("text") or "").strip())
+        s_ms = int(ln["start_ms"])
+        if not text or is_credit_or_meta(text, title=title, artist=artist, time=s_ms / 1000.0):
+            continue
+        item = {"time": round(s_ms / 1000.0, 2), "text": text}
+        e_ms = ln.get("end_ms")
+        if e_ms and int(e_ms) > s_ms:
+            item["endTime"] = round(int(e_ms) / 1000.0, 2)
+        lines.append(item)
+    return check_header(usable(drop_translations(lines)), title) or []
+
+
 def parse_lrclib_lyricsfile(raw, title="", artist=""):
     if not raw:
         return []
+    try:
+        return _lyricsfile_yaml(raw, title, artist)
+    except Exception:
+        pass
     lines = []
     blocks = raw.split("- text:")
     for b in blocks:
@@ -263,7 +288,7 @@ def parse_lrclib_lyricsfile(raw, title="", artist=""):
         if not m_start:
             continue
         text_part = b[:m_start.start()].strip()
-        text = re.sub(r"^['\"]|['\"]$", "", text_part).strip()
+        text = re.sub(r"^['\"]|['\"]$", "", text_part.split("\n")[0].strip()).strip()
         text = clean_lrc_line(text)
         s_ms = int(m_start.group(1))
         if not text or is_credit_or_meta(text, title=title, artist=artist, time=s_ms / 1000.0):
@@ -462,6 +487,76 @@ def fetch_kugou(title, artist, duration=0):
 
     return None
 
+def fetch_ytmusic(video_id, title, artist):
+    """YouTube Music's own lyrics for the exact song playing (Musixmatch/LyricFind, often synced):
+    no title matching needed, so it covers songs whose titles the other sources don't know."""
+    if not video_id:
+        return None
+    try:
+        from ytmusicapi import YTMusic
+        yt = YTMusic()
+        browse = (yt.get_watch_playlist(videoId=video_id, limit=1) or {}).get("lyrics")
+        if not browse:
+            return None
+        res = yt.get_lyrics(browse, timestamps=True) or {}
+    except Exception:
+        FAILED.add("YT Music")
+        return None
+    raw = res.get("lyrics")
+    lines = []
+    if isinstance(raw, list):
+        for ln in raw:
+            text = clean_lrc_line(getattr(ln, "text", "") or "")
+            t = round((getattr(ln, "start_time", 0) or 0) / 1000.0, 2)
+            if not text or is_credit_or_meta(text, title=title, artist=artist, time=t):
+                continue
+            item = {"time": t, "text": text}
+            end = getattr(ln, "end_time", None)
+            if end and end / 1000.0 > t:
+                item["endTime"] = round(end / 1000.0, 2)
+            lines.append(item)
+        lines = check_header(usable(drop_translations(lines)), title)
+        return {"source": "YT Music", "synced": True, "lines": lines} if len(lines) >= 3 else None
+    if isinstance(raw, str):
+        lines = usable([{"time": -1, "text": l.strip()} for l in raw.splitlines()
+                        if l.strip() and not is_credit_or_meta(l.strip(), title=title, artist=artist)])
+        return {"source": "YT Music", "synced": False, "lines": lines} if len(lines) >= 3 else None
+    return None
+
+
+# video-style titles (YouTube uploads): 【...】/[...] tags, "(Official Music Video)", "Artist - Song"
+_TAG_RE = re.compile(r"[【\[［〔].*?[】\]］〕]|[\(（](?:[^)）]*?(?:official|music video|mv|pv|lyrics?|audio|video|full|ver\.?|version|hd|4k|cover|歌ってみた|公式)[^)）]*)[\)）]", re.I)
+_SPLIT_RE = re.compile(r"\s+[-–—/／|｜]\s+")
+
+
+def title_variants(title, artist):
+    """(title, artist) pairs to try when a video-style title found nothing: the title without its
+    tags, and an "A - B" title split into artist and song (either way round)."""
+    out = []
+    clean = re.sub(r"\s{2,}", " ", _TAG_RE.sub(" ", title)).strip(" -–—~～")
+    clean = re.sub(r"\s*(?:feat\.?|ft\.?)\s.*$", "", clean, flags=re.I).strip()
+    clean = re.sub(r"\s*(?:official\s+)?(?:music\s+video|lyric\s+video|video|mv|pv|audio)\s*$", "", clean, flags=re.I).strip()
+    # Artist「Song」: the quoted part is the song
+    q = re.search(r"^(.*?)\s*[「『](.+?)[」』]", clean)
+    if q:
+        out.append((q.group(2).strip(), q.group(1).strip() or artist))
+    if clean and clean != title:
+        out.append((clean, artist))
+    parts = [] if q else [p.strip() for p in _SPLIT_RE.split(clean or title, maxsplit=1) if p.strip()]
+    if len(parts) == 2:
+        a, b = parts
+        if match_artist(artist, a) or not match_artist(artist, b):
+            out.append((b, a))
+        if match_artist(artist, b):
+            out.append((a, b))
+    seen, uniq = {(title, artist)}, []
+    for v in out:
+        if v not in seen and v[0]:
+            seen.add(v)
+            uniq.append(v)
+    return uniq[:3]
+
+
 def main():
     if len(sys.argv) < 3:
         print(json.dumps({"success": False, "message": "Usage: fetch_lyrics.py <title> <artist> [album] [duration]"}))
@@ -474,6 +569,7 @@ def main():
         duration = float(sys.argv[4]) if len(sys.argv) > 4 and sys.argv[4] else 0
     except (ValueError, TypeError):
         duration = 0
+    video_id = sys.argv[5] if len(sys.argv) > 5 else ""
 
     TRACK_CONTEXT["japanese"] = bool(KANA_RE.search(f"{title} {artist} {album}"))
 
@@ -496,11 +592,19 @@ def main():
     is_cjk = bool(re.search(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff]", f"{title} {artist}"))
     order = [fetch_netease, fetch_kugou, fetch_lrclib] if is_cjk else [fetch_lrclib, fetch_netease, fetch_kugou]
 
-    def run(fetcher):
+    # a YT Music song: its own lyrics come first (they are for this exact recording)
+    if video_id:
+        order = [fetch_ytmusic] + order
+
+    def run(fetcher, t=None, a=None):
+        t = t or title
+        a = a or artist
         try:
+            if fetcher == fetch_ytmusic:
+                return fetcher(video_id, t, a)
             if fetcher == fetch_lrclib:
-                return fetcher(title, artist, album=album, duration=duration)
-            return fetcher(title, artist, duration=duration)
+                return fetcher(t, a, album=album, duration=duration)
+            return fetcher(t, a, duration=duration)
         except Exception:
             return None
 
@@ -508,6 +612,16 @@ def main():
     # (NetEase often blanks out English lines that Kugou/LRCLIB have).
     with concurrent.futures.ThreadPoolExecutor(max_workers=len(order)) as pool:
         results = list(pool.map(run, order))
+
+    # Nothing found for a video-style title ("【MV】Artist - Song (Official Video)", uploaded by a
+    # channel rather than the artist): try it cleaned up, and split into artist and song.
+    if not any(r and r.get("lines") for r in results):
+        title_srcs = [f for f in order if f != fetch_ytmusic]
+        for vt, va in title_variants(title, artist):
+            with concurrent.futures.ThreadPoolExecutor(max_workers=len(title_srcs)) as pool:
+                results = list(pool.map(lambda f: run(f, vt, va), title_srcs))
+            if any(r and r.get("lines") for r in results):
+                break
 
     # Nothing matched by title. A romanised title on a Japanese track can't be compared with the
     # kanji one a source lists, so try again with the artist and a tight duration as the evidence.
@@ -553,7 +667,7 @@ def main():
         }
         # a source ranked above the chosen one failed (timeout, 5xx): remember the result for a few
         # minutes only, so a later run can find the better one
-        names = {fetch_netease: "NetEase", fetch_kugou: "Kugou", fetch_lrclib: "LRCLIB"}
+        names = {fetch_ytmusic: "YT Music", fetch_netease: "NetEase", fetch_kugou: "Kugou", fetch_lrclib: "LRCLIB"}
         ranked = [names[f] for f in order]
         chosen = ranked.index(out["source"]) if out["source"] in ranked else len(ranked)
         if any(n in FAILED for n in ranked[:chosen]):

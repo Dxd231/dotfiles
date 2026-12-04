@@ -267,11 +267,15 @@ Item {
                     anchors.horizontalCenter: parent.horizontalCenter
                     width: 96
                     height: 96
-                    LoadingIndicator {
-                        anchors.centerIn: parent
-                        running: gl.launchUp
-                        scale: 2
-                        color: TvState.accent
+                    WavyRing {
+                        anchors.fill: parent
+                        thickness: 8
+                        amplitude: 3.5
+                        waves: 0
+                        indeterminate: true
+                        waving: gl.launchUp
+                        activeColor: TvState.accent
+                        trackColor: TvState.accentContainer
                     }
                 }
                 Item { width: 1; height: 28 }

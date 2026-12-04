@@ -58,12 +58,11 @@ Item {
         color: Colors.surface_container_high
         contentColor: Colors.on_surface
         restRadius: 0
-        topLeftRadius: root.topRadius
-        topRightRadius: root.topRadius
+        SpringValue { id: topRadS; target: root.topRadius; stiffness: 380; ratio: 0.8; epsilon: 0.1 }
+        topLeftRadius: Math.max(0, topRadS.value)
+        topRightRadius: topLeftRadius
         bottomLeftRadius: 0
         bottomRightRadius: 0
-        Behavior on topLeftRadius { Spring { speed: "default" } }
-        Behavior on topRightRadius { Spring { speed: "default" } }
         opacity: 1 - root.swipeProgress
         transform: Translate { x: root.swipeOffset }
         onClicked: mouse => {
@@ -135,9 +134,9 @@ Item {
                     checked: root.menuOpen
                     opacity: (root.hovered || root.menuOpen) ? 1 : 0
                     enabled: opacity > 0.1
-                    scale: (root.hovered || root.menuOpen) ? 1 : 0.85
+                    SpringValue { id: moreS; target: (root.hovered || root.menuOpen) ? 1 : 0.85; stiffness: 800; ratio: 0.6; epsilon: 0.002 }
+                    scale: moreS.value
                     Behavior on opacity { Fade { speed: "fast" } }
-                    Behavior on scale { Spring { speed: "fast" } }
                     onClicked: root.menuOpen = !root.menuOpen
                     Tooltip { text: "More actions" }
                 }
@@ -145,9 +144,9 @@ Item {
                 // expand pill: 22 high, at least 30 wide, 6 / 6 padding, count before the chevron
                 Item {
                     anchors.verticalCenter: parent.verticalCenter
-                    width: Math.max(30, pillRow.implicitWidth + 12)
+                    SpringValue { id: pillW; target: Math.max(30, pillRow.implicitWidth + 12); stiffness: 800; ratio: 0.6; epsilon: 0.1 }
+                    width: pillW.value
                     height: 22
-                    Behavior on width { Spring { speed: "fast" } }
 
                     Clickable {
                         anchors.fill: parent
@@ -178,8 +177,8 @@ Item {
                                 name: "expand_more"
                                 size: 16
                                 color: Colors.on_surface
-                                rotation: root.expanded ? 180 : 0
-                                Behavior on rotation { Spring {} }
+                                SpringValue { id: chevRot; target: root.expanded ? 180 : 0; stiffness: 800; ratio: 0.6; epsilon: 0.1 }
+                                rotation: chevRot.value
                             }
                         }
                     }
@@ -197,9 +196,9 @@ Item {
                     style: "standard"
                     opacity: (root.hovered || root.menuOpen) ? 1 : 0
                     enabled: opacity > 0.1
-                    scale: (root.hovered || root.menuOpen) ? 1 : 0.85
+                    SpringValue { id: closeS; target: (root.hovered || root.menuOpen) ? 1 : 0.85; stiffness: 800; ratio: 0.6; epsilon: 0.002 }
+                    scale: closeS.value
                     Behavior on opacity { Fade { speed: "fast" } }
-                    Behavior on scale { Spring { speed: "fast" } }
                     onClicked: root.dismissed()
                     Tooltip { text: "Dismiss group" }
                 }

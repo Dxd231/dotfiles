@@ -193,11 +193,13 @@ Singleton {
         return spec.target === "region" ? "Region" : "Screen";
     }
     function _ocrBusy() { return Ocr.phase === "selecting" || Ocr.phase === "capturing"; }
+    // screen annotate owns the screen while it is open (quick shots still work: they show the drawings)
+    function _annotateUp() { return Annotate.mode !== ""; }
 
     // ---- entry points ----
     // the overlay, defaulting to photo mode (or the mode given) and the remembered target (or the one given)
     function open(m, t) {
-        if (busy || snap.running || _ocrBusy())
+        if (busy || snap.running || _ocrBusy() || _annotateUp())
             return;
         const em = m === "video" ? "video" : "photo";
         if (em === "video" && (recording || starting)) {
@@ -213,7 +215,7 @@ Singleton {
     // the portal's screen-share picker: the same overlay, choosing what to share instead of what to shoot.
     // The choice is written to `out` as JSON for Picker/run.sh: { kind: screen | window | region | cancel | busy, ... }
     function share(out) {
-        if (busy || snap.running || _ocrBusy()) {
+        if (busy || snap.running || _ocrBusy() || _annotateUp()) {
             _shareWrite(out, { kind: "busy" });
             return;
         }
@@ -297,7 +299,7 @@ Singleton {
         // the monitor is the focused one; before Hyprland has reported any focus (a fresh shell) ask hyprctl
         snap.command = ["sh", "-c",
             'h="$3"; m="$1"; [ -n "$m" ] || m=$("$h" monitors -j | python3 -c "import json,sys; ms=json.load(sys.stdin); print(next((x[\'name\'] for x in ms if x[\'focused\']), ms[0][\'name\']))"); ' +
-            'grim -o "$m" "$2" || { echo FAIL; exit 1; }; [ -z "$4" ] || grim -c -o "$m" "$4"; "$h" clients -j; echo @@@; "$h" workspaces -j; echo @@@; "$h" monitors -j; echo @@@; awww query 2>/dev/null; echo @@@; "$h" getoption decoration:rounding -j; echo "@@@$m"',
+            'grim -o "$m" "$2" || { echo FAIL; exit 1; }; [ -z "$4" ] || grim -c -o "$m" "$4"; "$h" clients -j; echo @@@; "$h" workspaces -j; echo @@@; "$h" monitors -j; echo @@@; cat \"${XDG_RUNTIME_DIR:-/tmp}/qs-wallpaper/shown\" 2>/dev/null || awww query 2>/dev/null; echo @@@; "$h" getoption decoration:rounding -j; echo "@@@$m"',
             "sh", name, frozen, hyprctl, frozenPointer];
         snap.running = true;
     }
@@ -340,10 +342,11 @@ Singleton {
             } catch (e) {
                 rounding = 18;
             }
-            // the wallpaper of this monitor, else the first one listed
+            // the wallpaper of this monitor, else the first one listed: "<monitor>\t<path>" lines from the wallpaper
+            // daemon's shown file, or awww's "… <monitor>: … image: <path>" when it has handed over to awww
             const lines = (parts[3] || "").split("\n");
-            const mine = lines.find(l => l.indexOf(": " + usedMonitor + ":") >= 0) || lines[0] || "";
-            const m = /image:\s*(\S.*)$/.exec(mine);
+            const mine = lines.find(l => l.indexOf(usedMonitor + "\t") === 0 || l.indexOf(": " + usedMonitor + ":") >= 0) || lines[0] || "";
+            const m = /(?:image:\s*|\t)(\S.*)$/.exec(mine);
             wallpaper = m ? m[1].trim() : "";
         } catch (e) {
             phase = "idle";
@@ -1432,8 +1435,15 @@ Singleton {
             Paths.showInFiles(last.path);
     }
     function editLast() {
-        if (last && last.kind === "photo")
+        if (!last || last.kind !== "photo" || !last.path)
+            return;
+        // satty until the annotate UI exists
+        if (!Annotate.uiReady) {
             Quickshell.execDetached(["satty", "--filename", last.path, "--output-filename", last.path, "--early-exit", "--copy-command", "wl-copy"]);
+            return;
+        }
+        cardShown = false;
+        Annotate.openMarkup(last.path);
     }
     // the file goes to a holding folder for a day; Undo puts that very one back, whatever was captured since
     function deleteLast() {

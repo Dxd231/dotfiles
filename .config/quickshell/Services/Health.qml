@@ -34,6 +34,8 @@ Singleton {
         { id: "soloist", label: "Spotify (Soloist)", ok: Soloist.connected && Soloist.loggedIn, idle: !Soloist.connected, detail: Soloist.connected ? (Soloist.loggedIn ? "Signed in" : "Not signed in") : "Soloist is not running" },
         { id: "spotify", label: "Spotify (Web API)", ok: Spotify.status === "ready", idle: Spotify.authState !== "signed_in",
           detail: Spotify.status === "ready" ? "Signed in" : Spotify.status === "offline" ? "Spotify is unreachable" : Spotify.authState === "unknown" ? "Not started until the Spotify view opens" : "Not signed in" },
+        { id: "ytmusic", label: "YouTube Music", ok: YtMusic.status === "ready", idle: YtMusic.authState === "unknown",
+          detail: YtMusic.status === "ready" ? ("Signed in" + (YtMusic.userName ? " (" + YtMusic.userName + ")" : "")) : YtMusic.authState === "unknown" ? "Not started until the Music view opens" : YtMusic.authState === "offline" ? "Can't reach YouTube Music" : "Signed out (sign in via LibreWolf)" },
         { id: "weather", label: "Weather", ok: Weather.status === "ok", idle: false,
           detail: !Weather.ready ? (Weather.error !== "" ? Weather.error : "No forecast yet")
                 : Weather.accuracyLabel + (Weather.placeName ? " · " + Weather.placeName : "") + " · updated " + Weather.ageMin + " min ago"

@@ -7,6 +7,10 @@
 //! name gets " 2", " 3" …. Extract: into a hidden folder beside the archive first; an archive with a single
 //! top-level item gives that item (no folder inside a folder), any other gives a folder named like the
 //! archive, and an existing name is never overwritten.
+//!
+//! A single compressed file ("notes.txt.gz", not a tarball) isn't an archive to bsdtar: it is piped through its
+//! decompressor (gzip/xz/bzip2/zstd/lz4 -dc) into a hidden ".<name>.part" beside it, counted in percent of the
+//! compressed bytes read, and renamed to the name without the extension ("notes.txt", or "notes 2.txt").
 
 use std::fs;
 use std::io::{BufRead, BufReader};
@@ -45,6 +49,103 @@ pub fn stem(name: &str) -> String {
         Some(i) if i > 0 => name[..i].to_string(),
         _ => name.to_string(),
     }
+}
+
+/// The decompressor of a single compressed file, by its extension; None for archives (tar.* included)
+pub fn single_tool(name: &str) -> Option<&'static str> {
+    let lower = name.to_lowercase();
+    let ext = lower.rsplit_once('.').map(|(_, e)| e)?;
+    let base = &lower[..lower.len() - ext.len() - 1];
+    if base.is_empty() || base.ends_with(".tar") {
+        return None;
+    }
+    match ext {
+        "gz" | "z" => Some("gzip"),
+        "xz" | "lzma" => Some("xz"),
+        "bz2" => Some("bzip2"),
+        "zst" => Some("zstd"),
+        "lz4" => Some("lz4"),
+        _ => None,
+    }
+}
+
+/// "notes.txt.gz" → ("notes", "txt"); "notes.gz" → ("notes", "")
+fn single_target(name: &str) -> (String, String) {
+    let inner = name.rsplit_once('.').map(|(b, _)| b).unwrap_or(name);
+    match inner.rsplit_once('.') {
+        Some((b, e)) if !b.is_empty() => (b.to_string(), e.to_string()),
+        _ => (inner.to_string(), String::new()),
+    }
+}
+
+/// Pipe `a` through `tool -dc` into `out`, progress in percent of the bytes fed in; killed on a cancel.
+fn run_single(tool: &str, a: &Path, out: &Path, run: &mut Run) -> Result<bool, String> {
+    use std::io::{Read, Write};
+    use std::sync::atomic::AtomicU64;
+    use std::sync::Arc;
+    let size = fs::metadata(a).map(|m| m.len()).unwrap_or(0).max(1);
+    let mut src = fs::File::open(a).map_err(|e| e.to_string())?;
+    let dst = fs::File::create(out).map_err(|e| e.to_string())?;
+    let mut child = Command::new(tool)
+        .args(["-dc"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::from(dst))
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("{tool} is not installed ({e})"))?;
+    let mut sink = child.stdin.take().unwrap();
+    let fed = Arc::new(AtomicU64::new(0));
+    let fed2 = fed.clone();
+    // feeding stops on its own when the child dies (broken pipe)
+    let mut feeder = Some(std::thread::spawn(move || {
+        let mut buf = vec![0u8; 256 * 1024];
+        loop {
+            match src.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if sink.write_all(&buf[..n]).is_err() {
+                        break;
+                    }
+                    fed2.fetch_add(n as u64, Ordering::Relaxed);
+                }
+            }
+        }
+    }));
+    let mut err = child.stderr.take().unwrap();
+    let mut errs = Some(std::thread::spawn(move || {
+        let mut s = String::new();
+        let _ = err.read_to_string(&mut s);
+        s
+    }));
+    let finished = loop {
+        if run.ctl.cancel.load(Ordering::SeqCst) {
+            let _ = child.kill();
+            let _ = child.wait();
+            break false;
+        }
+        match child.try_wait() {
+            Ok(Some(st)) => {
+                feeder.take().map(|f| f.join());
+                let msg = errs.take().map(|e| e.join().unwrap_or_default()).unwrap_or_default();
+                if !st.success() {
+                    let last = msg.lines().filter(|l| !l.trim().is_empty()).last().unwrap_or("").to_string();
+                    let last = last.split_once(": ").map(|(_, r)| r.to_string()).unwrap_or(last);
+                    return Err(if last.trim().is_empty() { "the file could not be read".into() } else { last.trim().to_string() });
+                }
+                break true;
+            }
+            Ok(None) => {}
+            Err(e) => return Err(e.to_string()),
+        }
+        if run.last.elapsed() >= Duration::from_millis(100) {
+            run.emit((fed.load(Ordering::Relaxed) * 100 / size) as usize);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    feeder.take().map(|f| f.join());
+    errs.take().map(|e| e.join());
+    run.emit(run.count);
+    Ok(finished)
 }
 
 fn count_entries(p: &Path) -> usize {
@@ -186,6 +287,36 @@ pub fn extract(job: u64, archives: &[PathBuf], ctl: &Ctl, out: &Out) -> Value {
     for a in archives {
         let dir = a.parent().unwrap_or(Path::new("/")).to_path_buf();
         let name = name_of(a);
+        if let Some(tool) = single_tool(&name) {
+            let mut run = Run { job, out, ctl, count: 100, name: name.clone(), last: Instant::now() };
+            run.emit(0);
+            let tmp = free_name(&dir, &format!(".{name}"), "part");
+            match run_single(tool, a, &tmp, &mut run) {
+                Ok(true) => {
+                    let (b, e) = single_target(&name);
+                    let dest = free_name(&dir, &b, &e);
+                    match fs::rename(&tmp, &dest) {
+                        Ok(_) => done.push(json!({ "from": a.to_string_lossy(), "to": dest.to_string_lossy() })),
+                        Err(e) => {
+                            let _ = fs::remove_file(&tmp);
+                            error = Some(format!("\"{name}\": {e}"));
+                            break;
+                        }
+                    }
+                    continue;
+                }
+                Ok(false) => {
+                    let _ = fs::remove_file(&tmp);
+                    cancelled = true;
+                    break;
+                }
+                Err(e) => {
+                    let _ = fs::remove_file(&tmp);
+                    error = Some(format!("\"{name}\": {e}"));
+                    break;
+                }
+            }
+        }
         let mut run = Run { job, out, ctl, count: list_count(a), name: name.clone(), last: Instant::now() };
         run.emit(0);
         let tmp = free_name(&dir, &format!(".{name}"), "part");
@@ -259,6 +390,18 @@ pub fn complete(typed: &str, limit: usize) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn single_files() {
+        assert_eq!(single_tool("notes.txt.gz"), Some("gzip"));
+        assert_eq!(single_tool("a.tar.gz"), None);
+        assert_eq!(single_tool("A.TAR.XZ"), None);
+        assert_eq!(single_tool("dump.sql.zst"), Some("zstd"));
+        assert_eq!(single_tool("x.zip"), None);
+        assert_eq!(single_tool(".gz"), None);
+        assert_eq!(single_target("notes.txt.gz"), ("notes".into(), "txt".into()));
+        assert_eq!(single_target("notes.gz"), ("notes".into(), "".into()));
+    }
 
     fn fixture(tag: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("qsf-{tag}-{}", std::process::id()));

@@ -41,10 +41,10 @@ Item {
     implicitWidth: ring ? 30 : 24
     implicitHeight: ring ? 30 : 24
 
-    property real _p: progress
-    property real _o: over
-    Behavior on _p { Spring { speed: "default" } }
-    Behavior on _o { Spring { speed: "default" } }
+    SpringValue { id: pSpring; target: gb.progress; stiffness: 380; ratio: 0.8; epsilon: 0.001 }
+    SpringValue { id: oSpring; target: gb.over; stiffness: 380; ratio: 0.8; epsilon: 0.001 }
+    readonly property real _p: pSpring.value
+    readonly property real _o: oSpring.value
 
     readonly property real _r: (width - thickness) / 2
 

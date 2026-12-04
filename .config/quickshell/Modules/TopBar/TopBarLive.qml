@@ -24,7 +24,7 @@ GapRow {
         checkable: false
         color: Desk.blocked ? Colors.error_container : Colors.tertiary_container
         contentColor: Desk.blocked ? Colors.on_error_container : Colors.on_tertiary_container
-        tip: Desk.blocked ? "Claude desk blocked · Click to unblock" : "Claude using desk · Click to block"
+        tip: Desk.blocked ? "Unblock desk" : "Block desk"
         tipKeys: "Super+Shift+Esc"
         forceTip: true
         onClicked: Desk.toggle()
@@ -60,12 +60,12 @@ GapRow {
                 shapeRest: "cookie9"
                 shapeActive: "boom"
                 active: Desk.blocked
-                color: Desk.blocked ? Colors.error : Colors.tertiary
+                color: Desk.blocked ? Colors.error : Qt.alpha(Colors.on_tertiary_container, 0.16)
                 Icon {
                     anchors.centerIn: parent
                     size: 15
                     filled: true
-                    color: Desk.blocked ? Colors.on_error : Colors.on_tertiary
+                    color: Desk.blocked ? Colors.on_error : Colors.on_tertiary_container
                     name: Desk.blocked ? "do_not_touch" : Desk.icon
                 }
             }
@@ -101,7 +101,7 @@ GapRow {
         color: Colors.error_container
         contentColor: Colors.on_error_container
         acceptedButtons: Qt.LeftButton | Qt.RightButton
-        tip: Capture.recPaused ? "Paused · Click stop · Right-click resume" : "Recording · Click stop · Right-click pause"
+        tip: Capture.recPaused ? "Recording paused" : "Stop recording"
         forceTip: true
         onClicked: mouse => {
             if (mouse.button === Qt.RightButton)
@@ -190,7 +190,7 @@ GapRow {
         color: Colors.tertiary_container
         contentColor: Colors.on_tertiary_container
         acceptedButtons: Qt.LeftButton | Qt.RightButton
-        tip: "Replay buffer · Click save · Right-click stop"
+        tip: "Save replay"
         forceTip: true
         onClicked: mouse => {
             if (mouse.button === Qt.RightButton)
@@ -224,12 +224,12 @@ GapRow {
                 shapeRest: "clover4"
                 shapeActive: "cookie9"
                 active: Capture.replaySaving
-                color: Colors.tertiary
+                color: Qt.alpha(Colors.on_tertiary_container, 0.16)
                 Icon {
                     anchors.centerIn: parent
                     size: 15
                     filled: true
-                    color: Colors.on_tertiary
+                    color: Colors.on_tertiary_container
                     name: Capture.replaySaving ? "save" : "history"
                 }
             }
@@ -245,35 +245,60 @@ GapRow {
     }
 
     // ---- Active Downloads (Live Update) ----
+    // moving downloads lead; once none move, paused/failed MDM ones keep it up (calm look, flat wave)
     TopBarPill {
         id: dlPill
-        readonly property bool on: Downloads.receiving
+        readonly property bool on: Downloads.active.length > 0
+        // downloading | failed | paused
+        readonly property string phase: Downloads.receiving ? "downloading"
+            : Downloads.active.some(a => a.state === "failed") ? "failed" : "paused"
+        readonly property bool stopped: dlPill.phase !== "downloading"
+        // the downloads the chip speaks for: the moving ones, else the stopped ones of its phase
+        readonly property var shown: Downloads.active.filter(a => dlPill.stopped ? a.state === dlPill.phase : (a.state === "downloading" || a.state === "queued"))
         readonly property real totalSpeed: {
             let s = 0;
-            for (const a of Downloads.active)
+            for (const a of dlPill.shown)
                 s += (a.speed || 0);
             return s;
         }
         readonly property real totalBytes: {
             let b = 0;
-            for (const a of Downloads.active)
+            for (const a of dlPill.shown)
                 b += (a.bytes || 0);
             return b;
         }
-        readonly property string primaryName: Downloads.active.length > 0 ? Downloads.active[0].name : ""
-        readonly property string statLabel: totalSpeed >= 1000
-            ? Downloads.bytesText(totalSpeed) + "/s"
-            : (totalBytes > 0 ? Downloads.bytesText(totalBytes) : "Downloading")
+        // 0..1 when every shown download says its total, -1 otherwise
+        readonly property real progress: {
+            let t = 0;
+            for (const a of dlPill.shown) {
+                if (!(a.total > 0))
+                    return -1;
+                t += a.total;
+            }
+            return t > 0 ? Math.max(0, Math.min(1, dlPill.totalBytes / t)) : -1;
+        }
+        readonly property string pct: dlPill.progress >= 0 ? Math.floor(dlPill.progress * 100) + "%" : ""
+        readonly property string primaryName: dlPill.shown.length > 0 ? dlPill.shown[0].name : ""
+        readonly property string statLabel: dlPill.phase === "failed" ? "Failed" + (dlPill.pct !== "" ? " · " + dlPill.pct : "")
+            : dlPill.phase === "paused" ? "Paused" + (dlPill.pct !== "" ? " · " + dlPill.pct : "")
+            : dlPill.totalSpeed >= 1000 ? Downloads.bytesText(dlPill.totalSpeed) + "/s"
+            : dlPill.pct !== "" ? dlPill.pct
+            : (dlPill.totalBytes > 0 ? Downloads.bytesText(dlPill.totalBytes) : "Downloading")
+        readonly property color accent: dlPill.phase === "failed" ? Colors.error : Colors.secondary
+        readonly property color accentInk: dlPill.phase === "failed" ? Colors.on_error : Colors.on_secondary
+        readonly property string shortName: primaryName.length > 26
+            ? primaryName.slice(0, 14) + "…" + primaryName.slice(-11)
+            : primaryName
 
         visible: implicitWidth > 0.5 || on
         checkable: false
-        color: Colors.secondary_container
-        contentColor: Colors.on_secondary_container
-        tip: Downloads.active.length > 1
-            ? Downloads.active.length + " downloads · " + primaryName + " · Click to open folder"
-            : (primaryName !== "" ? primaryName + " · Click to open folder" : "Downloading · Click to open folder")
+        color: phase === "failed" ? Colors.error_container : phase === "paused" ? Colors.surface_container_highest : Colors.secondary_container
+        contentColor: phase === "failed" ? Colors.on_error_container : phase === "paused" ? Colors.on_surface_variant : Colors.on_secondary_container
+        tip: shown.length > 1
+            ? shown.length + " " + (phase === "downloading" ? "downloads" : phase)
+            : (shortName !== "" ? shortName : "Downloading")
         forceTip: true
-        onClicked: Downloads.openFolder()
+        onClicked: Downloads.hasMdm ? Downloads.openMdm() : Downloads.openFolder()
 
         SpringValue {
             id: dlPresent
@@ -305,27 +330,29 @@ GapRow {
                 ownHover: false
                 shapeRest: "cookie9"
                 shapeActive: "flower"
-                active: dlPill.on
-                color: Colors.secondary
+                active: dlPill.on && !dlPill.stopped
+                color: dlPill.accent
                 Icon {
                     anchors.centerIn: parent
                     size: 15
                     filled: true
-                    color: Colors.on_secondary
-                    name: "download"
+                    color: dlPill.accentInk
+                    name: dlPill.phase === "failed" ? "error" : dlPill.phase === "paused" ? "pause" : "download"
                 }
             }
             WavyProgress {
                 anchors.verticalCenter: parent.verticalCenter
                 width: 38
                 thickness: 3.5
-                amplitude: 1.6
                 wavelength: 14
-                indeterminate: true
-                waving: dlPill.on
-                showStop: false
-                activeColor: Colors.secondary
-                trackColor: Qt.alpha(Colors.on_secondary_container, 0.22)
+                // flat once stopped (springs down inside WavyProgress)
+                amplitude: dlPill.stopped ? 0 : 1.6
+                indeterminate: dlPill.progress < 0 && !dlPill.stopped
+                waving: dlPill.on && !dlPill.stopped
+                value: Math.max(0, dlPill.progress)
+                showStop: dlPill.progress >= 0 || dlPill.stopped
+                activeColor: dlPill.accent
+                trackColor: Qt.alpha(dlPill.contentColor, 0.22)
             }
             RollingDigits {
                 anchors.verticalCenter: parent.verticalCenter
@@ -337,12 +364,12 @@ GapRow {
             }
             StyledText {
                 anchors.verticalCenter: parent.verticalCenter
-                visible: Downloads.active.length > 1
+                visible: dlPill.shown.length > 1
                 role: "labelMedium"
                 preset: "badge"
                 font.weight: Typography.weightBold
                 color: dlPill.contentColor
-                text: "×" + Downloads.active.length
+                text: "×" + dlPill.shown.length
             }
         }
     }
@@ -363,8 +390,8 @@ GapRow {
         color: Colors.tertiary_container
         contentColor: Colors.on_tertiary_container
         tip: receiving
-            ? "Receiving from " + sender + " · Click to open folder"
-            : "Incoming transfer from " + sender
+            ? "Receiving from " + sender
+            : "Incoming from " + sender
         forceTip: true
         onClicked: {
             if (lsPill.receiving)
@@ -402,12 +429,12 @@ GapRow {
                 shapeRest: "cookie9"
                 shapeActive: "flower"
                 active: lsPill.receiving
-                color: Colors.tertiary
+                color: Qt.alpha(Colors.on_tertiary_container, 0.16)
                 Icon {
                     anchors.centerIn: parent
                     size: 15
                     filled: true
-                    color: Colors.on_tertiary
+                    color: Colors.on_tertiary_container
                     name: "swap_horiz"
                 }
             }
@@ -421,7 +448,7 @@ GapRow {
                 waving: lsPill.on
                 value: lsPill.progress
                 showStop: false
-                activeColor: Colors.tertiary
+                activeColor: Colors.on_tertiary_container
                 trackColor: Qt.alpha(Colors.on_tertiary_container, 0.22)
             }
             SwapText {
@@ -445,7 +472,7 @@ GapRow {
         color: Colors.primary_container
         contentColor: Colors.on_primary_container
         acceptedButtons: Qt.LeftButton | Qt.RightButton
-        tip: Pomodoro.modeLabel + " · " + Pomodoro.label + " · Click details · Right-click pause"
+        tip: Pomodoro.modeLabel + " " + Pomodoro.label
         forceTip: true
         onClicked: mouse => {
             if (mouse.button === Qt.RightButton)
@@ -527,8 +554,8 @@ GapRow {
         color: Alarm.ringing ? Colors.error_container : Colors.tertiary_container
         contentColor: Alarm.ringing ? Colors.on_error_container : Colors.on_tertiary_container
         tip: Alarm.ringing
-            ? "Alarm ringing · Click to stop"
-            : "Alarm in " + Alarm.label + (Alarm.atLabel !== "" ? " (" + Alarm.atLabel + ")" : "") + " · Click details"
+            ? "Stop alarm"
+            : "Alarm in " + Alarm.label + (Alarm.atLabel !== "" ? " (" + Alarm.atLabel + ")" : "")
         forceTip: true
         onClicked: {
             if (Alarm.ringing)
@@ -568,7 +595,7 @@ GapRow {
                 shapeRest: "cookie9"
                 shapeActive: "boom"
                 active: Alarm.ringing
-                color: Alarm.ringing ? Colors.error : Colors.tertiary
+                color: Alarm.ringing ? Colors.error : Qt.alpha(Colors.on_tertiary_container, 0.16)
                 rotation: alarmLiveShake.value
                 Wiggle {
                     id: alarmLiveShake
@@ -580,7 +607,7 @@ GapRow {
                     anchors.centerIn: parent
                     size: 15
                     filled: true
-                    color: Alarm.ringing ? Colors.on_error : Colors.on_tertiary
+                    color: Alarm.ringing ? Colors.on_error : Colors.on_tertiary_container
                     name: Alarm.ringing ? "notifications_active" : "alarm"
                 }
             }
@@ -594,7 +621,7 @@ GapRow {
                 waving: alarmPill.on && !Alarm.ringing
                 value: 1 - Math.max(0, Math.min(1, Alarm.remaining / 300))
                 showStop: false
-                activeColor: Colors.tertiary
+                activeColor: Colors.on_tertiary_container
                 trackColor: Qt.alpha(Colors.on_tertiary_container, 0.22)
             }
             RollingDigits {

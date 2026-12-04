@@ -38,9 +38,13 @@ ShellRoot {
     function closeSet(set) {
         if (sets.indexOf(set) < 0)
             return;
+        if (sets.length === 1)
+            Sessions.commitClosed();
         sets = sets.filter(s => s !== set);
         if (focused === set)
             focused = null;
+        if (sets.length > 0)
+            Sessions.scheduleCapture();
         Qt.callLater(() => {
             Tabs.unregister(set);
             set.destroyTabs();
@@ -164,11 +168,18 @@ ShellRoot {
         // load the desktop entries and media tool capabilities now, so the first menu has them immediately
         DesktopEntries.applications;
         MediaTools.refreshCaps();
-        if (pickerOnly)
+        Sessions.attach(root);
+        if (pickerOnly) {
             lingerQuit.restart();
-        else
-            newWindow(Quickshell.env("QS_FILES_PATH"));
+        } else if (Quickshell.env("QS_FILES_RESTORE") === "1") {
+            Sessions.evaluateStartup(false, true);
+        } else {
+            const p = Quickshell.env("QS_FILES_PATH") || "";
+            newWindow(p);
+            Sessions.evaluateStartup(p === "", false);
+        }
     }
+    Component.onDestruction: Sessions.commitClosed()
 
     // open a folder (or a file's folder with it selected) in tab `t`, or in a new tab when `t` is null
     function show(t, path) {
@@ -201,6 +212,22 @@ ShellRoot {
         // a new window at a folder ("" = home)
         function newWindow(path: string): void {
             root.newWindow(path);
+        }
+        // Smart Session Restore: auto-restore last session (used by Hyprland Session.qml via run.sh --restore)
+        function restore(): void {
+            Sessions.evaluateStartup(false, true);
+        }
+        function sessions(): string {
+            return JSON.stringify({
+                bannerVisible: Sessions.bannerVisible,
+                banner: Sessions.bannerSession,
+                history: Sessions.history
+            });
+        }
+        function sessionHub(): void {
+            const content = root.contentOf(root.curSet);
+            if (content && content.toggleSessionHub)
+                content.toggleSessionHub();
         }
         // a file chooser request from files/portal.py: the request file to read, the result file to write
         function pick(request: string, result: string): void {
@@ -292,6 +319,16 @@ ShellRoot {
         }
         function extract(): void {
             root.curTab.extractSelected();
+        }
+        // an archive opened from elsewhere (run.sh --extract): show it in its folder and unpack it beside it,
+        // the result selected (Undo in the snackbar)
+        // disks changed (run.sh --mount mounted an image): read the sidebar's Locations again now, not in 30 s
+        function placesChanged(): void {
+            Places.refresh();
+        }
+        function extractFile(path: string): void {
+            root.show(root.curTab, path);
+            root.curTab.extract([path]);
         }
         function toolsCaps(): string {
             return JSON.stringify({ ready: MediaTools.ready, magick: MediaTools.hasMagick, ffmpeg: MediaTools.hasFfmpeg, rembg: MediaTools.hasRembg, rembgModels: MediaTools.rembgCached });

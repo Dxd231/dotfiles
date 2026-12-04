@@ -372,7 +372,6 @@ Item {
             visible: TvNotifs.items.length > 0
             Row { spacing: 6; KeyCap { text: "OK"; anchors.verticalCenter: parent.verticalCenter } StyledText { role: "labelMedium"; color: Colors.on_surface_variant; text: "Open"; anchors.verticalCenter: parent.verticalCenter } }
             Row { spacing: 6; KeyCap { text: "→"; anchors.verticalCenter: parent.verticalCenter } StyledText { role: "labelMedium"; color: Colors.on_surface_variant; text: "Dismiss"; anchors.verticalCenter: parent.verticalCenter } }
-            Row { spacing: 6; KeyCap { text: "Esc"; anchors.verticalCenter: parent.verticalCenter } StyledText { role: "labelMedium"; color: Colors.on_surface_variant; text: "Close"; anchors.verticalCenter: parent.verticalCenter } }
         }
     }
 }

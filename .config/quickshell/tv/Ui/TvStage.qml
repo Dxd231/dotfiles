@@ -447,6 +447,23 @@ Item {
                 return;
             TvState.openSearch("");
             break;
+        // Skip focused anime recommendation (For you row)
+        case Qt.Key_X:
+        case Qt.Key_Delete:
+            if (!event.isAutoRepeat && !TvState.page && TvState.nav && typeof TvState.nav.skipFocusedRec === "function"
+                && TvState.nav.skipFocusedRec()) {
+                TvState.playCue("back");
+                break;
+            }
+            return;
+        // Undo active toast action (e.g. skipped recommendation)
+        case Qt.Key_Z:
+            if (!event.isAutoRepeat && TvState.toast && typeof TvState.toast.onAction === "function"
+                && TvState.runToastAction()) {
+                TvState.playCue("select");
+                break;
+            }
+            return;
         default: return;
         }
         event.accepted = true;

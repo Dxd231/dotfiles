@@ -1,15 +1,23 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import qs
+import qs.Services
 
 // Ephemeral M3 Expressive milestone celebration burst: emits 5 small MaterialShape tokens
 // (sunny, cookie9, clover4, star4, flower) along graceful arcs driven by a single 100 Hz SpringValue.
 // Strictly CPU-gated (`visible: active`, auto-stops after `holdMs`): 0% CPU when idle.
+// Visibility-gated via `seen`: if triggered while obscured (e.g. fullscreen/TV/lock), defers both
+// the animation and the celebrate sound effect until `seen` becomes true again (within `deferMaxMs`).
 Item {
     id: root
 
     property bool active: false
     property bool _fading: false
+    property bool seen: true
+    property bool playSound: true
+    property int deferMaxMs: 600000
+    property int deferDelayMs: 250
+    property var _pending: null
     property real originX: width / 2
     property real originY: height / 2
     property real spreadX: 74
@@ -21,7 +29,7 @@ Item {
     visible: active
     clip: false
 
-    function burst(x, y) {
+    function _fire(x, y, wantSound) {
         if (typeof x === "number" && !isNaN(x))
             originX = x;
         if (typeof y === "number" && !isNaN(y))
@@ -34,6 +42,44 @@ Item {
         fadeS.target = 1;
         fadeTimer.restart();
         stopTimer.restart();
+        if (wantSound)
+            UiCues.play("celebrate");
+    }
+
+    function burst(x, y, sound) {
+        const wantSound = sound === undefined ? root.playSound : !!sound;
+        if (!root.seen) {
+            root._pending = { x: x, y: y, sound: wantSound, at: Date.now() };
+            return;
+        }
+        root._pending = null;
+        deferTimer.stop();
+        _fire(x, y, wantSound);
+    }
+
+    onSeenChanged: {
+        if (seen && _pending) {
+            if ((Date.now() - _pending.at) <= deferMaxMs)
+                deferTimer.restart();
+            else
+                _pending = null;
+        } else if (!seen) {
+            deferTimer.stop();
+        }
+    }
+
+    Timer {
+        id: deferTimer
+        interval: root.deferDelayMs
+        repeat: false
+        onTriggered: {
+            if (!root.seen || !root._pending)
+                return;
+            const p = root._pending;
+            root._pending = null;
+            if ((Date.now() - p.at) <= root.deferMaxMs)
+                root._fire(p.x, p.y, p.sound);
+        }
     }
 
     SpringValue {

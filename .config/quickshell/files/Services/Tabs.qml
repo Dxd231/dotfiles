@@ -25,5 +25,8 @@ Singleton {
                     s.push(p);
         return s;
     }
-    on_PathsChanged: Fs.watch(_paths)
+    on_PathsChanged: {
+        Fs.watch(_paths);
+        Sessions.scheduleCapture();
+    }
 }

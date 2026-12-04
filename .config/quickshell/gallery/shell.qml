@@ -33,7 +33,7 @@ ShellRoot {
     // QS_GALLERY_SHOT=<dir>: grab every tab to <dir>/<tab>.png and quit (headless checks)
     Timer {
         id: shot
-        property var tabs: ["shapes", "morph", "indicator", "masks", "fit", "toolbar"]
+        property var tabs: ["shapes", "morph", "indicator", "masks", "fit", "toolbar", "tooltips"]
         property int at: 0
         readonly property string dir: Quickshell.env("QS_GALLERY_SHOT") || ""
         running: dir !== ""
@@ -82,13 +82,13 @@ ShellRoot {
                     anchors.verticalCenter: parent.verticalCenter
                     spacing: 2
                     Repeater {
-                        model: [["shapes", "Shapes", "category"], ["morph", "Morph", "animation"], ["indicator", "Loading", "progress_activity"], ["masks", "Masks", "image"], ["fit", "Fit", "dashboard"], ["toolbar", "Toolbar", "toolbar"]]
+                        model: [["shapes", "Shapes", "category"], ["morph", "Morph", "animation"], ["indicator", "Loading", "progress_activity"], ["masks", "Masks", "image"], ["fit", "Fit", "dashboard"], ["toolbar", "Toolbar", "toolbar"], ["tooltips", "Tooltips", "tooltip"]]
                         ConnectedButton {
                             required property var modelData
                             required property int index
                             text: modelData[1]
                             icon: modelData[2]
-                            position: index === 0 ? "first" : index === 5 ? "last" : "middle"
+                            position: index === 0 ? "first" : index === 6 ? "last" : "middle"
                             selected: root.tab === modelData[0]
                             onClicked: root.tab = modelData[0]
                         }
@@ -130,7 +130,7 @@ ShellRoot {
                                 required property int index
                                 text: modelData + " px"
                                 showCheck: false
-                                position: index === 0 ? "first" : index === 5 ? "last" : "middle"
+                                position: index === 0 ? "first" : index === 3 ? "last" : "middle"
                                 selected: root.cellSize === modelData
                                 onClicked: root.cellSize = modelData
                             }
@@ -546,6 +546,15 @@ ShellRoot {
                 anchors.fill: parent
                 anchors.topMargin: 88
                 visible: root.tab === "toolbar"
+                Appear { shown: parent.visible }
+            }
+
+            // ---- Tooltips: the plain + rich tooltip pattern (Tooltip, RichTooltip) ----
+            TooltipsPage {
+                anchors.fill: parent
+                anchors.topMargin: 88
+                visible: root.tab === "tooltips"
+                pinned: shot.dir !== "" && visible
                 Appear { shown: parent.visible }
             }
         }

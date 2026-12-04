@@ -49,7 +49,7 @@ Item {
         Tooltip {
             below: true
             hovered: btn.hovered && !btn.checked
-            text: Power.rebootPending ? "Power · restart pending · right-click: quick actions" : "Power · right-click: quick actions"
+            text: Power.rebootPending ? "Restart pending" : "Power"
         }
 
         Icon {

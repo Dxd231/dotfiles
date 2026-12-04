@@ -29,12 +29,18 @@ Flickable {
             visible: !chips.tab.isVirtual
             ConnectedButton {
                 position: "first"
+                icon: "folder"
+                showCheck: false
+                iconFilled: selected
                 text: "This folder"
                 selected: chips.tab.scope === "folder"
                 onClicked: chips.tab.setScope("folder")
             }
             ConnectedButton {
                 position: "last"
+                icon: "home"
+                showCheck: false
+                iconFilled: selected
                 text: "Home"
                 selected: chips.tab.scope === "home"
                 onClicked: chips.tab.setScope("home")

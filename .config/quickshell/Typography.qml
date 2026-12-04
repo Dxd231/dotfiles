@@ -5,7 +5,7 @@ import QtQuick
 // androidx compose material3 TypeScaleTokens. Sizes/line heights in px (1dp = 1px at scale 1).
 // Google Sans Flex is the M3 Expressive typeface (variable: opsz follows the rendered size, ROND 0).
 // "classic" keeps the static Google Sans as a switchable fallback (`qs ipc call font toggle`).
-// M PLUS Rounded 1c ("Rounded Mplus 1c") is used for Japanese-heavy text (track titles, artists, lyrics).
+// Rounded-X Mgen+ 1c (~/.local/share/fonts/rounded-x-mgenplus) is used for Japanese-heavy text (track titles, artists, lyrics).
 QtObject {
     id: typography
 
@@ -18,7 +18,7 @@ QtObject {
     readonly property string familyBrand: family
     readonly property string familyNumbers: family
     readonly property string familyMono: "JetBrains Mono NF"
-    readonly property string familyJp: "Rounded Mplus 1c"
+    readonly property string familyJp: "Rounded-X Mgen+ 1c"
 
     readonly property int weightRegular: boldText ? 500 : 400
     readonly property int weightMedium: boldText ? 700 : 500
@@ -123,8 +123,10 @@ QtObject {
         if (ov.wght !== undefined && ov.wght > 0) wght = ov.wght;
         if (ov.slnt !== undefined && ov.slnt !== 0) slnt = ov.slnt;
 
-        // Tactile state morph: continuous layout-safe GRAD + ROND lift.
-        const act = ov.activeT > 0 ? _clamp(ov.activeT, 0, 1) : 0;
+        // Tactile state morph: layout-safe GRAD + ROND lift, in quarter steps: every distinct axes set is a
+        // new font instance and a re-shape of the text, so a continuous lift built ~20 of them per row per
+        // selection change; five steps are cached after the first use and look the same in motion.
+        const act = ov.activeT > 0 ? Math.round(_clamp(ov.activeT, 0, 1) * 4) / 4 : 0;
         if (act > 0) {
             grad = _clamp(grad + act * 40, 0, 100);
             rond = _clamp(rond + act * 35, 0, 100);
@@ -156,22 +158,36 @@ QtObject {
         const et = _clamp(emphT, 0, 1);
         return s[2] + (s[4] - s[2]) * et;
     }
-    // M PLUS Rounded 1c ("Rounded Mplus 1c", static: Thin..Black, no grade) is merged into Google Sans Flex
-    // via ~/.config/fontconfig/fonts.conf. `fallbackWeight` maps the active variable-font `wght` (+ GRAD)
-    // onto Rounded Mplus 1c's clean static weights (Medium 500 / Bold 700). ExtraBold (800) and Black (900)
-    // lack FT_STYLE_FLAG_BOLD in their TTF headers, which makes Qt apply synthetic embolden on fallback.
-    function fallbackWeight(role, emphT, preset, weightAxis) {
-        const p = preset && presets[preset] ? presets[preset] : null;
-        const r = roleExpressive[role] || roleExpressive.bodyMedium;
-        const et = _clamp(emphT, 0, 1);
-        const baseWght = weight(role, false, false) + 80;
-        const targetEmphWght = r[6] > 0 ? r[6] : (weight(role, true, false) + 60);
-        let wght = p ? p.wght : (baseWght + (targetEmphWght - baseWght) * et);
-        if (weightAxis !== undefined && weightAxis > 0)
-            wght = weightAxis;
-        if (wght >= 560)
+    // Rounded-X Mgen+ 1c (static: Thin..Black, no grade) is merged into Google Sans Flex via
+    // ~/.config/fontconfig/fonts.conf. Flex's glyphs follow the `wght`/`GRAD` axes, the Japanese ones take the
+    // static weight in font.weight, so `fallbackWeight(axes)` picks the Mgen+ weight whose stem matches Flex's.
+    // Measured 2026-11-30 ('l' stems at 300 px): Mgen+ 500 ≈ Flex wght 490, 700 ≈ 630, 800 ≈ 760, 900 ≈ 890;
+    // GRAD adds about half its value. Emphasized titles (wght 740-760) need Heavy, not Bold, or ASCII ?() in
+    // Japanese lines look heavier. Floor 500: JP Regular read thin (user, 2026-11-11). Heavy/Black carry the
+    // bold style flag, so Qt doesn't synthesize them.
+    function fallbackWeight(axes) {
+        const a = axes || ({});
+        const eq = (a.wght > 0 ? a.wght : 400) + 0.5 * (a.GRAD > 0 ? a.GRAD : 0);
+        if (eq >= 825)
+            return 900;
+        if (eq >= 695)
+            return 800;
+        if (eq >= 560)
             return 700;
         return 500;
+    }
+    // Text holding Japanese (`hasJp`, or `jp: true`) bends Flex to that Mgen+ step instead: the Flex `wght` that
+    // reads as heavy as it, with GRAD 0, so Latin, digits and ASCII ?() sit level with the kana. Matched by eye at
+    // 14 and 22 px (2026-11-30): equal stems were not enough, the kanji's thin dense strokes read lighter.
+    readonly property var _mgenFlexWght: ({ "500": 480, "700": 540, "800": 600, "900": 660 })
+    function hasJp(s) {
+        return /[\u3000-\u30ff\u3400-\u9fff\uf900-\ufaff\uff00-\uffef]/.test(s || "");
+    }
+    function jpAxes(axes) {
+        const out = Object.assign({}, axes || ({}));
+        out["wght"] = _mgenFlexWght[String(fallbackWeight(axes))];
+        out["GRAD"] = 0;
+        return out;
     }
     function weight(role, emphasized, jp) {
         const w = scale[role][emphasized ? 5 : 3];

@@ -69,9 +69,29 @@ pub fn mkdir(parent: &Path, name: &str) -> Result<PathBuf, String> {
     Ok(to)
 }
 
+/// A new empty file in `parent`: `name` (default "untitled.txt"), numbered when taken.
+pub fn mkfile(parent: &Path, name: &str) -> Result<PathBuf, String> {
+    if name.is_empty() || name == "." || name == ".." || name.contains('/') || name.contains('\0') {
+        return Err("That name can't be used".into());
+    }
+    let to = trash::free_name(&parent.join(name), "number");
+    fs::OpenOptions::new().write(true).create_new(true).open(&to).map_err(|e| e.to_string())?;
+    Ok(to)
+}
+
 pub fn devs(paths: &[PathBuf]) -> serde_json::Map<String, Value> {
     use std::os::unix::fs::MetadataExt;
     paths.iter().filter_map(|p| fs::metadata(p).ok().map(|m| (p.to_string_lossy().into_owned(), json!(m.dev().to_string())))).collect()
+}
+
+pub fn check_paths(paths: &[PathBuf]) -> serde_json::Map<String, Value> {
+    paths.iter().map(|p| {
+        let v = match fs::metadata(p) {
+            Ok(m) => json!({ "exists": true, "dir": m.is_dir() }),
+            Err(_) => json!({ "exists": false, "dir": false }),
+        };
+        (p.to_string_lossy().into_owned(), v)
+    }).collect()
 }
 
 pub fn handle(op: &str, req: &Value, st: &State) -> Result<Value, String> {
@@ -95,6 +115,7 @@ pub fn handle(op: &str, req: &Value, st: &State) -> Result<Value, String> {
                 None => json!({ "path": p.to_string_lossy(), "exists": false }),
             })
         }
+        "check_paths" => Ok(json!({ "results": check_paths(&paths_arg(req, "paths")) })),
         // the files opened lately (xbel + our own list in `state`), newest first
         "recents" => {
             let state = req.get("state").and_then(Value::as_str).filter(|p| p.starts_with('/')).map(PathBuf::from);
@@ -130,6 +151,10 @@ pub fn handle(op: &str, req: &Value, st: &State) -> Result<Value, String> {
         }
         "mkdir" => {
             let p = mkdir(&path_arg(req, "path")?, req.get("name").and_then(Value::as_str).unwrap_or("untitled folder"))?;
+            Ok(json!({ "path": p.to_string_lossy() }))
+        }
+        "mkfile" => {
+            let p = mkfile(&path_arg(req, "path")?, req.get("name").and_then(Value::as_str).unwrap_or("untitled.txt"))?;
             Ok(json!({ "path": p.to_string_lossy() }))
         }
         // to the trash; each item says where it went so undo can bring it back
@@ -285,7 +310,8 @@ pub fn handle(op: &str, req: &Value, st: &State) -> Result<Value, String> {
         "chmod_put" => Ok(crate::info::chmod_put(req.get("modes").and_then(Value::as_object).ok_or("missing modes")?)),
         "apps" => Ok(crate::info::apps(&paths_arg(req, "paths"))),
         "winrun" => crate::win::run(req, &st.out),
-        "runners" => crate::win::runners(),
+        "runners" => crate::win::runners(req),
+        "winrunner" => crate::win::set_runner(req),
         "shortcut" => crate::win::shortcut(req),
         "winkill" => crate::win::winkill(req),
         "pe_info" => crate::win::pe_info(&path_arg(req, "path")?),
@@ -382,6 +408,38 @@ mod tests {
         assert_eq!(m.len(), 2);
         // /proc is its own filesystem: the link reports where it leads
         assert_ne!(m[&d.join("a").to_string_lossy().into_owned()], m[&d.join("l").to_string_lossy().into_owned()]);
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn mkfile_rules() {
+        let d = std::env::temp_dir().join(format!("qsf-mkf-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        let a = mkfile(&d, "untitled.txt").unwrap();
+        assert_eq!(a, d.join("untitled.txt"));
+        assert!(a.is_file());
+        let b = mkfile(&d, "untitled.txt").unwrap();
+        assert_eq!(b, d.join("untitled 2.txt"));
+        assert!(b.is_file());
+        assert!(mkfile(&d, "a/b").is_err());
+        assert!(mkfile(&d, "..").is_err());
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn check_paths_rules() {
+        let d = std::env::temp_dir().join(format!("qsf-chk-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(d.join("sub")).unwrap();
+        fs::write(d.join("f.txt"), "hi").unwrap();
+        let sub = d.join("sub");
+        let file = d.join("f.txt");
+        let miss = d.join("nope");
+        let m = check_paths(&[sub.clone(), file.clone(), miss.clone()]);
+        assert_eq!(m[&sub.to_string_lossy().into_owned()], json!({ "exists": true, "dir": true }));
+        assert_eq!(m[&file.to_string_lossy().into_owned()], json!({ "exists": true, "dir": false }));
+        assert_eq!(m[&miss.to_string_lossy().into_owned()], json!({ "exists": false, "dir": false }));
         fs::remove_dir_all(&d).unwrap();
     }
 }

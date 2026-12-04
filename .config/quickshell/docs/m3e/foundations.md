@@ -133,7 +133,7 @@ Part of `docs/m3e/` (index: `README.md`).
   the other 29 desktop app templates with `[templates.quickshell]` disabled. [shell, 2026-11-28]
 - Contrast: text 4.5:1, icons and large text 3:1. [Android core app quality, via m3-catalog]
 - No decorative typefaces for body text. [M3] Emphasized type styles mark the key text (`emphasized: true`).
-  Fonts: Google Sans, Zen Maru Gothic for Japanese, bold type, no borders. [shell]
+  Fonts: Google Sans, Rounded-X Mgen+ 1c for Japanese (was Zen Maru, then M PLUS Rounded 1c; 2026-11-30), bold type, no borders. [shell]
 - Type scale = androidx `TypeScaleTokens` (androidx-main, checked 2026-11-09); `Typography.scale` matches it role
   for role. Weights: regular 400, medium 500, bold 700. Emphasized = 500 for display/headline/title-large/body,
   700 for title-medium/small and labels. Nothing in the scale is 900 (`Font.Black`). Baseline tracking was
@@ -145,11 +145,18 @@ Part of `docs/m3e/` (index: `README.md`).
 - Flex text also carries `GRAD 50` (`Typography.grade`): grade thickens strokes without widening glyphs, so
   layouts don't shift. Weight 400 alone read thin and soft on the dark palette through Qt's distance-field text
   (side-by-side render 2026-11-11, user agreed). Keep weights per the scale; tune `grade`, not weights. [shell]
-  `jp: true` text is Zen Maru Gothic and gets no grade. Mixed Latin/Japanese text (glosses) stays plain Flex:
-  `~/.config/fontconfig/fonts.conf` appends Zen Maru Gothic to Google Sans Flex / Google Sans, so Japanese glyphs
-  fall back to Zen Maru, not Noto Sans CJK (QML has no `font.families` list in Qt 6.12). [shell, 2026-11-11]
+  `jp: true` text is Rounded-X Mgen+ 1c (`Typography.familyJp`) and gets no grade. Mixed Latin/Japanese text (glosses) stays plain Flex:
+  `~/.config/fontconfig/fonts.conf` appends Rounded-X Mgen+ 1c to Google Sans Flex / Google Sans / Google Sans Code, so Japanese
+  glyphs fall back to it, not Noto Sans CJK (QML has no `font.families` list in Qt 6.12). [shell, 2026-11-11]
+  Fallback glyphs can't follow Flex's axes, so `StyledText` sets `font.weight` from `Typography.fallbackWeight(axes)`:
+  the Mgen+ static weight whose stems match Flex's `wght` + GRAD/2 (500 / 700 / Heavy 800 / Black 900; measured
+  stems 2026-11-30). Capping at Bold made ASCII `?()` look heavier than the kana in emphasized lines. [shell]
+  Text that is `jp` or holds kana/kanji/full-width forms (`Typography.hasJp`) goes further: Flex takes the `wght`
+  that reads as heavy as that Mgen+ step (500/700/800/900 → 480/540/600/660, matched by eye at 14 and 22 px;
+  equal stems still looked Latin-heavy) and GRAD 0 (`Typography.jpAxes`), so Latin, digits and ASCII punctuation
+  sit level with the kana. Pure Latin text keeps the role's own axes. [user, 2026-11-30]
 - `jp: true` text always takes the heavy weight mapping (regular → Medium, medium/bold → Bold) via
-  `Typography.weight(role, emphasized, jp)`: Zen Maru Regular at 400 read thin in the transcript. [user, 2026-11-11]
+  `Typography.weight(role, emphasized, jp)`: the JP Regular at 400 read thin in the transcript. [user, 2026-11-11]
 - Component roles (androidx-main tokens, checked 2026-11-09): chip labels (assist, filter, input, suggestion) and
   tonal buttons = labelLarge; tabs = titleSmall; horizontal nav-rail item = labelLarge, vertical nav-rail and nav bar
   = labelMedium; badge = labelSmall; small app bar title = titleLarge, its subtitle = labelMedium. [androidx tokens]
@@ -157,3 +164,24 @@ Part of `docs/m3e/` (index: `README.md`).
   messages"), and the most important item gets the strongest treatment. [M3 blog "Start building with M3 Expressive"]
   Emphasized everywhere flattens the hierarchy back out; keep baseline for chrome and emphasize the selected/active
   or the one key item. [secondary sources, consistent with the blog] A value and its unit share one style.
+
+### Cinematic & editorial typography (Google Sans Flex)
+
+M3 Expressive expands the 15-style baseline scale to **30 styles** (15 baseline + 15 emphasized; `androidx …/tokens/TypeScaleTokens.kt`, `mdc docs/theming/Typography.md`) and pairs it with **variable-font editorial treatments** to create distinct emotional moments rather than uniform utilitarian lists [M3 Typography / Applying type].
+
+- **Google Sans Flex 6-axis design space** (`Typography.qml`, `StyledText.qml`):
+  - `opsz` (`6..144`): auto-tracks rendered `pixelSize` so display headlines get sculpted proportions while small labels stay open and legible.
+  - `wdth` (`25..151`): expands hero/editorial titles (`116–132`) for magazine/poster presence, or condenses tracked eyebrows (`92`).
+  - `wght` (`1..1000`): drives bold visual anchor contrast (up to `950` on single-surface cinematic heroes; never `900+` on body or chrome).
+  - `ROND` (`0..100`): tunes personality from crisp editorial terminals (`16`) to warm playful rounds (`70–100`).
+  - `GRAD` (`0..100`): thickens ink density **without changing glyph advance widths**, enabling layout-safe hover/active emphasis and dark-theme optical balance (`Typography.grade = 65`).
+  - `slnt` (`-10..0`): subtle kinetic lean (`-6`) reserved for live/temporal indicators.
+- **Kinetic Mix pairing grammar** [shell, `Typography.presets` in `Typography.qml`]:
+  - **One hero voice per surface (`preset: "cinematic"`):** `wdth 132, wght 950, ROND 16, GRAD 100, tracking -0.6` — ultra-wide, crisp concert-poster punch for the single focal title (Now Playing track title, Detail page title).
+  - **Playful display (`preset: "hero"`):** `wdth 126, wght 860, ROND 70, GRAD 70, tracking -0.4` — bouncy Android 16 poster voice for lock/welcome/full-bleed showcase banners.
+  - **Editorial rhythm (`preset: "editorial"`):** `wdth 116, wght 820, ROND 45, GRAD 65, tracking -0.2` — warm, confident voice for page titles, section headers, artist links, and active synced lyrics.
+  - **Tracked kickers (`preset: "eyebrow"`):** `wdth 92, wght 800, ROND 40, GRAD 70, tracking +0.9` — condensed, crisp uppercase metadata (`SPOTIFY · ALBUM`, `PLAYLIST`, `TOP HIT`).
+  - **Live callouts (`preset: "live"`):** `wdth 106, wght 840, ROND 80, GRAD 90, slnt -6` — kinetic indicator for active/live temporal states.
+  - **Chrome & body stay baseline:** Never apply `cinematic` or `hero` to body paragraphs, list subtitles, or toolbar chrome — high contrast between expressive display and calm body is what makes editorial typography feel intentional.
+- **State-driven axis morphs:** Bind `StyledText { active: hovered || pressed }` for layout-safe tactile emphasis (`GRAD +40`, `ROND +35` animated on `Motion.expressiveDefaultEffects`). Use `RollingDigits` for numeric counters and scrubbers so digits roll instead of jittering.
+- **Japanese / CJK optical parity:** `StyledText` detects kana/kanji/full-width characters via `Typography.hasJp(text)` and automatically routes through `Typography.jpAxes()` + `Typography.fallbackWeight()`, so `Rounded-X Mgen+ 1c` and mixed Latin/digits sit optically level even when `preset: "cinematic"` or `"editorial"` is active.

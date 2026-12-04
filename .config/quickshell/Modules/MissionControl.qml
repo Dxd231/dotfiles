@@ -11,19 +11,18 @@ import qs.Components
 import qs.Services
 
 // Mission Control (SUPER+`): the current workspace's windows lift off their real spots and spread into a
-// grid of live pictures that don't overlap; the workspaces sit in a strip of pills along the top.
-// Click / Enter focuses a window, dragging one onto a workspace pill sends it there, a pill click switches
-// workspace, Esc or a click on empty space puts everything back. Hyprland only sends `mission toggle`.
-// App Exposé (the dock menu's "Show all windows", `mission app <class>`): one app's windows from every
-// workspace, each marked with its workspace; the strip gives way to a pill naming the app. Windows from
-// other workspaces fade in at their slots, since they have no spot on this screen to fly from.
-// Look: the wallpaper, blurred under a surface tint; the strip is one floating card whose fill glides to the
-// current workspace (and to a drop target); each card lifts on a `secondary` back plate that fades in when chosen,
-// wears its app icon on its bottom edge and its title under it, and offers a close button on hover.
+// grid of live pictures that don't overlap; workspaces sit in a floating strip along the top with a detached
+// rounded-square New Workspace FAB beside it (androidx HorizontalFloatingToolbarWithFabLayout).
+// Click / Enter focuses a window, dragging one onto a workspace tile (or the New Workspace FAB) sends it there,
+// a tile click switches workspace, Esc or a click on empty space puts everything back.
+// App Exposé (`mission app <class>` / SUPER+SHIFT+`): one app's windows from every workspace, each marked with
+// its workspace medallion; the top strip gives way to an app identity pill + detached All Workspaces FAB.
+// Bottom contextual FloatingToolbar (64 px, androidx FloatingToolbarTokens) holds icon-only actions with
+// tooltips (Move prev/next workspace, Close window, Dismiss) paired with a detached Focus FAB when a card is selected.
+// Look: blurred wallpaper under a surface tint; cards morph corners (16 → 32) and lift (level 1 → 3) on focus
+// while gently dimming unfocused siblings, with a morphing ShapeBadge app icon and a primary_container title pill.
 PanelWindow {
     id: win
-
-    required property var dock
 
     // ---- state ----
     // shown: the window is mapped; spread: the windows sit in the grid (false = on their real spots)
@@ -39,8 +38,9 @@ PanelWindow {
     property int selected: -1
     property real topInset: 0   // the bar
     property int activeWs: 1
-    // [{ id, isNew }] and id -> [{ x, y, w, h, icon }] for the strip's miniatures
+    // [{ id }] and id -> [{ addr, x, y, w, h, icon }] for the strip's miniatures; nextWsId = lowest free 1..10 (0 if full)
     property var spaces: []
+    property int nextWsId: 0
     property var minis: ({})
     property int dropWs: -1
     property bool dragging: false
@@ -50,6 +50,8 @@ PanelWindow {
     property string appTitle: ""
     property string appIcon: ""
     readonly property bool appMode: onlyAddrs.length > 0 || onlyClass !== ""
+    readonly property int liveCount: wins.filter(w => sent[w.addr] === undefined).length
+    readonly property var selWin: selected >= 0 && selected < wins.length && sent[wins[selected].addr] === undefined ? wins[selected] : null
     readonly property var wsKanji: ["一", "二", "三", "四", "五", "六", "七", "八", "九", "十"]
 
     function toggle() {
@@ -74,12 +76,21 @@ PanelWindow {
         const a = Hyprland.activeToplevel;
         if (!a)
             return;
-        const key = dock.appKey(a);
-        const addrs = dock.windowsFor(key).map(t => dock.normalizeAddress(String(t.address)));
+        const key = Dock.appKey(a);
+        const addrs = Dock.windowsFor(key).map(t => Dock.normalizeAddress(String(t.address)));
         if (addrs.length === 0)
-            addrs.push(dock.normalizeAddress(String(a.address)));
+            addrs.push(Dock.normalizeAddress(String(a.address)));
         const de = DesktopEntries.heuristicLookup(key);
         openApp(addrs, "", (de && de.name) || "");
+    }
+    function switchToWorkspaceOverview() {
+        if (clients.running)
+            return;
+        onlyAddrs = [];
+        onlyClass = "";
+        appTitle = "";
+        appIcon = "";
+        clients.running = true;
     }
     function _start(addrs, cls, title) {
         if (shown || clients.running)
@@ -91,8 +102,9 @@ PanelWindow {
         targetScreen = Quickshell.screens.find(s => s.name === mon?.name) ?? Quickshell.screens[0];
         clients.running = true;
     }
-    // Hyprland can't capture a window that lies wholly outside its monitor (a column scrolled out of view, on
-    // any workspace), so it never gets a live picture. Each card keeps its last picture here (addr ->
+    // Stock Hyprland won't capture a window that lies wholly outside its monitor (a column scrolled out of
+    // view, on any workspace); ~/.config/hypr/plugins/capture-offscreen lifts that. Without the plugin (e.g.
+    // after a Hyprland update, before the next login rebuilds it) each card keeps its last picture here (addr ->
     // ItemGrabResult, held so its url stays valid) and shows it until a live frame lands.
     property var shots: ({})
     signal snapshot()
@@ -161,6 +173,11 @@ PanelWindow {
         if (!w || !w.handle || sent[w.addr] !== undefined)
             return;
         sent = Object.assign({}, sent, { [w.addr]: -1 });
+        if (minis[w.ws]) {
+            const m = Object.assign({}, minis);
+            m[w.ws] = m[w.ws].filter(x => x.addr !== w.addr);
+            minis = m;
+        }
         if (selected === i)
             selected = -1;
         layout();
@@ -176,27 +193,31 @@ PanelWindow {
         interval: 300
         onTriggered: {
             for (const h of win.doomed)
-                win.dock.closeToplevel(h);
+                Dock.closeToplevel(h);
             win.doomed = [];
         }
     }
     function sendTo(i, id) {
         const w = wins[i];
-        if (!w || id === activeWs)
+        if (!w || id === w.ws)
             return;
         Hyprland.dispatch('hl.dsp.window.move({ workspace = ' + id + ', follow = false, window = "address:' + w.addr + '" })');
         const s = Object.assign({}, sent);
         s[w.addr] = id;
         sent = s;
-        // the strip shows it there right away; a brand-new workspace becomes a real one and gets a new "+" after it
+        // move the miniature from its old workspace to the destination right away; a brand-new workspace joins the strip
         const m = Object.assign({}, minis);
-        m[id] = (m[id] || []).concat([{ x: 0.2, y: 0.2, w: 0.6, h: 0.6, icon: w.icon }]);
+        if (m[w.ws])
+            m[w.ws] = m[w.ws].filter(x => x.addr !== w.addr);
+        m[id] = (m[id] || []).concat([{ addr: w.addr, x: 0.2, y: 0.2, w: 0.6, h: 0.6, icon: w.icon }]);
         minis = m;
-        if (spaces.find(x => x.isNew && x.id === id)) {
-            const sp = spaces.map(x => ({ id: x.id, isNew: x.isNew && x.id !== id }));
-            if (id < 10)
-                sp.push({ id: id + 1, isNew: true });
+        if (!spaces.find(x => x.id === id)) {
+            const sp = spaces.concat([{ id: id }]).sort((a, b) => a.id - b.id);
             spaces = sp;
+            let next = 1;
+            while (sp.find(x => x.id === next))
+                next += 1;
+            nextWsId = next <= 10 ? next : 0;
         }
         if (selected === i)
             selected = -1;
@@ -244,16 +265,16 @@ PanelWindow {
         const wanted = c => onlyAddrs.length > 0 ? onlyAddrs.indexOf(c.address) !== -1
             : (c.class || "").toLowerCase() === lc || (c.initialClass || "").toLowerCase() === lc;
         for (const c of real) {
-            const handle = Hyprland.toplevels.values.find(t => t && dock.normalizeAddress(String(t.address)) === c.address) || null;
+            const handle = Hyprland.toplevels.values.find(t => t && Dock.normalizeAddress(String(t.address)) === c.address) || null;
             const cls = c.class || c.initialClass;
-            const icon = dock.iconForApp(cls, handle, c.title);
+            const icon = Dock.iconForApp(cls, handle, c.title);
             if (c.monitor === mo.id) {
                 // kept inside the pill: a scrolling layout parks windows past the screen's edge
                 const x0 = Math.max(0, Math.min(0.9, (c.at[0] - mx) / W));
                 const y0 = Math.max(0, Math.min(0.9, (c.at[1] - my) / H));
                 const x1 = Math.max(x0 + 0.1, Math.min(1, (c.at[0] - mx + c.size[0]) / W));
                 const y1 = Math.max(y0 + 0.1, Math.min(1, (c.at[1] - my + c.size[1]) / H));
-                const rel = { x: x0, y: y0, w: x1 - x0, h: y1 - y0, icon: icon };
+                const rel = { addr: c.address, x: x0, y: y0, w: x1 - x0, h: y1 - y0, icon: icon };
                 (byWs[c.workspace.id] = byWs[c.workspace.id] || []).push(rel);
             }
             const onActive = c.workspace.id === activeWs && c.monitor === mo.id;
@@ -282,13 +303,13 @@ PanelWindow {
         if (ids.indexOf(activeWs) === -1)
             ids.push(activeWs);
         ids.sort((a, b) => a - b);
-        const sp = ids.map(id => ({ id: id, isNew: false }));
+        const sp = ids.map(id => ({ id: id }));
         let next = 1;
         while (ids.indexOf(next) !== -1)
             next += 1;
-        if (next <= 10)
-            sp.push({ id: next, isNew: true });
+        nextWsId = next <= 10 ? next : 0;
 
+        const alreadyShown = shown;
         sent = ({});
         // pictures of windows that are gone are dropped
         const kept = {};
@@ -309,11 +330,14 @@ PanelWindow {
         shown = true;
         layout();
         // lift off once the first frame is up, so the flight starts from the real spots
-        liftOff.restart();
+        if (!alreadyShown)
+            liftOff.restart();
+        else
+            spread = true;
     }
 
     // ---- the grid: rows of equal height, picked to show the windows as large as possible (never above 1:1) ----
-    readonly property real stripH: topInset + (appMode ? 96 : 180)
+    readonly property real stripH: topInset + (appMode ? 104 : 176)
     readonly property int margin: 48
     readonly property int gap: 32
     readonly property int rowGap: 80   // the app icon and the title sit under every card
@@ -322,7 +346,7 @@ PanelWindow {
         const out = {};
         const n = items.length;
         const W = width - 2 * margin;
-        const H = height - stripH - 150;   // room for the icon and title under the bottom row, and the key hints
+        const H = height - stripH - 172;   // room for the icon, title pill, and 64 px bottom floating toolbar
         if (n === 0 || W <= 0 || H <= 0) {
             slots = out;
             return;
@@ -430,22 +454,6 @@ PanelWindow {
         }
     }
 
-    // the back plate waits until the cards have mostly landed, then follows the selection
-    property bool plateOk: false
-    Timer {
-        id: plateWait
-        interval: 220
-        onTriggered: win.plateOk = true
-    }
-    onSpreadChanged: {
-        if (spread) {
-            plateWait.restart();
-        } else {
-            plateWait.stop();
-            plateOk = false;
-        }
-    }
-
     // the wallpaper path the wallpaper picker keeps in the state dir (the lock screen reads the same file)
     property string wallpaper: ""
     FileView {
@@ -475,10 +483,17 @@ PanelWindow {
         Behavior on opacity { Fade {} }
 
         Keys.onPressed: event => {
+            const shift = !!(event.modifiers & Qt.ShiftModifier);
             if (event.key === Qt.Key_Escape)
                 win.close();
             else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space)
-                win.selected >= 0 ? win.choose(win.selected) : win.close();
+                win.selWin ? win.choose(win.selected) : win.close();
+            else if ((event.key === Qt.Key_Delete || event.key === Qt.Key_Backspace) && win.selWin)
+                win.closeCard(win.selected);
+            else if (shift && event.key === Qt.Key_Left && !win.appMode && win.selWin && win.activeWs > 1)
+                win.sendTo(win.selected, win.activeWs - 1);
+            else if (shift && event.key === Qt.Key_Right && !win.appMode && win.selWin && win.activeWs < 10)
+                win.sendTo(win.selected, win.activeWs + 1);
             else if (event.key === Qt.Key_Left)
                 win.move(-1, 0);
             else if (event.key === Qt.Key_Right)
@@ -542,268 +557,350 @@ PanelWindow {
             onClicked: win.close()
         }
 
-        // ---- the workspace strip: one floating card; a fill glides to the current workspace ----
-        Item {
-            id: stripCard
+        // ---- the workspace strip + detached New Workspace FAB (androidx HorizontalFloatingToolbarWithFabLayout) ----
+        Row {
+            id: stripGroup
             anchors.horizontalCenter: parent.horizontalCenter
-            width: strip.width + 24
-            height: strip.height + 24
+            z: 20   // always above a dragged card so drop targets are never obscured
+            spacing: 8
             readonly property bool on: win.spread && !win.appMode
             SpringValue {
                 id: stripY
-                target: stripCard.on ? win.topInset + 16 : -stripCard.height - 24
-                stiffness: stripCard.on ? 380 : 700
-                ratio: stripCard.on ? 0.8 : 0.9
+                target: stripGroup.on ? win.topInset + 16 : -stripGroup.height - 24
+                stiffness: stripGroup.on ? 380 : 700
+                ratio: stripGroup.on ? 0.8 : 0.9
             }
             y: stripY.value
             visible: !win.appMode
 
-            Elevation {
-                anchors.fill: parent
-                radius: Motion.shapeExtraLargeIncreased
-                level: 2
-            }
-            Rectangle {
-                anchors.fill: parent
-                radius: Motion.shapeExtraLargeIncreased
-                color: Colors.surface_container
-            }
-            // swallows clicks between the tiles, so they don't close everything
-            MouseArea { anchors.fill: parent }
+            Item {
+                id: stripCard
+                width: strip.width + 20
+                height: strip.height + 20
+                anchors.verticalCenter: parent.verticalCenter
 
-            // on the current workspace; while a window is dragged it goes to the workspace under it and turns
-            // primary. Each edge has its own spring, the leading one stiffer, so it stretches toward where it goes.
-            Rectangle {
-                id: spaceFill
-                readonly property int idx: {
-                    const want = win.dropWs >= 1 ? win.dropWs : win.activeWs;
-                    return win.spaces.findIndex(s => s.id === want);
+                Elevation {
+                    anchors.fill: parent
+                    radius: Motion.shapeExtraLargeIncreased
+                    level: win.nextWsId > 0 ? 1 : 2
                 }
-                readonly property bool drop: win.dropWs >= 1 && win.dropWs !== win.activeWs
-                property real goalL: 0
-                property real goalR: 0
-                property bool snap: true
-                function aim() {
-                    const it = idx >= 0 ? pills.itemAt(idx) : null;
-                    if (!it)
-                        return;
-                    const l = strip.x + it.x;
-                    const r = l + it.width;
-                    fillR.stiffness = r > goalR ? 900 : 420;
-                    fillL.stiffness = l < goalL ? 900 : 420;
-                    goalL = l;
-                    goalR = r;
+                Rectangle {
+                    anchors.fill: parent
+                    radius: Motion.shapeExtraLargeIncreased
+                    color: Colors.surface_container
                 }
-                onIdxChanged: aim()
-                Connections {
-                    target: win
-                    function onSpreadChanged() {
-                        if (win.spread) {
-                            spaceFill.snap = true;
-                            spaceFill.aim();
-                            Qt.callLater(() => spaceFill.snap = false);
+                // swallows clicks between the tiles, so they don't close everything
+                MouseArea { anchors.fill: parent }
+
+                Row {
+                    id: strip
+                    x: 10
+                    y: 10
+                    spacing: 8
+
+                    readonly property real tileH: 76
+                    readonly property real tileW: Math.round(tileH * win.width / Math.max(1, win.height))
+
+                    function wsAt(p) {
+                        for (let i = 0; i < pills.count; i++) {
+                            const it = pills.itemAt(i);
+                            if (!it)
+                                continue;
+                            const q = it.mapFromItem(stage, p.x, p.y);
+                            if (q.x >= -6 && q.y >= -6 && q.x <= it.width + 6 && q.y <= it.height + 6)
+                                return it.modelData.id;
                         }
+                        if (win.nextWsId >= 1 && newWsFabWrap.visible) {
+                            const q = newWsFabWrap.mapFromItem(stage, p.x, p.y);
+                            if (q.x >= -8 && q.y >= -8 && q.x <= newWsFabWrap.width + 8 && q.y <= newWsFabWrap.height + 8)
+                                return win.nextWsId;
+                        }
+                        return -1;
                     }
-                }
-                x: fillL.value
-                width: Math.max(0, fillR.value - fillL.value)
-                y: strip.y
-                height: strip.height
-                radius: Motion.shapeLargeIncreased
-                color: drop ? Colors.primary : Colors.primary_container
-                Behavior on color { ColorFade {} }
-                opacity: idx >= 0 ? 1 : 0
-                Behavior on opacity { Fade {} }
-                SpringValue { id: fillL; ratio: 0.8; instant: spaceFill.snap; target: spaceFill.goalL }
-                SpringValue { id: fillR; ratio: 0.8; instant: spaceFill.snap; target: spaceFill.goalR }
-            }
 
-            Row {
-                id: strip
-                x: 12
-                y: 12
-                spacing: 4
-                onPositioningComplete: spaceFill.aim()
+                    Repeater {
+                        id: pills
+                        model: win.spaces
+                        delegate: Item {
+                            id: space
+                            required property var modelData
+                            required property int index
+                            readonly property bool current: modelData.id === win.activeWs
+                            readonly property bool target: win.dropWs === modelData.id && !current
+                            readonly property bool lit: target || (current && win.dropWs < 1)
+                            readonly property bool kanji: !!win.wsKanji[modelData.id - 1]
+                            readonly property string labelText: kanji ? win.wsKanji[modelData.id - 1] : String(modelData.id)
+                            width: strip.tileW + 12
+                            height: strip.tileH + 38
 
-                readonly property real tileH: 80
-                readonly property real tileW: tileH * win.width / Math.max(1, win.height)
+                            Appear { shown: win.spread; delay: 50 + space.index * 28; lift: -8; from: 0.85; frameSpring: true }
 
-                function wsAt(p) {
-                    for (let i = 0; i < pills.count; i++) {
-                        const it = pills.itemAt(i);
-                        if (!it)
-                            continue;
-                        const q = it.mapFromItem(stage, p.x, p.y);
-                        if (q.x >= -6 && q.y >= -6 && q.x <= it.width + 6 && q.y <= it.height + 6)
-                            return it.modelData.id;
-                    }
-                    return -1;
-                }
-
-                Repeater {
-                    id: pills
-                    model: win.spaces
-                    delegate: Item {
-                        id: space
-                        required property var modelData
-                        required property int index
-                        readonly property bool current: modelData.id === win.activeWs
-                        readonly property bool target: win.dropWs === modelData.id && !current
-                        // the fill sits here
-                        readonly property bool lit: target || (current && !spaceFill.drop)
-                        width: (modelData.isNew ? strip.tileH : strip.tileW) + 12
-                        height: strip.tileH + 40
-
-                        Appear { shown: win.spread; delay: 60 + space.index * 30; lift: -8; from: 0.85; frameSpring: true }
-
-                        ClippingRectangle {
-                            id: tile
-                            x: 6
-                            y: 6
-                            width: parent.width - 12
-                            height: strip.tileH
-                            radius: space.modelData.isNew ? height / 2 : Motion.shapeLarge
-                            color: space.modelData.isNew ? (space.target ? Colors.primary : Colors.secondary_container)
-                                : Colors.surface_container_high
-                            Behavior on color { ColorFade {} }
-                            // a drop target swells; hover a touch
                             SpringValue {
                                 id: tileScale
-                                target: space.target ? 1.08 : tileHover.hovered && !win.dragging ? 1.03 : 1
+                                target: space.target ? 1.07 : 1
                                 stiffness: 800
                                 ratio: 0.6
+                                epsilon: 0.002
                             }
                             scale: tileScale.value
 
-                            Repeater {
-                                model: win.minis[space.modelData.id] || []
-                                delegate: Rectangle {
-                                    required property var modelData
-                                    x: modelData.x * tile.width
-                                    y: modelData.y * tile.height
-                                    width: Math.max(10, modelData.w * tile.width)
-                                    height: Math.max(8, modelData.h * tile.height)
-                                    radius: Motion.shapeExtraSmall
-                                    color: Colors.surface_bright
-                                    Image {
-                                        anchors.centerIn: parent
-                                        width: Math.min(18, parent.width - 4, parent.height - 4)
-                                        height: width
-                                        sourceSize: Qt.size(36, 36)
-                                        source: parent.modelData.icon || ""
-                                        smooth: true
+                            SpringValue {
+                                id: tileRad
+                                target: space.target ? Motion.shapeExtraLarge : space.lit ? Motion.shapeLargeIncreased : Motion.shapeLarge
+                                stiffness: 800
+                                ratio: 0.6
+                            }
+
+                            ClippingRectangle {
+                                id: tile
+                                anchors.fill: parent
+                                radius: Math.max(0, tileRad.value)
+                                color: space.target ? Colors.primary
+                                    : space.lit ? Colors.primary_container
+                                    : Colors.surface_container_high
+                                Behavior on color { ColorFade {} }
+
+                                // miniature workspace preview box (concentric with the outer tile's 6 px inset)
+                                ClippingRectangle {
+                                    id: preview
+                                    x: 6
+                                    y: 6
+                                    width: parent.width - 12
+                                    height: strip.tileH
+                                    radius: Math.max(Motion.shapeSmall, tile.radius - 6)
+                                    color: space.target ? Qt.alpha(Colors.on_primary, 0.16)
+                                        : space.lit ? Qt.alpha(Colors.surface, 0.28)
+                                        : Colors.surface_container_highest
+                                    Behavior on color { ColorFade {} }
+
+                                    Repeater {
+                                        model: win.minis[space.modelData.id] || []
+                                        delegate: Rectangle {
+                                            required property var modelData
+                                            x: modelData.x * preview.width + 2
+                                            y: modelData.y * preview.height + 2
+                                            width: Math.max(10, modelData.w * preview.width - 4)
+                                            height: Math.max(8, modelData.h * preview.height - 4)
+                                            radius: modelData.w >= 0.9 && modelData.h >= 0.9
+                                                ? Math.max(Motion.shapeExtraSmall, preview.radius - 2)
+                                                : Motion.shapeExtraSmall
+                                            color: space.target ? Qt.alpha(Colors.on_primary, 0.72)
+                                                : space.lit ? Colors.surface_container_high
+                                                : Colors.surface_bright
+                                            Image {
+                                                anchors.centerIn: parent
+                                                width: Math.min(18, parent.width - 4, parent.height - 4)
+                                                height: width
+                                                sourceSize: Qt.size(36, 36)
+                                                source: parent.modelData.icon || ""
+                                                smooth: true
+                                            }
+                                            Appear { shown: true; from: 0.6; frameSpring: true }
+                                        }
                                     }
-                                    Appear { shown: true; from: 0.6; frameSpring: true }
+                                }
+
+                                StyledText {
+                                    anchors.horizontalCenter: parent.horizontalCenter
+                                    y: preview.y + preview.height + 4
+                                    jp: space.kanji
+                                    role: space.kanji ? "titleMedium" : "titleSmall"
+                                    emphasized: space.lit
+                                    color: space.target ? Colors.on_primary
+                                        : space.lit ? Colors.on_primary_container
+                                        : Colors.on_surface_variant
+                                    text: space.labelText
+                                }
+
+                                StateLayer {
+                                    hovered: tileHover.hovered && !win.dragging
+                                    tint: space.target ? Colors.on_primary
+                                        : space.lit ? Colors.on_primary_container
+                                        : Colors.on_surface
+                                }
+                                HoverHandler { id: tileHover }
+                                MouseArea {
+                                    anchors.fill: parent
+                                    onClicked: win.switchTo(space.modelData.id)
+                                }
+                                Tooltip {
+                                    hovered: tileHover.hovered && !win.dragging
+                                    text: "Workspace " + space.labelText
+                                    keys: space.modelData.id === 10 ? "0" : String(space.modelData.id)
+                                    below: true
                                 }
                             }
-
-                            Icon {
-                                anchors.centerIn: parent
-                                visible: space.modelData.isNew
-                                name: "add"
-                                size: 28
-                                color: space.target ? Colors.on_primary : Colors.on_secondary_container
-                            }
-
-                            StateLayer {
-                                hovered: tileHover.hovered && !win.dragging
-                                tint: Colors.on_surface
-                            }
-                            HoverHandler { id: tileHover }
-                            MouseArea {
-                                anchors.fill: parent
-                                onClicked: win.switchTo(space.modelData.id)
-                            }
                         }
+                    }
+                }
+            }
 
-                        StyledText {
-                            anchors.horizontalCenter: parent.horizontalCenter
-                            y: tile.y + tile.height + 3
-                            readonly property bool kanji: !space.modelData.isNew && !!win.wsKanji[space.modelData.id - 1]
-                            jp: kanji
-                            role: kanji ? "titleMedium" : "titleSmall"
-                            emphasized: space.lit
-                            color: space.lit ? (spaceFill.drop ? Colors.on_primary : Colors.on_primary_container)
-                                : Colors.on_surface_variant
-                            text: space.modelData.isNew ? "New" : kanji ? win.wsKanji[space.modelData.id - 1] : String(space.modelData.id)
-                        }
+            // detached New Workspace FAB (androidx FabBaselineTokens: 56×56, shapeLarge, 8 px beside strip)
+            Item {
+                id: newWsFabWrap
+                anchors.verticalCenter: parent.verticalCenter
+                width: 56
+                height: 56
+                visible: win.nextWsId >= 1
+                readonly property bool isTarget: win.dropWs === win.nextWsId && win.nextWsId >= 1
+                SpringValue {
+                    id: newFabScale
+                    target: newWsFabWrap.isTarget ? 1.08 : 1
+                    stiffness: 800
+                    ratio: 0.6
+                    epsilon: 0.002
+                }
+                scale: newFabScale.value
+
+                Fab {
+                    id: newWsFab
+                    anchors.centerIn: parent
+                    size: "s"
+                    role: "primary"
+                    icon: "add"
+                    checkedIcon: "check"
+                    checked: newWsFabWrap.isTarget
+                    shown: stripGroup.on && win.nextWsId >= 1
+                    onClicked: win.switchTo(win.nextWsId)
+                    Tooltip {
+                        text: "New workspace"
+                        keys: win.nextWsId === 10 ? "0" : String(win.nextWsId)
+                        below: true
                     }
                 }
             }
         }
 
-        // ---- App Exposé: the app's name in a pill where the strip would be ----
-        Item {
-            id: appPill
+        // ---- App Exposé header pill + detached All Workspaces FAB (androidx HorizontalFloatingToolbarWithFabLayout) ----
+        Row {
+            id: appHeaderGroup
             anchors.horizontalCenter: parent.horizontalCenter
+            spacing: 8
             readonly property bool on: win.spread && win.appMode
             SpringValue {
                 id: appPillY
-                target: appPill.on ? win.topInset + 16 : -appPill.height - 24
-                stiffness: appPill.on ? 380 : 700
-                ratio: appPill.on ? 0.8 : 0.9
+                target: appHeaderGroup.on ? win.topInset + 16 : -appHeaderGroup.height - 24
+                stiffness: appHeaderGroup.on ? 380 : 700
+                ratio: appHeaderGroup.on ? 0.8 : 0.9
             }
             y: appPillY.value
             visible: win.appMode
-            width: 10 + 38 + 12 + appName.implicitWidth + 14 + appCount.width + 12
-            height: 58
 
-            Elevation {
-                anchors.fill: parent
-                radius: height / 2
-                level: 3
-            }
-            Rectangle {
-                anchors.fill: parent
-                radius: height / 2
-                color: Colors.surface_container_high
-            }
-            ShapeBadge {
-                id: appIconBadge
-                x: 10
+            Item {
+                id: appPill
                 anchors.verticalCenter: parent.verticalCenter
-                width: 38
-                height: 38
-                shapeRest: "cookie9"
-                color: Colors.primary_container
-                Image {
+                width: 8 + appIconBadge.width + 12 + appTitleCol.implicitWidth + 24
+                height: 64
+
+                Elevation {
+                    anchors.fill: parent
+                    radius: height / 2
+                    level: 1
+                }
+                Rectangle {
+                    anchors.fill: parent
+                    radius: height / 2
+                    color: Colors.surface_container
+                }
+                MouseArea { anchors.fill: parent }
+
+                ShapeBadge {
+                    id: appIconBadge
+                    x: 8
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 48
+                    height: 48
+                    shapeRest: "cookie9"
+                    calmRest: false
+                    ownHover: false
+                    color: Colors.primary_container
+                    Image {
+                        anchors.centerIn: parent
+                        width: 28
+                        height: 28
+                        sourceSize: Qt.size(56, 56)
+                        source: win.appIcon
+                        smooth: true
+                    }
+                }
+                Column {
+                    id: appTitleCol
+                    anchors.left: appIconBadge.right
+                    anchors.leftMargin: 12
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: 0
+                    StyledText {
+                        role: "titleMedium"
+                        emphasized: true
+                        preset: "editorial"
+                        color: Colors.on_surface
+                        text: win.appTitle
+                    }
+                    StyledText {
+                        role: "labelMedium"
+                        color: Colors.on_surface_variant
+                        text: win.liveCount === 1 ? "1 window" : win.liveCount + " windows"
+                    }
+                }
+            }
+
+            Fab {
+                anchors.verticalCenter: parent.verticalCenter
+                size: "s"
+                role: "secondary"
+                icon: "grid_view"
+                shown: appHeaderGroup.on
+                onClicked: win.switchToWorkspaceOverview()
+                Tooltip { text: "All workspaces"; below: true }
+            }
+        }
+
+        // ---- empty workspace state ----
+        Column {
+            id: emptyState
+            anchors.centerIn: parent
+            anchors.verticalCenterOffset: 16
+            spacing: 12
+            readonly property bool on: win.spread && !win.appMode && win.liveCount === 0
+            SpringValue {
+                id: emptyIn
+                target: emptyState.on ? 1 : 0
+                stiffness: emptyState.on ? 380 : 700
+                ratio: emptyState.on ? 0.8 : 0.9
+                epsilon: 0.002
+            }
+            opacity: Math.max(0, Math.min(1, emptyIn.value * 1.4))
+            scale: 0.88 + 0.12 * emptyIn.value
+            visible: opacity > 0.01
+
+            ShapeBadge {
+                anchors.horizontalCenter: parent.horizontalCenter
+                width: 72
+                height: 72
+                shapeRest: "clover4"
+                calmRest: false
+                ownHover: false
+                color: Colors.surface_container_high
+                Icon {
                     anchors.centerIn: parent
-                    width: 24
-                    height: 24
-                    sourceSize: Qt.size(48, 48)
-                    source: win.appIcon
-                    smooth: true
+                    name: "grid_view"
+                    size: 32
+                    color: Colors.on_surface_variant
                 }
             }
             StyledText {
-                id: appName
-                anchors.left: appIconBadge.right
-                anchors.leftMargin: 12
-                anchors.verticalCenter: parent.verticalCenter
-                role: "titleMedium"
+                anchors.horizontalCenter: parent.horizontalCenter
+                role: "titleLarge"
                 emphasized: true
                 preset: "editorial"
                 color: Colors.on_surface
-                text: win.appTitle
+                text: "Workspace " + (win.wsKanji[win.activeWs - 1] ?? String(win.activeWs)) + " is empty"
             }
-            // the number of windows, as a solid primary pill nested inside
-            Rectangle {
-                id: appCount
-                anchors.left: appName.right
-                anchors.leftMargin: 14
-                anchors.verticalCenter: parent.verticalCenter
-                width: Math.max(height, countText.implicitWidth + 20)
-                height: 32
-                radius: height / 2
-                color: Colors.primary
-                RollingDigits {
-                    id: countText
-                    anchors.centerIn: parent
-                    role: "labelLarge"
-                    preset: "clock"
-                    color: Colors.on_primary
-                    text: String(win.wins.filter(w => win.sent[w.addr] === undefined).length)
-                }
+            StyledText {
+                anchors.horizontalCenter: parent.horizontalCenter
+                role: "bodyMedium"
+                color: Colors.on_surface_variant
+                text: "Switch workspace above or press 1–9"
             }
         }
 
@@ -851,8 +948,10 @@ PanelWindow {
                 readonly property bool loose: held || away
                 property real keepW: 0
                 property real keepH: 0
-                readonly property real goalX: loose ? at.x - grab.x * keepW : inGrid || elsewhere ? slot.x : modelData.rx
-                readonly property real goalY: loose ? at.y - grab.y * keepH : inGrid || elsewhere ? slot.y : modelData.ry
+                // compact drag thumbnail (~220 px max side, centered on the pointer; tightens over a drop target)
+                readonly property real dragScale: Math.min(0.32, 220 / Math.max(1, keepW, keepH))
+                readonly property real goalX: loose ? at.x - keepW / 2 : inGrid || elsewhere ? slot.x : modelData.rx
+                readonly property real goalY: loose ? at.y - keepH / 2 : inGrid || elsewhere ? slot.y : modelData.ry
                 readonly property real goalW: loose ? keepW : inGrid || elsewhere ? slot.w : modelData.rw
                 readonly property real goalH: loose ? keepH : inGrid || elsewhere ? slot.h : modelData.rh
                 // out to the grid on the expressive spring (a little overshoot), back on the standard one
@@ -868,34 +967,24 @@ PanelWindow {
                 height: sizeH.value
                 z: held ? 10 : isSel ? 2 : 1
 
+                readonly property bool dimmed: win.spread && !win.dragging && win.selected >= 0 && !card.isSel && !card.away
                 SpringValue {
                     id: cardScale
-                    target: card.away ? 0.2 : card.held ? 0.55 : !card.modelData.onActive && !win.spread ? 0.85 : 1
-                    stiffness: card.held ? 800 : 380
-                    ratio: card.held ? 0.6 : 0.8
+                    target: card.away ? 0.2
+                        : card.held ? (win.dropWs >= 1 ? card.dragScale * 0.78 : card.dragScale)
+                        : !card.modelData.onActive && !win.spread ? 0.85
+                        : card.isSel && !win.dragging ? 1.025 : 1
+                    stiffness: card.held || card.isSel ? 800 : 380
+                    ratio: card.held || card.isSel ? 0.6 : 0.8
                     epsilon: 0.002
                 }
                 scale: cardScale.value
-                opacity: away || (!modelData.onActive && !win.spread) ? 0 : 1
+                opacity: away || (!modelData.onActive && !win.spread) ? 0 : card.held ? 0.85 : dimmed ? 0.62 : 1
                 Behavior on opacity { Fade { speed: "default" } }
                 visible: opacity > 0.01
 
-                HoverHandler {
-                    id: cardHover
-                    margin: 14   // keeps the corner close button alive while the pointer is on it
-                }
+                HoverHandler { id: cardHover }
 
-                // the chosen card's back plate: a `secondary` plate peeking out 8 px behind it, fading in and out
-                // in place (calmer than a plate gliding between cards); it waits until the cards have mostly landed
-                Rectangle {
-                    anchors.fill: parent
-                    anchors.margins: -8
-                    radius: frame.radius + 8
-                    color: Colors.secondary
-                    opacity: card.isSel && win.plateOk && !card.held && !win.dragging ? 1 : 0
-                    Behavior on opacity { Fade { speed: "default" } }
-                    visible: opacity > 0.01
-                }
                 // resting cards sit on level 1; the chosen and the dragged one lift to level 3
                 Elevation {
                     anchors.fill: frame
@@ -905,12 +994,12 @@ PanelWindow {
                 ClippingRectangle {
                     id: frame
                     anchors.fill: parent
-                    // the window's own rounding at rest; rounder in the grid, roundest when chosen
+                    // expressive corner morph: 20 at real spot → 16 in grid → 32 when focused
                     SpringValue {
                         id: frameRadius
-                        target: !win.spread ? Motion.shapeLargeIncreased : card.isSel ? Motion.shapeExtraLarge : Motion.shapeLarge
+                        target: !win.spread ? Motion.shapeLargeIncreased : card.isSel ? Motion.shapeExtraLargeIncreased : Motion.shapeLarge
                         stiffness: 800
-                        ratio: 0.7
+                        ratio: 0.6
                     }
                     radius: Math.max(0, frameRadius.value)
                     color: Colors.surface_container_high
@@ -943,7 +1032,8 @@ PanelWindow {
                             view.grabToImage(r => win.keepShot(addr, r), Qt.size(Math.round(view.width * k), Math.round(view.height * k)));
                         }
                     }
-                    // a window with no picture at all (scrolled out of the layout, or never seen): its icon stands in
+                    // a window with no picture at all (scrolled out of the layout without the capture-offscreen
+                    // plugin, or not captured yet): its icon stands in
                     Image {
                         anchors.centerIn: parent
                         width: Math.min(64, parent.width * 0.4, parent.height * 0.4)
@@ -961,7 +1051,7 @@ PanelWindow {
                     }
                 }
 
-                // the app's icon on a round plate over the card's bottom edge
+                // the app's icon on a morphing ShapeBadge over the card's bottom edge (circle → cookie9 on focus)
                 Item {
                     id: appBadge
                     width: 44
@@ -985,15 +1075,19 @@ PanelWindow {
                         radius: width / 2
                         level: 2
                     }
-                    Rectangle {
+                    ShapeBadge {
                         anchors.fill: parent
-                        radius: width / 2
-                        color: Colors.surface_container_high
+                        shapeRest: "circle"
+                        shapeActive: "cookie9"
+                        calmRest: false
+                        ownHover: false
+                        active: card.isSel
+                        color: card.isSel ? Colors.primary_container : Colors.surface_container_high
                         Image {
                             anchors.centerIn: parent
-                            width: 30
-                            height: 30
-                            sourceSize: Qt.size(60, 60)
+                            width: 28
+                            height: 28
+                            sourceSize: Qt.size(56, 56)
                             source: card.modelData.icon || ""
                             smooth: true
                         }
@@ -1129,81 +1223,96 @@ PanelWindow {
                             card.held = false;
                             win.dragging = false;
                             win.dropWs = -1;
-                            if (ws >= 1 && ws !== win.activeWs)
+                            if (ws >= 1 && ws !== card.modelData.ws)
                                 win.sendTo(card.index, ws);
                             return;
                         }
                         win.choose(card.index);
                     }
                 }
-
-                // close, on the hovered card's corner (middle-click does the same)
-                IconButton {
-                    id: closeBtn
-                    x: -10
-                    y: -10
-                    z: 3
-                    icon: "close"
-                    size: "xs"
-                    style: "tonal"
-                    readonly property bool on: card.hot && !!card.modelData.handle
-                    enabled: on
-                    SpringValue {
-                        id: closeIn
-                        target: closeBtn.on ? 1 : 0
-                        stiffness: 800
-                        ratio: 0.6
-                        epsilon: 0.002
-                    }
-                    scale: 0.4 + 0.6 * closeIn.value
-                    opacity: Math.max(0, Math.min(1, closeIn.value * 1.6))
-                    visible: opacity > 0.01
-                    onClicked: win.closeCard(card.index)
-                    Tooltip { text: "Close window"; keys: "Middle-click" }
-                }
             }
         }
 
-        // the keys, at the bottom
-        Item {
-            id: hintPill
+        // ---- bottom contextual FloatingToolbar + detached Focus FAB (androidx FloatingToolbarTokens) ----
+        Row {
+            id: bottomDock
             anchors.horizontalCenter: parent.horizontalCenter
-            width: hints.width + 2 * 20
-            height: 40
-            SpringValue {
-                id: hintY
-                target: win.spread ? stage.height - 20 - hintPill.height : stage.height + 8
-                stiffness: win.spread ? 380 : 700
-                ratio: win.spread ? 0.8 : 0.9
-            }
-            y: hintY.value
-            opacity: win.spread ? 1 : 0
-            Behavior on opacity { Fade {} }
+            anchors.bottom: parent.bottom
+            anchors.bottomMargin: 16
+            spacing: focusFabW.value > 1 ? 8 : 0
 
-            Elevation {
-                anchors.fill: parent
-                radius: height / 2
-                level: 1
+            Toolbar {
+                id: bottomBar
+                anchors.verticalCenter: parent.verticalCenter
+                shown: win.spread
+                withFab: win.selWin !== null
+                elevation: win.selWin !== null ? 1 : 2
+
+                IconButton {
+                    visible: !win.appMode && win.selWin !== null
+                    icon: "chevron_left"
+                    size: "s"
+                    enabled: win.activeWs > 1
+                    onClicked: win.sendTo(win.selected, win.activeWs - 1)
+                    Tooltip { text: "Move to previous workspace"; keys: "Shift+←" }
+                }
+                IconButton {
+                    visible: !win.appMode && win.selWin !== null
+                    icon: "chevron_right"
+                    size: "s"
+                    enabled: win.activeWs < 10
+                    onClicked: win.sendTo(win.selected, win.activeWs + 1)
+                    Tooltip { text: "Move to next workspace"; keys: "Shift+→" }
+                }
+                IconButton {
+                    visible: win.selWin !== null
+                    icon: "close"
+                    size: "s"
+                    style: "tonal"
+                    enabled: !!win.selWin && !!win.selWin.handle
+                    color: enabled ? Colors.error_container : Qt.alpha(Colors.on_surface, Motion.disabledContainer)
+                    contentColor: enabled ? Colors.on_error_container : Qt.alpha(Colors.on_surface, Motion.disabledContent)
+                    onClicked: win.closeCard(win.selected)
+                    Tooltip { text: "Close window"; keys: "Del" }
+                }
+                Item {
+                    width: 8
+                    height: 1
+                    visible: win.selWin !== null
+                }
+                IconButton {
+                    icon: "close_fullscreen"
+                    size: "s"
+                    onClicked: win.close()
+                    Tooltip { text: "Dismiss"; keys: "Esc" }
+                }
             }
-            Rectangle {
-                anchors.fill: parent
-                radius: height / 2
-                color: Colors.surface_container
-            }
-            Row {
-                id: hints
-                anchors.centerIn: parent
-                spacing: 6
-                KeyCap { anchors.verticalCenter: parent.verticalCenter; text: "↵" }
-                StyledText { anchors.verticalCenter: parent.verticalCenter; role: "labelMedium"; color: Colors.on_surface_variant; text: "Open" }
-                Item { width: 10; height: 1; visible: !win.appMode }
-                KeyCap { anchors.verticalCenter: parent.verticalCenter; text: "1–9"; visible: !win.appMode }
-                StyledText { anchors.verticalCenter: parent.verticalCenter; role: "labelMedium"; color: Colors.on_surface_variant; text: "Workspace"; visible: !win.appMode }
-                Item { width: 10; height: 1; visible: !win.appMode }
-                StyledText { visible: !win.appMode; anchors.verticalCenter: parent.verticalCenter; role: "labelMedium"; color: Colors.on_surface_variant; text: "Drag onto a workspace to move" }
-                Item { width: 10; height: 1 }
-                KeyCap { anchors.verticalCenter: parent.verticalCenter; text: "Esc" }
-                StyledText { anchors.verticalCenter: parent.verticalCenter; role: "labelMedium"; color: Colors.on_surface_variant; text: "Close" }
+
+            // smoothly collapses its layout width so the toolbar re-centers without jumping
+            Item {
+                id: focusFabSlot
+                anchors.verticalCenter: parent.verticalCenter
+                SpringValue {
+                    id: focusFabW
+                    target: win.spread && win.selWin !== null ? 56 : 0
+                    stiffness: win.selWin !== null ? 420 : 900
+                    ratio: win.selWin !== null ? 0.75 : 1
+                    epsilon: 0.5
+                    Component.onCompleted: value = target
+                }
+                width: Math.max(0, focusFabW.value)
+                height: 56
+
+                Fab {
+                    id: focusFab
+                    anchors.centerIn: parent
+                    size: "s"
+                    role: "primary"
+                    icon: "open_in_new"
+                    shown: win.spread && win.selWin !== null
+                    onClicked: win.choose(win.selected)
+                    Tooltip { text: "Focus window"; keys: "↵" }
+                }
             }
         }
     }

@@ -946,11 +946,6 @@ GUIDE_AIRING = """query($from:Int, $to:Int){ Page(perPage:50){ airingSchedules(a
   id airingAt episode media{ id title{ native romaji } coverImage{ large } bannerImage description(asHtml:false)
   studios(isMain:true){ nodes{ name } } format episodes averageScore genres popularity isAdult } } } }"""
 
-GUIDE_RECS = """query($ids:[Int]){ Page(perPage:6){ media(id_in:$ids, type:ANIME){
-  id title{ native romaji } recommendations(sort:[RATING_DESC], perPage:4){ nodes{ rating mediaRecommendation{
-    id title{ native romaji } coverImage{ large } format episodes averageScore genres startDate{ year } isAdult } } } } } }"""
-
-
 def do_guide(force=False):
     now = int(time.time())
     cached = load(GUIDE, {})
@@ -996,37 +991,8 @@ def do_guide(force=False):
             "inPlanning": in_plan,
         })
 
-    recs, rec_seen = [], set(matched_ids)
-    seed_ids = sorted(matched_ids)[:6]
-    if seed_ids:
-        rdata = gql(GUIDE_RECS, {"ids": seed_ids})
-        for src in ((rdata or {}).get("Page") or {}).get("media") or []:
-            st = src.get("title") or {}
-            src_name = st.get("native") or st.get("romaji") or ""
-            for node in ((src.get("recommendations") or {}).get("nodes") or []):
-                rm = node.get("mediaRecommendation") or {}
-                rid = rm.get("id")
-                if not rid or rid in rec_seen or rm.get("isAdult"):
-                    continue
-                rec_seen.add(rid)
-                rt = rm.get("title") or {}
-                cover = _dl_cover(rid, (rm.get("coverImage") or {}).get("large") or "")
-                recs.append({
-                    "id": rid,
-                    "title": rt.get("native") or rt.get("romaji") or "",
-                    "romaji": rt.get("romaji") or "",
-                    "becauseOf": src_name,
-                    "cover": cover,
-                    "format": rm.get("format") or "TV",
-                    "episodes": rm.get("episodes") or 0,
-                    "score": rm.get("averageScore") or 0,
-                    "genres": rm.get("genres") or [],
-                    "year": (rm.get("startDate") or {}).get("year") or 0,
-                })
-                if len(recs) >= 16:
-                    break
-
-    out = {"airing": airing, "recommendations": recs, "at": now}
+    # suggestions are scripts/anime_recs.py's now (anime-recs.json); the key stays for older readers
+    out = {"airing": airing, "recommendations": [], "at": now}
     save(GUIDE, out)
     print(json.dumps(out, ensure_ascii=False))
 

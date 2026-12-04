@@ -23,25 +23,25 @@ TopBarPill {
     label: pending.length === 1 ? (taskName.length > 22 ? taskName.slice(0, 21) + "…" : taskName)
         : pending.length > 1 ? pending.length + " left" : ""
     labelEmphasized: pending.length > 0
-    tip: allDone ? "Tasks · all done" : "Tasks"
+    tip: allDone ? "All tasks done" : "Tasks"
 
     badge: true
     badgeShape: "circle"
     badgeActiveShape: "cookie9"
     badgeActive: allDone
     badgeColor: checked ? Qt.alpha(Colors.on_primary, 0.22)
-        : allDone ? Colors.tertiary
+        : allDone ? Colors.secondary
         : Colors.primary_container
     badgeIconColor: checked ? Colors.on_primary
-        : allDone ? Colors.on_tertiary
+        : allDone ? Colors.on_secondary
         : Colors.on_primary_container
 
     checked: !!popup && popup.isOpen
     color: checked ? Colors.primary
-        : allDone ? Colors.tertiary_container
+        : allDone ? Colors.secondary_container
         : Colors.surface_container_high
     contentColor: checked ? Colors.on_primary
-        : allDone ? Colors.on_tertiary_container
+        : allDone ? Colors.on_secondary_container
         : Colors.on_surface
 
     onHoveredChanged: if (hovered && popup) popup.prewarm()

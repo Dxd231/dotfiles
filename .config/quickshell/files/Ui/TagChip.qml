@@ -64,9 +64,15 @@ Clickable {
                     size: 14
                     color: Colors.surface_container_lowest
                     opacity: chip._check ? 1 : 0
-                    scale: chip._check ? 1 : 0.4
+                    SpringValue {
+                        id: ckScale
+                        target: chip._check ? 1 : 0.4
+                        stiffness: 800
+                        ratio: 0.6
+                        epsilon: 0.002
+                    }
+                    scale: ckScale.value
                     Behavior on opacity { Fade {} }
-                    Behavior on scale { Spring { speed: "fast" } }
                 }
             }
         }

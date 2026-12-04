@@ -144,39 +144,15 @@ Rectangle {
                     elide: Text.ElideRight
                     text: pane.peek.path === "" ? pane.tab.name : pane.peek.path === pane.tab.path ? pane.tab.name : pane.peek.path.slice(pane.peek.path.lastIndexOf("/") + 1)
                 }
-                Row {
+                // Clean M3E editorial metadata line (no decorative non-interactive pills)
+                StyledText {
                     visible: !!pane.f && !pane.gone
-                    spacing: 8
-                    Rectangle {
-                        height: 28
-                        width: kindPillText.implicitWidth + 24
-                        radius: height / 2
-                        color: Colors.primary_container
-                        StyledText {
-                            id: kindPillText
-                            anchors.centerIn: parent
-                            role: "labelMedium"
-                            preset: "badge"
-                            emphasized: true
-                            color: Colors.on_primary_container
-                            text: pane.f ? Format.kindName(pane.f.kind) : ""
-                        }
-                    }
-                    Rectangle {
-                        height: 28
-                        width: sizePillText.implicitWidth + 24
-                        radius: height / 2
-                        color: Colors.secondary_container
-                        StyledText {
-                            id: sizePillText
-                            anchors.centerIn: parent
-                            role: "labelMedium"
-                            preset: "clock"
-                            emphasized: true
-                            color: Colors.on_secondary_container
-                            text: !pane.f ? "" : pane.f.dir ? (pane.f.count === 1 ? "1 item" : pane.f.count + " items") : Format.size(pane.f.size)
-                        }
-                    }
+                    width: parent.width
+                    role: "bodyMedium"
+                    preset: "clock"
+                    color: Colors.on_surface_variant
+                    elide: Text.ElideRight
+                    text: !pane.f ? "" : Format.kindName(pane.f.kind) + "  ·  " + (pane.f.dir ? (pane.f.count === 1 ? "1 item" : pane.f.count + " items") : Format.size(pane.f.size))
                 }
                 StyledText {
                     visible: !pane.f || pane.gone
@@ -219,8 +195,14 @@ Rectangle {
                             pressedRadius: Motion.shapeSmall
                             color: hero ? Colors.primary_container : Colors.secondary_container
                             contentColor: fg
-                            scale: pressed ? 0.96 : 1
-                            Behavior on scale { Spring { speed: "fast" } }
+                            SpringValue {
+                                id: qaScale
+                                target: qaBtn.pressed ? 0.96 : 1
+                                stiffness: 800
+                                ratio: 0.6
+                                epsilon: 0.002
+                            }
+                            scale: qaScale.value
                             onClicked: if (pane.f) pane.quickAction(qaBtn.modelData.id, pane.f.path)
                             Row {
                                 id: qaRow

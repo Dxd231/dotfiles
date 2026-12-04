@@ -46,7 +46,7 @@ TopBarPill {
     contentColor: checked ? Colors.on_primary
         : muted ? Colors.on_error_container
         : Colors.on_surface
-    tip: muted ? "Volume · Muted" : "Volume · " + Math.round(volume * 100) + "%"
+    tip: muted ? "Muted" : "Volume " + Math.round(volume * 100) + "%"
     forceTip: !showIndicator
 
     acceptedButtons: Qt.LeftButton | Qt.MiddleButton | Qt.RightButton

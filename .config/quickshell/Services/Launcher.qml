@@ -14,8 +14,6 @@ import "../Components/FileKind.js" as FileKind
 // dock exactly. qalc and fd answer in the background (request()).
 Singleton {
     id: svc
-
-    property var dock: null
     // emitted by AppLauncherView's switcher pill; Modules/ClipboardManager listens and opens itself
     signal switchToClipboard()
 
@@ -258,21 +256,21 @@ Singleton {
 
     function windows() {
         const all = Hyprland.toplevels.values;
-        return svc.dock ? all.filter(t => svc.dock.isGenuineWindow(t)) : all;
+        return all.filter(t => Dock.isGenuineWindow(t));
     }
     function windowResult(t, score) {
         const ipc = t.lastIpcObject || {};
         const appId = String(t.wayland?.appId || ipc.class || ipc.initialClass || "");
         const title = String(t.title || ipc.title || appId);
         const ws = String(t.workspace?.name ?? "");
-        const where = ws.startsWith("special:") ? (svc.dock && svc.dock.isMinimized(t) ? "Minimized" : "Scratchpad") : "Workspace " + ws;
+        const where = ws.startsWith("special:") ? (Dock.isMinimized(t) ? "Minimized" : "Scratchpad") : "Workspace " + ws;
         return {
             key: "win:" + t.address,
             kind: "window",
             section: "Windows",
             title: title,
             subtitle: where + " · " + appId,
-            iconName: String(svc.dock ? svc.dock.iconForApp(appId, t, title) : appId.toLowerCase()),
+            iconName: String(Dock.iconForApp(appId, t, title) || appId.toLowerCase()),
             glyph: "select_window",
             address: String(t.address || ""),
             workspaceId: t.workspace?.id ?? 0,
@@ -319,18 +317,50 @@ Singleton {
         return s.split(/[\s\-_/.]+/).filter(w => w.length > 0);
     }
 
-    function scoreApp(app, tokens) {
-        const name = (app.name || "").toLowerCase();
-        const appId = (app.id || "").toLowerCase().replace(/\.desktop$/i, "");
-        const execBin = (app.execString || "").toLowerCase().split(/\s+/)[0].replace(/^.*\//, "");
-        const generic = (app.genericName || "").toLowerCase();
-        const comment = (app.comment || "").toLowerCase();
-        const keywords = svc.list(app.keywords).map(k => k.toLowerCase());
-        const categories = svc.list(app.categories).map(c => c.toLowerCase());
-
+    // the lower-cased fields and words a search scores an app on, read from its DesktopEntry once per entry
+    // change (`_index`) instead of on every keystroke: reading entry properties from JS is the slow part
+    function prepApp(e) {
+        const name = String(e.name || "").toLowerCase();
+        const generic = String(e.genericName || "").toLowerCase();
+        const comment = String(e.comment || "").toLowerCase();
         const nameWords = svc.words(name);
-        const genWords = svc.words(generic);
-        const comWords = svc.words(comment);
+        return {
+            e: e,
+            id: e.id,
+            name: name,
+            appId: String(e.id || "").toLowerCase().replace(/\.desktop$/i, ""),
+            execBin: String(e.execString || "").toLowerCase().split(/\s+/)[0].replace(/^.*\//, ""),
+            generic: generic,
+            comment: comment,
+            keywords: svc.list(e.keywords).map(k => k.toLowerCase()),
+            categories: svc.list(e.categories).map(c => c.toLowerCase()),
+            nameWords: nameWords,
+            initials: nameWords.map(w => w[0]).join(""),
+            genWords: svc.words(generic),
+            comWords: svc.words(comment),
+            acts: svc.actionsOf(e).map(a => {
+                const n = String(a.name || "").toLowerCase();
+                return { a: a, name: n, words: svc.words(n), result: null };
+            }),
+            // the result objects are made once and kept: an unchanged row then stays the same object across
+            // keystrokes, so the results list keeps its delegate instead of building it again
+            result: null
+        };
+    }
+    readonly property var _index: svc.apps.map(e => svc.prepApp(e))
+
+    function scoreApp(app, tokens) {
+        const name = app.name;
+        const appId = app.appId;
+        const execBin = app.execBin;
+        const generic = app.generic;
+        const comment = app.comment;
+        const keywords = app.keywords;
+        const categories = app.categories;
+
+        const nameWords = app.nameWords;
+        const genWords = app.genWords;
+        const comWords = app.comWords;
 
         let totalScore = 0;
         for (const token of tokens) {
@@ -345,7 +375,7 @@ Singleton {
                 tokenScore = 7200;
             } else if (appId.startsWith(token) || execBin.startsWith(token)) {
                 tokenScore = 6500;
-            } else if (nameWords.map(w => w[0]).join("").startsWith(token)) {
+            } else if (app.initials.startsWith(token)) {
                 tokenScore = 6000;
             } else if (name.includes(token)) {
                 tokenScore = 5200 - name.indexOf(token) * 15;
@@ -388,10 +418,10 @@ Singleton {
 
     // tokens may match either the app's words or the action's ("fire priv" -> Firefox: New Private Window)
     function scoreAction(e, a, tokens) {
-        const act = (a.name || "").toLowerCase();
-        const app = (e.name || "").toLowerCase();
-        const actWords = svc.words(act);
-        const appWords = svc.words(app);
+        const act = a.name;
+        const app = e.name;
+        const actWords = a.words;
+        const appWords = e.nameWords;
         let total = 0;
         let hitAction = false;
         for (const token of tokens) {
@@ -789,7 +819,7 @@ Singleton {
     readonly property var home: {
         data.launches;
         data.hidden;
-        const pins = svc.dock ? svc.dock.pinned : [];
+        const pins = Dock.pinned;
         const seen = new Set();
         const grid = [];
         for (const p of pins) {
@@ -869,16 +899,20 @@ Singleton {
         } else {
             const tokens = q.split(/\s+/).filter(t => t.length > 0);
             const groups = { Apps: [], Games: [], Actions: [], Windows: [] };
-            for (const e of svc.apps) {
-                const s = svc.scoreApp(e, tokens);
+            for (const p of svc._index) {
+                const s = svc.scoreApp(p, tokens);
                 if (s > 0) {
-                    const r = svc.appResult(e, s);
+                    const r = p.result ?? (p.result = svc.appResult(p.e, 0));
+                    r.score = s;
                     groups[r.section].push(r);
                 }
-                for (const a of svc.actionsOf(e)) {
-                    const sa = svc.scoreAction(e, a, tokens);
-                    if (sa > 0)
-                        groups.Actions.push(svc.actionResult(e, a, sa));
+                for (const pa of p.acts) {
+                    const sa = svc.scoreAction(p, pa, tokens);
+                    if (sa > 0) {
+                        const r = pa.result ?? (pa.result = svc.actionResult(p.e, pa.a, 0));
+                        r.score = sa;
+                        groups.Actions.push(r);
+                    }
                 }
             }
             for (const t of svc.windows()) {
@@ -1055,7 +1089,8 @@ Singleton {
             if (!e)
                 return false;
             svc.recordLaunch(e.id);
-            e.execute();
+            if (!svc.launch(e))
+                e.execute();
             return true;
         }
         case "action": {
@@ -1066,15 +1101,16 @@ Singleton {
             if (!a)
                 return false;
             svc.recordLaunch(e.id);
-            a.execute();
+            if (!svc.launch(e, a))
+                a.execute();
             return true;
         }
         case "window": {
             // a minimized window goes back through the dock; otherwise raised too, like Mission Control, so
             // a floating window left under another one doesn't lose focus again to follow_mouse
             const t = svc.toplevelByAddress(r.address);
-            if (t && svc.dock && svc.dock.isMinimized(t)) {
-                svc.dock.focusToplevel(t);
+            if (t && Dock.isMinimized(t)) {
+                Dock.focusToplevel(t);
             } else if (r.address) {
                 const a = String(r.address);
                 const addr = a.startsWith("0x") ? a : "0x" + a;
@@ -1113,25 +1149,193 @@ Singleton {
         return false;
     }
 
+    // ---- launching through Hyprland. execute() runs an app from the shell, so it inherits the shell's own
+    // long-stale HL_INITIAL_WORKSPACE_TOKEN. Started by Hyprland's exec_cmd instead, each launch gets a fresh
+    // token (misc:initial_workspace_tracking): its window opens on the workspace it was launched from even
+    // when the user switches away first, and forks inherit the token. A window that misses it (opened by an
+    // already-running process, a Steam game) is moved there when it maps. Each launch stays pending until
+    // its window shows up, for the launch snackbar:
+    //   launchSlow(l): still no window after slowAfter; launchOpened(l, address, elsewhere): its window
+    //   mapped (address "" when an already-running app only took focus), elsewhere = the launch workspace
+    //   isn't the focused one; launchGaveUp(l): nothing within giveUpAfter.
+    // l = { key, entryId, id, name, icon, startupClass, steamId, ws, wsName, at, slow }
+    readonly property int slowAfter: 1500
+    readonly property int giveUpAfter: 60000
+    property var pending: []
+    property int _launchSeq: 0
+    // windows that mapped before setting their class (Spotify): address -> tries
+    property var _late: ({})
+    signal launchSlow(var launch)
+    signal launchOpened(var launch, string address, bool elsewhere)
+    signal launchGaveUp(var launch)
+
+    function _sq(s) {
+        return "'" + String(s).replace(/'/g, "'\\''") + "'";
+    }
+
+    // run a command list through Hyprland's exec (sh -c there, so `exec` keeps the pid); falls back to a
+    // plain exec from the shell when hyprctl doesn't answer "ok"
+    function launchCommand(cmd, wd) {
+        const args = Array.from(cmd || []).map(String);
+        if (args.length === 0)
+            return false;
+        let line = "exec " + args.map(svc._sq).join(" ");
+        if (wd)
+            line = "cd -- " + svc._sq(wd) + " && " + line;
+        // a Lua long string needs no escaping, as long as its closing bracket isn't in the text
+        let eq = "=";
+        while (line.includes("]" + eq + "]"))
+            eq += "=";
+        const call = "hl.dsp.exec_cmd([" + eq + "[" + line + "]" + eq + "])";
+        Quickshell.execDetached(["sh", "-c",
+            'r=$(/usr/bin/hyprctl dispatch "$1" 2>&1); [ "$r" = ok ] && exit 0; [ -n "$2" ] && cd -- "$2"; shift 2; exec "$@"',
+            "sh", call, wd || ""].concat(args));
+        return true;
+    }
+
+    function launch(entry, action) {
+        if (!entry)
+            return false;
+        const cmd = action ? action.command : entry.command;
+        if (!svc.launchCommand(cmd, entry.workingDirectory))
+            return false;
+        const ws = Hyprland.focusedWorkspace;
+        const steam = Array.from(cmd).join(" ").match(/rungameid\/(\d+)/);
+        const l = {
+            key: ++svc._launchSeq,
+            entryId: String(entry.id || ""),
+            id: svc.normId(entry),
+            name: String(entry.name || ""),
+            icon: String(entry.icon || ""),
+            startupClass: String(entry.startupClass || "").toLowerCase(),
+            steamId: steam ? steam[1] : "",
+            ws: ws ? ws.id : 0,
+            wsName: ws ? String(ws.name) : "",
+            at: Date.now(),
+            slow: false
+        };
+        svc.pending = svc.pending.concat([l]);
+        launchClock.start();
+        return true;
+    }
+
+    function goToWindow(address) {
+        if (!address)
+            return;
+        const a = String(address);
+        Quickshell.execDetached(["/usr/bin/hyprctl", "dispatch",
+            'hl.dsp.focus({ window = "address:' + (a.startsWith("0x") ? a : "0x" + a) + '" })']);
+    }
+
+    function _matches(l, cls) {
+        const low = String(cls || "").toLowerCase();
+        if (!low)
+            return false;
+        if (l.steamId && low === "steam_app_" + l.steamId)
+            return true;
+        if ((l.startupClass && low === l.startupClass) || low === l.id || l.id.endsWith("." + low))
+            return true;
+        const e = DesktopEntries.byId(cls) ?? DesktopEntries.byId(low) ?? DesktopEntries.heuristicLookup(cls);
+        return !!e && svc.normId(e) === l.id;
+    }
+
+    // a window of a pending app showed up: `mapped` = it just opened (openwindow), else an existing window
+    // took focus (a single-instance app that was already running)
+    function _resolve(address, wsName, cls, mapped) {
+        const i = svc.pending.findIndex(l => svc._matches(l, cls));
+        if (i < 0)
+            return;
+        const l = svc.pending[i];
+        // focus going back to the window under the launcher as it closes isn't the app answering
+        if (!mapped && Date.now() - l.at < 400)
+            return;
+        svc.pending = svc.pending.filter((_, j) => j !== i);
+        if (mapped && l.wsName !== "" && wsName !== l.wsName) {
+            const target = l.ws > 0 ? String(l.ws) : '"' + l.wsName + '"';
+            Quickshell.execDetached(["/usr/bin/hyprctl", "dispatch",
+                'hl.dsp.window.move({ workspace = ' + target + ', follow = false, window = "address:' + address + '" })']);
+        }
+        const cur = Hyprland.focusedWorkspace;
+        const elsewhere = mapped && !!cur && l.wsName !== "" && String(cur.name) !== l.wsName;
+        svc.launchOpened(l, mapped ? address : "", elsewhere);
+    }
+
+    Connections {
+        target: Hyprland
+        enabled: svc.pending.length > 0
+        function onRawEvent(ev) {
+            if (ev.name === "openwindow") {
+                // address,workspace,class,title (the title may hold commas)
+                const p = ev.data.split(",");
+                const address = "0x" + String(p[0]).replace(/^0x/, "");
+                if (p[2])
+                    svc._resolve(address, p[1], p[2], true);
+                else
+                    svc._late = Object.assign({}, svc._late, { [address]: 0 });
+            } else if (ev.name === "activewindow") {
+                // class,title
+                const cls = ev.data.split(",")[0];
+                if (cls)
+                    svc._resolve("", "", cls, false);
+            }
+        }
+    }
+
+    Timer {
+        id: launchClock
+        interval: 250
+        repeat: true
+        onTriggered: {
+            const late = Object.keys(svc._late);
+            if (late.length > 0) {
+                Hyprland.refreshToplevels();
+                const next = {};
+                for (const address of late) {
+                    const t = Hyprland.toplevels.values.find(w => "0x" + String(w.address).replace(/^0x/, "") === address);
+                    const o = t ? t.lastIpcObject : null;
+                    if (o && o.class)
+                        svc._resolve(address, o.workspace ? String(o.workspace.name) : "", o.class, true);
+                    else if (svc._late[address] < 12)
+                        next[address] = svc._late[address] + 1;
+                }
+                svc._late = next;
+            }
+            const now = Date.now();
+            const keep = [];
+            for (const l of svc.pending) {
+                if (now - l.at >= svc.giveUpAfter) {
+                    svc.launchGaveUp(l);
+                    continue;
+                }
+                if (!l.slow && now - l.at >= svc.slowAfter) {
+                    const s = Object.assign({}, l, { slow: true });
+                    keep.push(s);
+                    svc.launchSlow(s);
+                    continue;
+                }
+                keep.push(l);
+            }
+            svc.pending = keep;
+            if (keep.length === 0 && Object.keys(svc._late).length === 0)
+                stop();
+        }
+    }
+
     function dockId(entryOrId) {
         return svc.normId(entryOrId);
     }
     function isPinned(entryOrId) {
         const cleanId = svc.dockId(entryOrId);
-        return cleanId !== "" && !!svc.dock && svc.dock.isPinned(cleanId);
+        return cleanId !== "" && Dock.isPinned(cleanId);
     }
     function togglePin(entryOrId) {
         const raw = typeof entryOrId === "string" ? entryOrId : String(entryOrId && entryOrId.id || "");
         if (!raw)
             return;
         const cleanId = svc.dockId(raw);
-        if (svc.dock) {
-            if (svc.dock.isPinned(cleanId))
-                svc.dock.unpin(cleanId);
-            else
-                svc.dock.pin(cleanId, raw.replace(/\.desktop$/, ""));
-        } else {
-            Quickshell.execDetached(["qs", "ipc", "call", "dock", "pin", cleanId]);
-        }
+        if (Dock.isPinned(cleanId))
+            Dock.unpin(cleanId);
+        else
+            Dock.pin(cleanId, raw.replace(/\.desktop$/, ""));
     }
 }

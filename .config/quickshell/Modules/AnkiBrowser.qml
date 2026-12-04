@@ -777,7 +777,7 @@ Item {
                                 else
                                     AnkiReview.batchStartUpgrade(br.bulkNotes());
                             }
-                            Tooltip { text: br.selCount > 1 ? "Batch remine snapshots (720p)" : "Remine card…" }
+                            Tooltip { text: br.selCount > 1 ? "Batch remine" : "Remine card" }
                         }
                         // inline text input for Tag / Untag / Move / Set Due Date
                         Collapse {

@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import Quickshell
+import Quickshell.Hyprland
 import Quickshell.Io
 import Quickshell.Wayland
 import qs
@@ -24,6 +25,7 @@ PanelWindow {
     property var albumPopup: null
     property var tasksPopup: null
     property var tasksQuickMenu: null
+    property var hydrationPopup: null
     property var immersionPopup: null
     property var ankiPopup: null
     property var systemStatusPopup: null
@@ -36,6 +38,7 @@ PanelWindow {
     readonly property Item clockFocusAnchor: clock.focusAnchor
     readonly property alias mediaChip: media
     readonly property alias tasksChip: tasks
+    readonly property alias hydrationChip: hydration
     readonly property alias immersionChip: immersion
     readonly property alias ankiChip: anki
     readonly property alias statsChip: stats
@@ -59,8 +62,8 @@ PanelWindow {
     visible: !Tv.gameWs
     WlrLayershell.layer: WlrLayer.Top
     anchors { top: true; left: true; right: true }
-    // 8 px top margin + 46 px island + 40 px headroom for level-3 shadows and below: true tooltips
-    implicitHeight: edgeMargin + islandHeight + 40
+    // 8 px top margin + 46 px island + 56 px transparent click-through headroom for shadows and below: true tooltips
+    implicitHeight: edgeMargin + islandHeight + 56
     exclusiveZone: edgeMargin + islandHeight
     color: "transparent"
 
@@ -157,6 +160,10 @@ PanelWindow {
                 popup: bar.tasksPopup
                 quickMenu: bar.tasksQuickMenu
             }
+            TopBarHydration {
+                id: hydration
+                popup: bar.hydrationPopup
+            }
             TopBarImmersion {
                 id: immersion
                 popup: bar.immersionPopup
@@ -201,7 +208,9 @@ PanelWindow {
         quickActions: bar.quickActions
     }
 
-    // ---- Daily Milestone ShapeBurst Overlay (0% CPU at rest, click-through) ----
+    // ---- Daily Milestone ShapeBurst Overlay (0% CPU at rest, click-through, visibility-gated) ----
+    readonly property bool barSeen: bar.visible && !Tv.up && !Session.blocked
+        && !(Hyprland.focusedMonitor?.activeWorkspace?.hasFullscreen ?? false)
     property bool _celebrationReady: false
     property int _prevTasksPending: -1
     property int _prevPomodoroDone: -1
@@ -216,9 +225,7 @@ PanelWindow {
         }
         const pad = milestoneBurst.spreadX + 16;
         ox = Math.max(pad, Math.min(Math.max(pad, bar.width - pad), ox));
-        milestoneBurst.burst(ox, oy);
-        if (playSound)
-            UiCues.play("celebrate");
+        milestoneBurst.burst(ox, oy, playSound === undefined ? true : !!playSound);
     }
 
     function celebrateChip(chip, playSound) {
@@ -232,6 +239,9 @@ PanelWindow {
         case "tasks":
             celebrateItem(tasks, playSound);
             break;
+        case "hydration":
+            celebrateItem(hydration, playSound);
+            break;
         case "focus":
             celebrateItem(clock.focusAnchor, playSound);
             break;
@@ -241,13 +251,27 @@ PanelWindow {
         }
     }
 
-    ShapeBurst {
-        id: milestoneBurst
-        anchors.fill: parent
-        z: 50
-        spreadX: 74
-        spreadY: 30
-        directionY: 1
+    PanelWindow {
+        id: burstWin
+        screen: bar.screen
+        WlrLayershell.namespace: "quickshell:shape_burst"
+        WlrLayershell.layer: WlrLayer.Overlay
+        WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+        anchors { top: true; left: true; right: true }
+        implicitHeight: bar.edgeMargin + bar.islandHeight + 120
+        exclusiveZone: -1
+        color: "transparent"
+        mask: Region {}
+        visible: milestoneBurst.active
+
+        ShapeBurst {
+            id: milestoneBurst
+            anchors.fill: parent
+            seen: bar.barSeen
+            spreadX: 74
+            spreadY: 30
+            directionY: 1
+        }
     }
 
     Timer {
@@ -264,14 +288,21 @@ PanelWindow {
     Connections {
         target: Anki
         function onGoalReached() {
-            bar.celebrateItem(anki, false);
+            bar.celebrateItem(anki, true);
         }
     }
 
     Connections {
         target: Immersion
         function onGoalReached() {
-            bar.celebrateItem(immersion, false);
+            bar.celebrateItem(immersion, true);
+        }
+    }
+
+    Connections {
+        target: Hydration
+        function onGoalReached() {
+            bar.celebrateItem(hydration, true);
         }
     }
 
@@ -293,7 +324,7 @@ PanelWindow {
             const was = bar._prevPomodoroDone;
             bar._prevPomodoroDone = now;
             if (bar._celebrationReady && was >= 0 && now > was)
-                bar.celebrateItem(clock.focusAnchor, false);
+                bar.celebrateItem(clock.focusAnchor, true);
         }
     }
 

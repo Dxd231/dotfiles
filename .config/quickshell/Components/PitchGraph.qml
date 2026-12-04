@@ -56,12 +56,10 @@ Item {
 
     readonly property string patternName: !known ? "" : pos === 0 ? "平板" : pos === 1 ? "頭高" : pos === n ? "尾高" : "中高"
 
-    property real _w: (n + (known ? 1 : 0)) * cell
-    property real _h: (known ? lowY + 8 : 0) + textSize + 8
-    Behavior on _w { enabled: graph.animate; Spring { speed: "fast" } }
-    Behavior on _h { enabled: graph.animate; Spring { speed: "fast" } }
-    implicitWidth: Math.max(0, _w)
-    implicitHeight: Math.max(0, _h)
+    SpringValue { id: wSpring; target: (graph.n + (graph.known ? 1 : 0)) * graph.cell; instant: !graph.animate; stiffness: 800; ratio: 0.6; epsilon: 0.1 }
+    SpringValue { id: hSpring; target: (graph.known ? graph.lowY + 8 : 0) + graph.textSize + 8; instant: !graph.animate; stiffness: 800; ratio: 0.6; epsilon: 0.1 }
+    implicitWidth: Math.max(0, wSpring.value)
+    implicitHeight: Math.max(0, hSpring.value)
 
     Shape {
         opacity: graph.known ? 1 : 0
@@ -86,8 +84,8 @@ Item {
             width: 7
             height: 7
             x: (index + 0.5) * graph.cell - width / 2
-            y: (graph.isHigh(index) ? graph.highY : graph.lowY) - height / 2
-            Behavior on y { enabled: graph.animate; Spring { speed: "fast" } }
+            SpringValue { id: dotY; target: (graph.isHigh(dotSlot.index) ? graph.highY : graph.lowY) - dotSlot.height / 2; instant: !graph.animate; stiffness: 800; ratio: 0.6; epsilon: 0.1 }
+            y: dotY.value
             Appear { delay: 40 + dotSlot.index * 35; lift: 4; from: 0.4 }
             Rectangle {
                 anchors.fill: parent
@@ -100,8 +98,8 @@ Item {
         }
     }
     Row {
-        y: graph.known ? graph.lowY + 8 : 0
-        Behavior on y { enabled: graph.animate; Spring { speed: "fast" } }
+        SpringValue { id: moraeY; target: graph.known ? graph.lowY + 8 : 0; instant: !graph.animate; stiffness: 800; ratio: 0.6; epsilon: 0.1 }
+        y: moraeY.value
         Repeater {
             model: graph.morae
             StyledText {

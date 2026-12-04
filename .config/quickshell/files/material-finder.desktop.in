@@ -8,7 +8,7 @@ Icon=material-finder
 Terminal=false
 Categories=Utility;FileManager;
 Keywords=files;folders;explorer;finder;file manager;
-MimeType=inode/directory;
+MimeType=inode/directory;inode/mount-point;
 StartupWMClass=qs-files
 Actions=new-window;
 

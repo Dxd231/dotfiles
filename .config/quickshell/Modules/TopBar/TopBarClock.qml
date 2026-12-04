@@ -242,15 +242,19 @@ ButtonGroup {
 
         checked: !!clock.focusPopup && clock.focusPopup.isOpen
         color: checked ? Colors.primary
-            : Pomodoro.active ? Colors.tertiary_container
+            : Pomodoro.active ? Colors.primary_container
             : Colors.surface_container_high
         contentColor: checked ? Colors.on_primary
-            : Pomodoro.active ? Colors.on_tertiary_container
+            : Pomodoro.active ? Colors.on_primary_container
             : Colors.on_surface
         tip: Pomodoro.active
-            ? (Pomodoro.onBreak ? "Break · " + Pomodoro.label : "Focus · " + Pomodoro.label)
+            ? (Pomodoro.onBreak ? "Break " + Pomodoro.label : "Focus " + Pomodoro.label)
             : "Focus timer"
         forceTip: true
+
+        readonly property real _fPadL: groupDelta >= 0 ? 5 + groupDelta / 2 : Math.max(2, 5 + groupDelta * (3 / 13))
+        readonly property real _fPadR: groupDelta >= 0 ? 14 + groupDelta / 2 : Math.max(4, 14 + groupDelta * (10 / 13))
+        minGroupWidth: showTime ? Math.max(38, implicitWidth - 13) : 0
 
         SpringValue {
             id: focusW
@@ -264,19 +268,23 @@ ButtonGroup {
 
         ShapeBadge {
             id: focusBadge
-            x: focusSeg.showTime ? 5 : Math.round((focusSeg.width - width) / 2)
+            x: focusSeg.showTime ? focusSeg._fPadL : Math.round((focusSeg.width - width) / 2)
             anchors.verticalCenter: parent.verticalCenter
             width: 26
             height: 26
+            opacity: focusSeg.checked ? 0 : 1
+            visible: opacity > 0
+            Behavior on opacity { Fade {} }
             shapeRest: "circle"
             shapeActive: "sunny"
             calmRest: false
-            active: Pomodoro.active || focusSeg.hovered || focusSeg.checked
-            hovered: focusSeg.hovered
+            active: Pomodoro.active
+            hovered: false
+            ownHover: false
             color: focusSeg.checked ? Qt.alpha(Colors.on_primary, 0.20)
-                : Pomodoro.active ? Colors.tertiary
+                : Pomodoro.active ? Colors.primary
                 : Colors.secondary_container
-            badgeScale: focusSeg.pressed ? 0.92 : focusSeg.hovered ? 1.07 : 1.0
+            badgeScale: focusSeg.pressed ? 0.92 : focusSeg.checked ? 0.72 : 1.0
         }
 
         Icon {
@@ -286,13 +294,13 @@ ButtonGroup {
             name: Pomodoro.onBreak ? "coffee" : "timer"
             filled: true
             color: focusSeg.checked ? Colors.on_primary
-                : Pomodoro.active ? Colors.on_tertiary
+                : Pomodoro.active ? Colors.on_primary
                 : Colors.on_secondary_container
         }
 
         Item {
             x: focusBadge.x + focusBadge.width + 6
-            width: Math.max(0, focusSeg.width - x - 14)
+            width: Math.max(0, focusSeg.width - x - focusSeg._fPadR)
             height: parent.height
             clip: true
             opacity: focusSeg.showTime ? 1 : 0

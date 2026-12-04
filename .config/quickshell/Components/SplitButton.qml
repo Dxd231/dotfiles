@@ -11,6 +11,7 @@ Row {
 
     property string text
     property string icon
+    property bool iconFilled: false
     property string size: "s"              // xs | s | m | l
     property string style: "filled"        // filled | tonal | elevated
     property bool checked: false
@@ -18,6 +19,8 @@ Row {
     property string trailingTip: "More options"
     property string trailingKeys: ""
     property bool animate: true
+    property color color: _bg
+    property color contentColor: _fg
 
     signal clicked()
     signal trailingClicked()
@@ -82,8 +85,8 @@ Row {
             instant: !split.animate
         }
         animate: split.animate
-        color: split._bg
-        contentColor: split._fg
+        color: split.color
+        contentColor: split.contentColor
         restRadius: _outer
         pressedRadius: _outer
         topLeftRadius: _outer
@@ -109,6 +112,7 @@ Row {
                 visible: split.icon !== ""
                 anchors.verticalCenter: parent.verticalCenter
                 name: split.icon
+                filled: split.iconFilled
                 size: split._t.leadIcon
                 color: leading.contentColor
                 fadeColor: false
@@ -141,8 +145,8 @@ Row {
         implicitHeight: split._t.height
         implicitWidth: split._t.trailIcon + split._t.trailPad * 2
         animate: split.animate
-        color: split._bg
-        contentColor: split._fg
+        color: split.color
+        contentColor: split.contentColor
         restRadius: _outer
         pressedRadius: _outer
         topLeftRadius: _in

@@ -236,26 +236,16 @@ Scope {
                     }
                 }
 
-                // Category eyebrow pill
-                Rectangle {
+                // Editorial category eyebrow (no decorative pill)
+                StyledText {
                     Layout.alignment: Qt.AlignHCenter
                     Layout.topMargin: 8
-                    implicitWidth: eyeLabel.implicitWidth + 24
-                    implicitHeight: 28
-                    radius: Motion.shapeFull
-                    color: root.heroColor
-                    Behavior on color { ColorFade {} }
-                    Appear { shown: root.closing; delay: 40; lift: 6 }
-
-                    StyledText {
-                        id: eyeLabel
-                        anchors.centerIn: parent
-                        role: "labelMedium"
-                        emphasized: true
-                        preset: "eyebrow"
-                        color: root.onHero
-                        text: root.eyebrow
-                    }
+                    role: "labelMedium"
+                    emphasized: true
+                    preset: "eyebrow"
+                    color: root.fullColor
+                    text: root.eyebrow
+                    Appear { shown: root.closing; delay: 40; lift: 6; frameSpring: true }
                 }
 
                 StyledText {
@@ -265,7 +255,7 @@ Scope {
                     preset: "hero"
                     color: Colors.on_surface
                     text: root.info.title
-                    Appear { shown: root.closing; delay: 70; lift: 8 }
+                    Appear { shown: root.closing; delay: 70; lift: 8; frameSpring: true }
                 }
 
                 // the line cross-fades (and lifts a little) when its words change
@@ -305,50 +295,65 @@ Scope {
                     Appear { shown: root.closing; delay: 110; lift: 6 }
                 }
 
-                // Sculpted tonal well for the windows still being asked
-                Rectangle {
+                // Segmented M3E list for the windows still being asked (2 px seams, shapeLarge / shapeExtraSmall)
+                ColumnLayout {
                     visible: root.rows.length > 0
                     Layout.fillWidth: true
-                    implicitHeight: rowsCol.implicitHeight + 20
-                    radius: Motion.shapeExtraLarge
-                    color: Colors.surface_container
-                    clip: true
-                    Appear { shown: root.closing; delay: 140; lift: 10 }
+                    spacing: 2
+                    Appear { shown: root.closing; delay: 140; lift: 10; frameSpring: true }
 
-                    ColumnLayout {
-                        id: rowsCol
-                        anchors.left: parent.left
-                        anchors.right: parent.right
-                        anchors.top: parent.top
-                        anchors.leftMargin: 16
-                        anchors.rightMargin: 16
-                        anchors.topMargin: 10
-                        spacing: 0
+                    Repeater {
+                        id: rowRep
+                        model: ScriptModel { values: root.rows.slice(0, root.maxRows); objectProp: "t" }
+                        delegate: Item {
+                            id: row
+                            required property var modelData
+                            required property int index
+                            readonly property bool isFirst: index === 0
+                            readonly property bool isLast: index === rowRep.count - 1
+                            Layout.fillWidth: true
+                            // 1 -> 0 once the window is gone: the row ticks off, then collapses
+                            SpringValue {
+                                id: aliveSpring
+                                target: row.modelData.gone ? 0 : 1
+                                stiffness: 420
+                                ratio: 0.82
+                                epsilon: 0.005
+                            }
+                            SpringValue {
+                                id: iconPop
+                                target: row.modelData.gone ? 1 : 0.9
+                                stiffness: 800
+                                ratio: 0.6
+                                epsilon: 0.002
+                            }
+                            SpringValue {
+                                id: waitPop
+                                target: Power.stuck && !row.modelData.gone ? 1 : 0
+                                stiffness: 380
+                                ratio: 0.8
+                                epsilon: 0.002
+                            }
+                            readonly property real alive: aliveSpring.value
+                            implicitHeight: Math.max(0, 52 * alive)
+                            opacity: Math.max(0, Math.min(1, alive * 2 - 0.3))
+                            clip: true
 
-                        Repeater {
-                            model: ScriptModel { values: root.rows.slice(0, root.maxRows); objectProp: "t" }
-                            delegate: Item {
-                                id: row
-                                required property var modelData
-                                Layout.fillWidth: true
-                                // 1 -> 0 once the window is gone: the row ticks off, then collapses
-                                SpringValue {
-                                    id: aliveSpring
-                                    target: row.modelData.gone ? 0 : 1
-                                    stiffness: 420
-                                    ratio: 0.82
-                                    epsilon: 0.005
-                                }
-                                readonly property real alive: aliveSpring.value
-                                implicitHeight: Math.max(0, 48 * alive)
-                                opacity: Math.max(0, Math.min(1, alive * 2 - 0.3))
-                                clip: true
+                            Rectangle {
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.verticalCenter: parent.verticalCenter
+                                height: 52
+                                topLeftRadius: row.isFirst ? Motion.shapeLarge : Motion.shapeExtraSmall
+                                topRightRadius: row.isFirst ? Motion.shapeLarge : Motion.shapeExtraSmall
+                                bottomLeftRadius: row.isLast ? Motion.shapeLarge : Motion.shapeExtraSmall
+                                bottomRightRadius: row.isLast ? Motion.shapeLarge : Motion.shapeExtraSmall
+                                color: Colors.surface_container
 
                                 RowLayout {
-                                    anchors.left: parent.left
-                                    anchors.right: parent.right
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    height: 48
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 14
+                                    anchors.rightMargin: 14
                                     spacing: 12
 
                                     Item {
@@ -367,10 +372,9 @@ Scope {
                                         Icon {
                                             anchors.centerIn: parent
                                             opacity: row.modelData.icon === "" || row.modelData.gone ? 1 : 0
-                                            scale: row.modelData.gone ? 1 : 0.9
+                                            scale: iconPop.value
                                             visible: opacity > 0
                                             Behavior on opacity { Fade {} }
-                                            Behavior on scale { Spring { speed: "fast" } }
                                             name: row.modelData.gone ? "check_circle" : "web_asset"
                                             size: 24
                                             color: row.modelData.gone ? root.fullColor : Colors.on_surface_variant
@@ -399,125 +403,56 @@ Scope {
                                     }
 
                                     // still open well after being asked: it is waiting on its user
-                                    Rectangle {
-                                        readonly property bool on: Power.stuck && !row.modelData.gone
-                                        visible: opacity > 0
-                                        opacity: on ? 1 : 0
-                                        scale: on ? 1 : 0.6
-                                        Behavior on opacity { Fade { speed: "default" } }
-                                        Behavior on scale { Spring { speed: "default" } }
-                                        implicitWidth: waitLabel.implicitWidth + 22
-                                        implicitHeight: 28
-                                        radius: Motion.shapeFull
-                                        color: root.heroColor
-                                        StyledText {
-                                            id: waitLabel
-                                            anchors.centerIn: parent
-                                            role: "labelMedium"
-                                            emphasized: true
-                                            color: root.onHero
-                                            text: "Waiting for you"
-                                        }
+                                    StyledText {
+                                        visible: waitPop.value > 0.02
+                                        opacity: Math.min(1, waitPop.value)
+                                        scale: 0.75 + 0.25 * waitPop.value
+                                        role: "labelMedium"
+                                        emphasized: true
+                                        color: root.fullColor
+                                        text: "Waiting for you"
                                     }
                                 }
                             }
                         }
+                    }
 
-                        Collapse {
-                            open: root.rows.length > root.maxRows
-                            Layout.topMargin: 4
-                            StyledText {
-                                role: "labelMedium"
-                                color: Colors.on_surface_variant
-                                text: "+" + Math.max(0, root.rows.length - root.maxRows) + " more"
-                            }
+                    Collapse {
+                        open: root.rows.length > root.maxRows
+                        frameSpring: true
+                        Layout.topMargin: 4
+                        StyledText {
+                            leftPadding: 14
+                            role: "labelMedium"
+                            color: Colors.on_surface_variant
+                            text: "+" + Math.max(0, root.rows.length - root.maxRows) + " more"
                         }
                     }
                 }
 
-                // Footer action pills (Cancel tonal + Force role container CTA)
+                // Footer action buttons (androidx ButtonMediumTokens via Components/Button)
                 RowLayout {
                     Layout.fillWidth: true
                     Layout.topMargin: 12
                     spacing: 12
-                    Appear { visible: false; shown: root.closing; delay: 180; lift: 8 }
 
                     Item { Layout.fillWidth: true }
 
-                    // Cancel tonal pill
-                    Rectangle {
-                        implicitWidth: cancelLabel.implicitWidth + 36
-                        implicitHeight: 46
-                        radius: cancelMouse.pressed ? Motion.shapeLarge : height / 2
-                        Behavior on radius { Spring { speed: "fast" } }
-                        color: Colors.surface_container_highest
-                        Behavior on color { ColorFade {} }
-                        clip: true
-
-                        StateLayer {
-                            tint: Colors.on_surface
-                            hovered: cancelMouse.containsMouse
-                            pressed: cancelMouse.pressed
-                        }
-                        MouseArea {
-                            id: cancelMouse
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: Power.cancel()
-                        }
-                        StyledText {
-                            id: cancelLabel
-                            anchors.centerIn: parent
-                            role: "titleMedium"
-                            emphasized: true
-                            color: Colors.on_surface
-                            text: "Cancel"
-                        }
+                    Button {
+                        size: "m"
+                        style: "tonal"
+                        text: "Cancel"
+                        onClicked: Power.cancel()
                     }
 
-                    // Primary force CTA pill
-                    Rectangle {
-                        implicitWidth: forceRow.implicitWidth + 36
-                        implicitHeight: 46
-                        radius: forceMouse.pressed ? Motion.shapeLarge : height / 2
-                        Behavior on radius { Spring { speed: "fast" } }
+                    Button {
+                        size: "m"
+                        style: "filled"
+                        icon: "arrow_forward"
+                        text: root.info.word + " now"
                         color: root.heroColor
-                        Behavior on color { ColorFade {} }
-                        clip: true
-
-                        StateLayer {
-                            tint: root.onHero
-                            hovered: forceMouse.containsMouse
-                            pressed: forceMouse.pressed
-                        }
-                        MouseArea {
-                            id: forceMouse
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: Power.force()
-                        }
-                        Row {
-                            id: forceRow
-                            anchors.centerIn: parent
-                            spacing: 8
-                            StyledText {
-                                anchors.verticalCenter: parent.verticalCenter
-                                role: "titleMedium"
-                                emphasized: true
-                                color: root.onHero
-                                Behavior on color { ColorFade {} }
-                                text: root.info.word + " now"
-                            }
-                            Icon {
-                                anchors.verticalCenter: parent.verticalCenter
-                                name: "arrow_forward"
-                                size: 20
-                                color: root.onHero
-                                Behavior on color { ColorFade {} }
-                            }
-                        }
+                        contentColor: root.onHero
+                        onClicked: Power.force()
                     }
                 }
             }
@@ -606,24 +541,15 @@ Scope {
                         }
                     }
 
-                    // Category eyebrow pill
-                    Rectangle {
+                    // Editorial category eyebrow
+                    StyledText {
                         Layout.alignment: Qt.AlignHCenter
-                        implicitWidth: byeEye.implicitWidth + 24
-                        implicitHeight: 28
-                        radius: Motion.shapeFull
-                        color: root.heroColor
-                        Appear { shown: root.leaving; delay: 120; lift: 8 }
-
-                        StyledText {
-                            id: byeEye
-                            anchors.centerIn: parent
-                            role: "labelMedium"
-                            emphasized: true
-                            preset: "eyebrow"
-                            color: root.onHero
-                            text: root.eyebrow
-                        }
+                        role: "labelMedium"
+                        emphasized: true
+                        preset: "eyebrow"
+                        color: root.fullColor
+                        text: root.eyebrow
+                        Appear { shown: root.leaving; delay: 120; lift: 8; frameSpring: true }
                     }
 
                     StyledText {
@@ -633,26 +559,17 @@ Scope {
                         preset: "hero"
                         color: Colors.on_surface
                         text: root.info.title + "…"
-                        Appear { shown: root.leaving; delay: 160; lift: 14 }
+                        Appear { shown: root.leaving; delay: 160; lift: 14; frameSpring: true }
                     }
 
-                    // Subtle cancel hint pill
-                    Rectangle {
+                    // Subtle cancel hint
+                    StyledText {
                         Layout.alignment: Qt.AlignHCenter
                         Layout.topMargin: 8
-                        implicitWidth: byeHint.implicitWidth + 28
-                        implicitHeight: 34
-                        radius: Motion.shapeFull
-                        color: Colors.surface_container_high
-                        Appear { shown: root.leaving; delay: 220; lift: 10 }
-
-                        StyledText {
-                            id: byeHint
-                            anchors.centerIn: parent
-                            role: "labelLarge"
-                            color: Colors.on_surface_variant
-                            text: "Click anywhere to cancel"
-                        }
+                        role: "labelLarge"
+                        color: Colors.on_surface_variant
+                        text: "Click anywhere to cancel"
+                        Appear { shown: root.leaving; delay: 220; lift: 10; frameSpring: true }
                     }
                 }
             }

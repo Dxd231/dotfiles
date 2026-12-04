@@ -1515,8 +1515,13 @@ Item {
                         clip: true
                         spacing: 2
                         // rows only exist while the window shows: the app list is rebuilt once per desktop entry as
-                        // they load, and a closed launcher re-made every row each time (~250 MB left behind)
-                        model: root.results
+                        // they load, and a closed launcher re-made every row each time (~250 MB left behind).
+                        // Diffed, not reset: Launcher.search hands back the same object for an unchanged app or
+                        // action row, so a keystroke builds only the rows that are new
+                        model: ScriptModel {
+                            values: root.results
+                            comparisonMode: ObjectComparison.Identity
+                        }
                         // kept in step by hand: a model reset makes the ListView fall back to row 0, which a plain
                         // binding would not undo
                         currentIndex: root.selectedIndex

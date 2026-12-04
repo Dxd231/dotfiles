@@ -193,12 +193,24 @@ Item {
                             contentColor: selected ? Colors.on_primary_container : Colors.on_surface
                             restRadius: Motion.shapeExtraSmall
                             pressedRadius: Motion.shapeExtraSmall
-                            topLeftRadius: selected ? Motion.shapeLarge : first ? Motion.shapeLarge : Motion.shapeExtraSmall
-                            topRightRadius: topLeftRadius
-                            bottomLeftRadius: selected ? Motion.shapeLarge : last ? Motion.shapeLarge : Motion.shapeExtraSmall
-                            bottomRightRadius: bottomLeftRadius
-                            Behavior on topLeftRadius { Spring { speed: "fast" } }
-                            Behavior on bottomLeftRadius { Spring { speed: "fast" } }
+                            SpringValue {
+                                id: mTopR
+                                target: mRow.selected ? Motion.shapeLarge : mRow.first ? Motion.shapeLarge : Motion.shapeExtraSmall
+                                stiffness: 800
+                                ratio: 0.6
+                                epsilon: 0.2
+                            }
+                            SpringValue {
+                                id: mBotR
+                                target: mRow.selected ? Motion.shapeLarge : mRow.last ? Motion.shapeLarge : Motion.shapeExtraSmall
+                                stiffness: 800
+                                ratio: 0.6
+                                epsilon: 0.2
+                            }
+                            topLeftRadius: mTopR.value
+                            topRightRadius: mTopR.value
+                            bottomLeftRadius: mBotR.value
+                            bottomRightRadius: mBotR.value
                             onClicked: card.modelId = mRow.modelData.id
 
                             Row {

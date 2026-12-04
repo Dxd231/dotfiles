@@ -40,11 +40,12 @@ ShellRoot {
     Timer { interval: root.minMs; running: true; onTriggered: root.minDone = true }
     Timer { interval: root.capMs; running: !root.hold; onTriggered: root.forced = true }
 
-    // ready = awww shows a picture and the main shell has an instance; then a short settle so the bar's
+    // ready = the wallpaper is up (the wallpaper daemon's shown file has a line, or awww shows a picture when the
+    // daemon has handed over to it) and the main shell has an instance; then a short settle so the bar's
     // entrance has started before the cover goes
     Process {
         id: probe
-        command: ["sh", "-c", "awww query 2>/dev/null | grep -q 'currently displaying' && qs list --all 2>/dev/null | grep -q 'Config path: .*/quickshell/shell.qml$'"]
+        command: ["sh", "-c", "{ [ -s \"${XDG_RUNTIME_DIR:-/tmp}/qs-wallpaper/shown\" ] || awww query 2>/dev/null | grep -q 'currently displaying'; } && qs list --all 2>/dev/null | grep -q 'Config path: .*/quickshell/shell.qml$'"]
         onExited: code => {
             if (code === 0)
                 settle.start();

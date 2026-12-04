@@ -263,10 +263,24 @@ Singleton {
             sp._set("nexts", prop, offset > 0 ? (d.next !== undefined ? d.next : sp[prop].length) : next);
             if (prop === "playlists")
                 sp._playlistsIn(old);
+            // asked for whole: the next page follows on its own (capped, a huge library stays bounded)
+            const n = sp.nexts[prop] || 0;
+            if (sp._whole[prop] && prop !== "recent" && n > 0 && n < (sp.totals[prop] || 0) && sp[prop].length < sp.wholeCap)
+                sp._list(prop, prop, n);
         }, (m, c) => {
             sp._set("busy", prop, false);
             sp._fail(m, c);
         });
+    }
+    // lists the Music view's Library shows whole: their later pages load one after another in the background
+    property var _whole: ({})
+    readonly property int wholeCap: 2000
+    function loadWhole(prop) {
+        _set("_whole", prop, true);
+        if (!sp[prop] || sp[prop].length === 0)
+            _list(prop, prop, 0);
+        else
+            loadMore(prop);
     }
     function loadPlaylists() { _list("playlists", "playlists", 0); }
     function loadAlbums() { _list("albums", "albums", 0); }
@@ -1277,9 +1291,9 @@ Singleton {
         function status(): string { return sp.status + (sp.userName ? " (" + sp.userName + ")" : "") + (sp.daysLeft >= 0 ? ", " + sp.daysLeft + " days of sign-in left" : "") + (sp.error ? ": " + sp.error : ""); }
         function login(): void { sp.want = true; sp.login(); }
         function logout(): void { sp.logout(); }
-        function open(): void { sp.show(); }
-        function close(): void { sp.open = false; }
-        function toggle(): void { if (sp.open) sp.open = false; else sp.show(); }
+        function open(): void { Music.openOn(""); }
+        function close(): void { Music.close(); }
+        function toggle(): void { Music.toggle(); }
         // for the TV instance (Soloist stays the one player): a context uri with an offset (index or track uri),
         // or comma-separated track uris starting at `offset`
         function play(target: string, offset: string): void {

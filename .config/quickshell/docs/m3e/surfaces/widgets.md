@@ -51,3 +51,4 @@ Design grammar for the desktop widget family hosted by `Modules/DesktopWidgets.q
 | `WidgetContinue` | No | Full-bleed art + `primary`/`tertiary_container` dock | Split-bento 28→48 px hover morph + unobstructed top art + `cookie9`→`sunny` play medallion |
 | `WidgetWord` | Yes (32 px) | Front `primary_container` / Back `secondary_container` | Two-tone 3D flip + 44 px Zen Maru headword + `tertiary` hanko `ShapeBadge` seal |
 | `WidgetQuote` | Yes (48 px) | `tertiary_container` | XXL 48 px soft-pill editorial + bleeding `sunny` cutout + 6 px pull-quote bar |
+| `WidgetHydration` | No (32 px self-plate) | `primary`/`secondary`/`tertiary_container` | 144 px `WavyRing` (overdrive double-lap) + `cookie9`→`star4` watermark + inline `+1`/`-1` quick-log dock |

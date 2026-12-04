@@ -34,14 +34,14 @@ Item {
     readonly property real oy: (height - bb.h * k) / 2 - bb.y * k
 
     Rectangle {
-        x: map.ox
-        y: map.oy
-        width: Math.max(0, map.mon.w * map.k)
-        height: Math.max(0, map.mon.h * map.k)
-        Behavior on x { Spring { speed: "fast" } }
-        Behavior on y { Spring { speed: "fast" } }
-        Behavior on width { Spring { speed: "fast" } }
-        Behavior on height { Spring { speed: "fast" } }
+        SpringValue { id: monX; target: map.ox; stiffness: 800; ratio: 0.6; epsilon: 0.1 }
+        SpringValue { id: monY; target: map.oy; stiffness: 800; ratio: 0.6; epsilon: 0.1 }
+        SpringValue { id: monW; target: Math.max(0, map.mon.w * map.k); stiffness: 800; ratio: 0.6; epsilon: 0.1 }
+        SpringValue { id: monH; target: Math.max(0, map.mon.h * map.k); stiffness: 800; ratio: 0.6; epsilon: 0.1 }
+        x: monX.value
+        y: monY.value
+        width: monW.value
+        height: monH.value
         radius: map.corner
         color: map.screenColor
         Behavior on color { ColorFade {} }
@@ -53,14 +53,14 @@ Item {
             required property var modelData
             required property int index
             Appear { delay: cell.index * 30 }
-            x: map.ox + modelData.x * map.k
-            y: map.oy + modelData.y * map.k
-            width: Math.max(0, modelData.w * map.k)
-            height: Math.max(0, modelData.h * map.k)
-            Behavior on x { Spring { speed: "fast" } }
-            Behavior on y { Spring { speed: "fast" } }
-            Behavior on width { Spring { speed: "fast" } }
-            Behavior on height { Spring { speed: "fast" } }
+            SpringValue { id: cellX; target: map.ox + cell.modelData.x * map.k; stiffness: 800; ratio: 0.6; epsilon: 0.1 }
+            SpringValue { id: cellY; target: map.oy + cell.modelData.y * map.k; stiffness: 800; ratio: 0.6; epsilon: 0.1 }
+            SpringValue { id: cellW; target: Math.max(0, cell.modelData.w * map.k); stiffness: 800; ratio: 0.6; epsilon: 0.1 }
+            SpringValue { id: cellH; target: Math.max(0, cell.modelData.h * map.k); stiffness: 800; ratio: 0.6; epsilon: 0.1 }
+            x: cellX.value
+            y: cellY.value
+            width: cellW.value
+            height: cellH.value
             radius: map.corner
             color: modelData.addr === map.selectedAddr ? Colors.primary : Qt.alpha(Colors.primary, 0.35)
             Behavior on color { ColorFade {} }

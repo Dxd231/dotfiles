@@ -285,16 +285,26 @@ Item {
                 height: root.rowH
                 opacity: Math.min(1, Math.max(0, rv.value) * 1.6) * row._in
                 transform: Translate { y: (1 - row._in) * 12 }
-                // pressed > selected > hovered > rest, the shape on the fast spatial spring
+                // pressed > selected > hovered > rest, the shape on the 100 Hz expressive fast spatial spring (androidx ListTokens.kt)
                 readonly property real inner: hit.pressed ? Motion.shapeSmall : row.selected ? Motion.shapeLarge : hit.containsMouse ? Motion.shapeMedium : Motion.shapeExtraSmall
-                property real rTop: row.first || row.selected || row.dropping ? Motion.shapeLarge : inner
-                property real rBottom: row.last || row.selected || row.dropping ? Motion.shapeLarge : inner
-                Behavior on rTop { Spring { speed: "fast" } }
-                Behavior on rBottom { Spring { speed: "fast" } }
-                topLeftRadius: rTop
-                topRightRadius: rTop
-                bottomLeftRadius: rBottom
-                bottomRightRadius: rBottom
+                SpringValue {
+                    id: rTopSv
+                    target: row.first || row.selected || row.dropping ? Motion.shapeLarge : body.inner
+                    stiffness: 800
+                    ratio: 0.6
+                    epsilon: 0.2
+                }
+                SpringValue {
+                    id: rBotSv
+                    target: row.last || row.selected || row.dropping ? Motion.shapeLarge : body.inner
+                    stiffness: 800
+                    ratio: 0.6
+                    epsilon: 0.2
+                }
+                topLeftRadius: rTopSv.value
+                topRightRadius: rTopSv.value
+                bottomLeftRadius: rBotSv.value
+                bottomRightRadius: rBotSv.value
                 color: row.dropping ? Colors.primary_container : row.selected ? Colors.secondary_container : hit.containsMouse ? Colors.surface_container_high : Colors.surface_container
                 Behavior on color { ColorFade { speed: "default" } }
                 // a drag over this folder swells it a little
@@ -476,29 +486,15 @@ Item {
                     color: body.dim
                     text: Format.date(row.entry.mtime)
                 }
-                Rectangle {
+                StyledText {
                     visible: root.kindW > 0
                     x: nameCell.width + root.sizeW + root.dateW + 12
+                    width: Math.max(0, root.kindW - 20)
                     anchors.verticalCenter: parent.verticalCenter
-                    readonly property var kindTone: Format.tone(row.entry.kind)
-                    readonly property bool kindNeutral: row.entry.kind === "folder" || (row.selected && kindTone[0] === "secondary_container")
-                    width: Math.min(root.kindW - 20, kindLabel.implicitWidth + 20)
-                    height: 24
-                    radius: height / 2
-                    clip: true
-                    color: kindNeutral ? Colors.surface_container_highest : Colors[kindTone[0]]
-                    StyledText {
-                        id: kindLabel
-                        anchors.verticalCenter: parent.verticalCenter
-                        x: 10
-                        width: parent.width - 20
-                        role: "labelMedium"
-                        preset: "badge"
-                        emphasized: true
-                        elide: Text.ElideRight
-                        color: parent.kindNeutral ? Colors.on_surface_variant : Colors[parent.kindTone[1]]
-                        text: Format.kindName(row.entry.kind)
-                    }
+                    role: "bodyMedium"
+                    elide: Text.ElideRight
+                    color: row.dropping ? Colors.on_primary_container : row.selected ? Colors.on_secondary_container : Colors.on_surface_variant
+                    text: Format.kindName(row.entry.kind)
                 }
             }
 

@@ -52,7 +52,7 @@ When starting a new session in `/home/niconico/.config/quickshell`:
 
 ## Conventions & QML Pitfalls
 
-- **Visual language:** Pills, connected groups, morphing shapes (`Shapes.qml`), spring motion (`Appear`, `Collapse`, `SwapText`, `Spring*`, `SpringValue` for new motion — `SpringAnimation` caps ~62 fps and judders on 100 Hz). No borders, bold type, Google Sans Flex + M PLUS Rounded 1c (`Rounded Mplus 1c`, `GRAD 65`). Radii from `Motion.shape*`/`Shapes` only, nested one step down. Shapes need semantic meaning (circle = person/record, heart = liked).
+- **Visual language:** Pills, connected groups, morphing shapes (`Shapes.qml`), spring motion (`Appear`, `Collapse`, `SwapText`, `Spring*`, `SpringValue` for new motion — `SpringAnimation` caps ~62 fps and judders on 100 Hz). No borders, bold type, Google Sans Flex + Rounded-X Mgen+ 1c (`Typography.familyJp`, `GRAD 65`). Radii from `Motion.shape*`/`Shapes` only, nested one step down. Shapes need semantic meaning (circle = person/record, heart = liked).
 - **No title bars** (hyprbars removed 2026-11-04).
 - **Layer rules:** Every new panel/overlay/toast layer-shell namespace gets `no_anim = true` in `hypr/windows_layer_rules.lua`.
 - **CPU hygiene:** Any running animation re-renders its whole window at 100 Hz — gate animations on visible/short states.

@@ -6,3 +6,4 @@ singleton Paths Paths.qml
 singleton AppIcons AppIcons.qml
 FitPage 1.0 FitPage.qml
 ToolbarPage 1.0 ToolbarPage.qml
+TooltipsPage 1.0 TooltipsPage.qml

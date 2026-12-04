@@ -16,6 +16,14 @@ mkdir -p "$HOME/.local/share/applications"
 sed "s|@RUN@|$here/run.sh|g" "$here/material-finder.desktop.in" > "$HOME/.local/share/applications/material-finder.desktop"
 echo "installed $HOME/.local/share/applications/material-finder.desktop"
 rm -f "$HOME/.local/share/applications/qs-files.desktop"
+# the archive handler: opening an archive shows it in Finder and unpacks it beside it (run.sh --extract);
+# made the default by: xdg-mime default material-finder-extract.desktop <the MimeType list in it>
+sed "s|@RUN@|$here/run.sh|g" "$here/material-finder-extract.desktop.in" > "$HOME/.local/share/applications/material-finder-extract.desktop"
+echo "installed $HOME/.local/share/applications/material-finder-extract.desktop"
+# the disk image handler: opening an .iso mounts it (mountimage.sh, udisks; asks for the password) and opens it
+# made the default by: xdg-mime default material-finder-mount.desktop application/x-iso9660-image application/x-cd-image application/vnd.efi.iso
+sed "s|@RUN@|$here/run.sh|g" "$here/material-finder-mount.desktop.in" > "$HOME/.local/share/applications/material-finder-mount.desktop"
+echo "installed $HOME/.local/share/applications/material-finder-mount.desktop"
 mime="$HOME/.config/mimeapps.list"
 [ -f "$mime" ] && sed -i 's/qs-files\.desktop/material-finder.desktop/g' "$mime"
 command -v update-desktop-database >/dev/null && update-desktop-database "$HOME/.local/share/applications" || true

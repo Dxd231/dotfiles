@@ -400,6 +400,10 @@ Singleton {
             if (session.launchedCls[it.cls])
                 return;
             session.launchedCls[it.cls] = true;
+            if (it.cls === "qs-files") {
+                Quickshell.execDetached([Quickshell.shellDir + "/files/run.sh", "--restore"]);
+                return;
+            }
             const de = session._entryFor(it.cls) ?? DesktopEntries.byId(it.desktopId);
             if (de)
                 de.execute();

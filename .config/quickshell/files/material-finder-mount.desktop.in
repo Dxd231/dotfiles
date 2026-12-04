@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Material Finder
+GenericName=Disk Image Mounter
+Comment=Mount a disk image and open it in Material Finder
+Exec=@RUN@ --mount %F
+Icon=material-finder
+Terminal=false
+NoDisplay=true
+Categories=Utility;
+MimeType=application/x-iso9660-image;application/x-cd-image;application/vnd.efi.iso;
+StartupWMClass=qs-files

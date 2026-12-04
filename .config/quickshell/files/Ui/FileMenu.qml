@@ -22,17 +22,22 @@ Item {
     signal closed()
 
     // a row with `apps: [{ id, name, icon, isDefault, recommended }]` opens a second card beside this one with
-    // those apps (Open with); a pick comes back as triggered("app:<id>"). A row with `items` (groups of rows,
-    // like `groups`) opens them on that card instead (More ▸: the rarer actions); a pick is triggered(id).
+    // those apps (Open with); a pick comes back as triggered("app:<id>"). A row with `runners: { primary, extra, chosen }`
+    // opens the unified Run with runner groups (click = run once, trailing pin = always run with); `items` (groups of rows,
+    // like `groups`) opens on that card (alone for More ▸, or below `runners` for Wine tools & launcher shortcuts).
     property var subEntry: null
     readonly property var subApps: subEntry && subEntry.apps ? subEntry.apps : []
+    readonly property var subRunners: subEntry && subEntry.runners ? subEntry.runners : null
+    readonly property bool hasRunners: !!(subRunners && subRunners.primary && subRunners.primary.length)
     readonly property var subItems: subEntry && subEntry.items ? subEntry.items : []
     property bool subOpen: false
     property real subY: 0
     property bool allApps: false
-    onOpenChanged: if (!open) { subOpen = false; allApps = false; }
+    property bool allProtons: false
+    property string pinnedRunner: ""
+    onOpenChanged: if (!open) { subOpen = false; allApps = false; allProtons = false; }
     function hasSub(entry) {
-        return !!(entry.apps || entry.items);
+        return !!(entry.apps || entry.items || entry.runners);
     }
     function openSub(entry, row) {
         subLeave.stop();
@@ -40,6 +45,8 @@ Item {
             return;
         subEntry = entry;
         allApps = false;
+        allProtons = false;
+        pinnedRunner = entry && entry.runners ? (entry.runners.chosen || "") : "";
         subY = row.mapToItem(menu, 0, 0).y;
         subOpen = true;
     }
@@ -179,13 +186,21 @@ Item {
         }
     }
 
-    // ---- the side card (Open with, More): beside the menu (the other side when there is no room), level with its row
+    // ---- the side card (Open with, Run with, More): beside the menu (the other side when there is no room), level with its row
     Item {
         id: subCard
         readonly property real full: subCol.implicitHeight
         readonly property bool onLeft: card.x + card.width + 8 + width + 8 > menu.width
-        width: menu.subItems.length ? 300 : 260
-        height: Math.min(full, menu.height - 16)
+        width: menu.subItems.length || menu.hasRunners ? 300 : 260
+        SpringValue {
+            id: subH
+            target: Math.min(subCard.full, menu.height - 16)
+            stiffness: 380
+            ratio: 0.8
+            epsilon: 0.2
+            instant: !subCard.visible
+        }
+        height: subH.value
         x: onLeft ? card.x - width - 8 : card.x + card.width + 8
         y: Math.max(8, Math.min(menu.height - height - 8, menu.subY))
         transformOrigin: onLeft ? Item.TopRight : Item.TopLeft
@@ -200,7 +215,6 @@ Item {
             ratio: 0.75
             epsilon: 0.001
         }
-        Behavior on height { Spring {} }
 
         MouseArea { anchors.fill: parent }
         HoverHandler {
@@ -216,7 +230,126 @@ Item {
                 id: subCol
                 width: parent.width
                 spacing: 2
-                // More: the entry's own groups, as on the menu
+                // Run with: group 0 = primary runners (newest GE-Proton, pinned runner, Wine, Bottles),
+                // group 1 = older Proton builds behind "Other Protons (N)". Click row = run once, pin = always run with.
+                Repeater {
+                    model: menu.hasRunners ? [0, 1] : []
+                    delegate: MenuGroup {
+                        id: rg
+                        required property int modelData
+                        readonly property bool rest: modelData === 1
+                        readonly property var rows: menu.subRunners ? (rest ? (menu.subRunners.extra || []) : (menu.subRunners.primary || [])) : []
+                        readonly property bool hasExtra: !!(menu.subRunners && menu.subRunners.extra && menu.subRunners.extra.length)
+                        readonly property bool hasBelow: (rest ? false : hasExtra) || menu.subItems.length > 0
+                        width: subCol.width
+                        visible: rows.length > 0
+                        position: !rest ? (hasBelow ? "first" : "only") : (menu.subItems.length > 0 ? "middle" : "last")
+                        MenuItem {
+                            visible: rg.rest && !menu.allProtons
+                            x: 4
+                            width: rg.width - 8
+                            grouped: true
+                            position: "only"
+                            text: "Other Protons (" + rg.rows.length + ")"
+                            icon: "expand_more"
+                            onClicked: menu.allProtons = true
+                        }
+                        Repeater {
+                            model: rg.rest && !menu.allProtons ? [] : rg.rows
+                            delegate: Clickable {
+                                id: rRow
+                                required property var modelData
+                                required property int index
+                                readonly property int n: rg.rows.length
+                                readonly property string pos: n === 1 ? "only" : index === 0 ? "first" : index === n - 1 ? "last" : "middle"
+                                readonly property bool isPinned: menu.pinnedRunner !== "" && menu.pinnedRunner === modelData.id
+                                readonly property bool isDefault: isPinned || (menu.pinnedRunner === "" && !!modelData.isNewest)
+                                readonly property string noteText: isPinned ? "Default" : isDefault ? "Auto" : ""
+                                readonly property real _outer: Motion.shapeMedium
+                                SpringValue {
+                                    id: rInner
+                                    target: rRow.isDefault ? rRow._outer : Motion.shapeExtraSmall
+                                    stiffness: 800
+                                    ratio: 0.6
+                                    epsilon: 0.05
+                                    instant: !rRow.animate
+                                }
+                                x: 4
+                                width: rg.width - 8
+                                implicitHeight: 44
+                                height: 44
+                                restRadius: _outer
+                                pressedRadius: _outer
+                                topLeftRadius: pos === "first" || pos === "only" ? _outer : Math.max(0, rInner.value)
+                                topRightRadius: topLeftRadius
+                                bottomLeftRadius: pos === "last" || pos === "only" ? _outer : Math.max(0, rInner.value)
+                                bottomRightRadius: bottomLeftRadius
+                                color: isDefault ? Colors.tertiary_container : "transparent"
+                                contentColor: isDefault ? Colors.on_tertiary_container : Colors.on_surface
+                                onClicked: {
+                                    const id = "run:" + modelData.id;
+                                    menu.closed();
+                                    menu.triggered(id);
+                                }
+                                Icon {
+                                    id: rIcon
+                                    x: 16
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    name: rRow.modelData.icon || "play_arrow"
+                                    size: 20
+                                    color: rRow.isDefault ? Colors.on_tertiary_container : Colors.on_surface_variant
+                                    fadeColor: false
+                                }
+                                SwapText {
+                                    id: rLabel
+                                    x: 48
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: Math.max(0, (rNote.visible ? rNote.x - 8 : pinBtn.x - 8) - x)
+                                    elide: Text.ElideRight
+                                    role: "labelLarge"
+                                    value: rRow.modelData.name
+                                    color: rRow.contentColor
+                                    fadeColor: false
+                                }
+                                SwapText {
+                                    id: rNote
+                                    visible: rRow.noteText !== ""
+                                    anchors.right: pinBtn.left
+                                    anchors.rightMargin: 6
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    role: "labelMedium"
+                                    value: rRow.noteText
+                                    color: rRow.isDefault ? Colors.on_tertiary_container : Colors.on_surface_variant
+                                    fadeColor: false
+                                }
+                                IconButton {
+                                    id: pinBtn
+                                    anchors.right: parent.right
+                                    anchors.rightMargin: 6
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    size: "xs"
+                                    icon: "keep"
+                                    iconSize: 18
+                                    checkable: true
+                                    checked: rRow.isPinned
+                                    color: rRow.isPinned ? Colors.tertiary : "transparent"
+                                    contentColor: rRow.isPinned ? Colors.on_tertiary : rRow.isDefault ? Colors.on_tertiary_container : Colors.on_surface_variant
+                                    opacity: rRow.isPinned || rRow.hovered || hovered ? 1 : 0.55
+                                    Behavior on opacity { Fade {} }
+                                    onClicked: {
+                                        const next = rRow.isPinned ? "" : rRow.modelData.id;
+                                        menu.pinnedRunner = next;
+                                        menu.triggered("runner:" + next);
+                                    }
+                                    Tooltip {
+                                        text: rRow.isPinned ? "Unpin (use newest GE-Proton)" : "Always run with " + rRow.modelData.name
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                // More (or Wine tools & launcher shortcuts below Run with): the entry's own groups, as on the menu
                 Repeater {
                     id: itemRep
                     model: menu.subItems
@@ -225,7 +358,9 @@ Item {
                         required property var modelData
                         required property int index
                         width: subCol.width
-                        position: itemRep.count === 1 ? "only" : index === 0 ? "first" : index === itemRep.count - 1 ? "last" : "middle"
+                        position: !menu.hasRunners && itemRep.count === 1 ? "only"
+                                : !menu.hasRunners && index === 0 ? "first"
+                                : index === itemRep.count - 1 ? "last" : "middle"
                         Repeater {
                             model: ig.modelData
                             delegate: MenuItem {
@@ -251,7 +386,7 @@ Item {
                     }
                 }
                 Repeater {
-                    model: menu.subItems.length ? [] : [0, 1]
+                    model: menu.subItems.length || menu.hasRunners ? [] : [0, 1]
                     delegate: MenuGroup {
                         id: sg
                         required property int modelData

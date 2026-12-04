@@ -4,7 +4,7 @@ import Quickshell
 import Quickshell.Io
 import Quickshell.Services.Mpris
 
-// Synced lyrics for the active MPRIS player: fetches them (scripts/fetch_lyrics.py: LRCLIB + NetEase), drops
+// Synced lyrics for the active MPRIS player: fetches them (scripts/fetch_lyrics.py: YT Music for its own songs, LRCLIB, NetEase, Kugou), drops
 // credit lines, marks instrumental gaps, and follows playback to the current line. Shared by the music popup's
 // LyricViewer and the now-playing desktop widget, so a track is fetched once. shell.qml sets `player`.
 Singleton {
@@ -227,7 +227,9 @@ Singleton {
         root.fetchArtist = artist;
 
         const scriptPath = Qt.resolvedUrl("../scripts/fetch_lyrics.py").toString().replace(/^file:\/\//, "");
-        fetchProc.run(["python3", scriptPath, title, artist, album, dur]);
+        // a YT Music song also gets YouTube Music's own lyrics for it (the facade has videoId; MPRIS players don't)
+        const vid = root.player.videoId ? String(root.player.videoId) : "";
+        fetchProc.run(["python3", scriptPath, title, artist, album, dur, vid]);
     }
 
     function checkTrackChanged() {

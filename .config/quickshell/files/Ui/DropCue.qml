@@ -33,8 +33,8 @@ Item {
     SpringValue {
         id: pop
         target: cue.shown ? 1 : 0
-        stiffness: 700
-        ratio: 0.7
+        stiffness: 800
+        ratio: 0.6
         epsilon: 0.002
     }
 

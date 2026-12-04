@@ -73,19 +73,20 @@ Item {
         }
     }
 
+    SpringValue { id: icX; target: root.middle.x - root.iconSize / 2; stiffness: 800; ratio: 0.6; epsilon: 0.1 }
+    SpringValue { id: icY; target: root.middle.y - root.iconSize / 2; stiffness: 800; ratio: 0.6; epsilon: 0.1 }
+    SpringValue { id: icS; target: root.iconShown ? 1 : 0.4; stiffness: 800; ratio: 0.6; epsilon: 0.002 }
+
     Icon {
         visible: root.icon !== ""
-        x: root.middle.x - size / 2
-        y: root.middle.y - size / 2
+        x: icX.value
+        y: icY.value
         size: root.iconSize
         name: root.icon
         filled: root.iconFilled
         color: root.iconColor
-        scale: root.iconShown ? 1 : 0.4
+        scale: icS.value
         opacity: root.iconShown ? 1 : 0
-        Behavior on scale { Spring { speed: "fast" } }
         Behavior on opacity { Fade {} }
-        Behavior on x { Spring { speed: "fast" } }
-        Behavior on y { Spring { speed: "fast" } }
     }
 }

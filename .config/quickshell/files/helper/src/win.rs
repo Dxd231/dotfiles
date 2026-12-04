@@ -6,11 +6,13 @@
 //!                                   it before starting), pushes winrun_waiting {path, name} at once and
 //!                                   winrun_ready {path, name} when it is free
 //!   winkill                          force-closes what holds the Proton prefix (its wineserver -k) → {killed}
-//!   runners                          {runners: [{id, name, default?}]}
+//!   runners {path?}                  {runners: [{id, name, default?}], chosen} (chosen: the path's own runner or "")
+//!   winrunner {path, runner}         that program's own runner ("" = the default) → {runner, was}
 //!   pe_info {path}                   {description?, product?, company?, version?, copyright?, arch?, ui?}
-//!   shortcut {path, action}          a launcher entry for the program: action "state" → {exists, name},
-//!                                    "add" → {name} (writes ~/.local/share/applications/qs-win-<id>.desktop and
-//!                                    its icon), "remove" → {name}
+//!   shortcut {path, action, kind?}   a launcher entry for the program: action "state" → {exists, name, kind},
+//!                                    "add" → {name, kind} (writes ~/.local/share/applications/qs-win-<id>.desktop and
+//!                                    its icon; kind "game" (default) or "app" files it under Games or Apps),
+//!                                    "kind" → {name, kind} moves it, "remove" → {name, kind}
 //! The program runs in its own process group with its output in ~/.cache/qs-files/winrun/<name>.log, so it
 //! outlives Finder and a closed helper pipe can never kill it.
 
@@ -205,7 +207,8 @@ pub fn run(req: &Value, out: &Out) -> Result<Value, String> {
         .spawn()
         .map_err(|e| format!("qs-winrun: {e}"))?;
     // Proton runs wait for an earlier program's wineserver in the same prefix: say so, and when it ends
-    let proton = runner.is_empty() || runner.starts_with("proton");
+    let picked = if runner.is_empty() { choice(&path).unwrap_or_default() } else { runner.to_string() };
+    let proton = picked.is_empty() || picked.starts_with("proton");
     let prefix = if proton { Some(prefix_for(&path)) } else { None };
     let mut held = prefix.as_deref().and_then(holder);
     if held.is_some() {
@@ -247,10 +250,46 @@ pub fn run(req: &Value, out: &Out) -> Result<Value, String> {
     Ok(json!({ "started": true }))
 }
 
-pub fn runners() -> Result<Value, String> {
+/// `path` (optional): also the runner picked for that program, "" for none
+pub fn runners(req: &Value) -> Result<Value, String> {
     let o = Command::new(launcher()).arg("--list").output().map_err(|e| format!("qs-winrun: {e}"))?;
     let list: Vec<Value> = String::from_utf8_lossy(&o.stdout).lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
-    Ok(json!({ "runners": list }))
+    let chosen = req.get("path").and_then(Value::as_str).map(|p| choice(p).unwrap_or_default()).unwrap_or_default();
+    Ok(json!({ "runners": list, "chosen": chosen }))
+}
+
+// ---- each program's own runner: qs-files/winrunners.tsv, `<real path>\t<runner id>`, read by qs-winrun too
+fn choices_file() -> PathBuf {
+    data_dir().join("qs-files/winrunners.tsv")
+}
+fn real(path: &str) -> String {
+    fs::canonicalize(path).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| path.to_string())
+}
+fn choice_in(text: &str, path: &str) -> Option<String> {
+    text.lines().filter_map(|l| l.split_once('\t')).filter(|(p, _)| *p == path).last().map(|(_, r)| r.to_string())
+}
+fn with_choice(text: &str, path: &str, runner: &str) -> String {
+    let mut out: String = text.lines().filter(|l| l.split_once('\t').is_none_or(|(p, _)| p != path)).map(|l| format!("{l}\n")).collect();
+    if !runner.is_empty() {
+        out.push_str(&format!("{path}\t{runner}\n"));
+    }
+    out
+}
+pub fn choice(path: &str) -> Option<String> {
+    choice_in(&fs::read_to_string(choices_file()).ok()?, &real(path))
+}
+/// {path, runner}: pick the runner a program starts with ("" = back to the default)
+pub fn set_runner(req: &Value) -> Result<Value, String> {
+    let path = real(req.get("path").and_then(Value::as_str).ok_or("no path")?);
+    let runner = req.get("runner").and_then(Value::as_str).unwrap_or("");
+    if path.contains(['\t', '\n']) || runner.contains(['\t', '\n']) {
+        return Err("this file's name can't hold a runner choice".into());
+    }
+    let file = choices_file();
+    let was = fs::read_to_string(&file).unwrap_or_default();
+    let _ = fs::create_dir_all(file.parent().unwrap());
+    fs::write(&file, with_choice(&was, &path, runner)).map_err(|e| e.to_string())?;
+    Ok(json!({ "runner": runner, "was": choice_in(&was, &path).unwrap_or_default() }))
 }
 
 /// exiftool's JSON for one file → the facts Get Info shows. MachineType and Subsystem come as numbers (`#`).
@@ -360,6 +399,21 @@ fn entry_str(s: &str) -> String {
     s.replace('\\', "\\\\").replace('\n', " ").replace('\r', " ").replace('\t', " ")
 }
 
+/// the launcher files a shortcut under Games for Categories=Game, under Apps for anything else (Utility)
+fn categories(kind: &str) -> &'static str {
+    if kind == "app" { "Utility;" } else { "Game;" }
+}
+fn kind_of(text: &str) -> &'static str {
+    let game = text.lines().find_map(|l| l.strip_prefix("Categories=")).is_some_and(|c| c.split(';').any(|c| c == "Game"));
+    if game { "game" } else { "app" }
+}
+fn with_kind(text: &str, kind: &str) -> String {
+    let mut out: Vec<String> = text.lines().filter(|l| !l.starts_with("Categories=")).map(str::to_string).collect();
+    let at = out.iter().position(|l| l.starts_with("Icon=")).map_or(out.len(), |i| i + 1);
+    out.insert(at, format!("Categories={}", categories(kind)));
+    out.join("\n") + "\n"
+}
+
 fn read_name(file: &Path) -> Option<String> {
     fs::read_to_string(file).ok()?.lines().find_map(|l| l.strip_prefix("Name=").map(str::to_string))
 }
@@ -399,13 +453,22 @@ pub fn shortcut(req: &Value) -> Result<Value, String> {
     match action {
         "state" => {
             let name = read_name(&file);
-            Ok(json!({ "exists": name.is_some(), "name": name.unwrap_or_default() }))
+            let kind = fs::read_to_string(&file).map(|t| kind_of(&t)).unwrap_or("game");
+            Ok(json!({ "exists": name.is_some(), "name": name.unwrap_or_default(), "kind": kind }))
+        }
+        // move an existing shortcut between the launcher's Games and Apps
+        "kind" => {
+            let text = fs::read_to_string(&file).map_err(|e| e.to_string())?;
+            let kind = req.get("kind").and_then(Value::as_str).unwrap_or("game");
+            fs::write(&file, with_kind(&text, kind)).map_err(|e| e.to_string())?;
+            Ok(json!({ "name": read_name(&file).unwrap_or_default(), "kind": kind_of(&with_kind(&text, kind)) }))
         }
         "remove" => {
             let name = read_name(&file).unwrap_or_default();
+            let kind = fs::read_to_string(&file).map(|t| kind_of(&t)).unwrap_or("game");
             fs::remove_file(&file).map_err(|e| e.to_string())?;
             let _ = fs::remove_file(icon_file(&path));
-            Ok(json!({ "name": name }))
+            Ok(json!({ "name": name, "kind": kind }))
         }
         "add" => {
             if !path.is_file() {
@@ -429,18 +492,20 @@ pub fn shortcut(req: &Value) -> Result<Value, String> {
             }
             let icon_value = if got_icon { icon.to_string_lossy().into_owned() } else { "wine".into() };
             let comment = pe.get("description").and_then(Value::as_str).filter(|d| *d != name).unwrap_or("Windows program");
+            let kind = req.get("kind").and_then(Value::as_str).unwrap_or("game");
             let text = format!(
-                "[Desktop Entry]\nType=Application\nName={}\nComment={}\nExec={} {}\nIcon={}\nCategories=Game;\nTerminal=false\nX-QS-Source={}\n",
+                "[Desktop Entry]\nType=Application\nName={}\nComment={}\nExec={} {}\nIcon={}\nCategories={}\nTerminal=false\nX-QS-Source={}\n",
                 entry_str(&name),
                 entry_str(comment),
                 exec_arg(&launcher().to_string_lossy()),
                 exec_arg(&path.to_string_lossy()),
                 entry_str(&icon_value),
+                categories(kind),
                 entry_str(&path.to_string_lossy()),
             );
             let _ = fs::create_dir_all(file.parent().unwrap());
-            fs::write(&file, text).map_err(|e| e.to_string())?;
-            Ok(json!({ "name": name }))
+            fs::write(&file, &text).map_err(|e| e.to_string())?;
+            Ok(json!({ "name": name, "kind": kind_of(&text) }))
         }
         _ => Err(format!("unknown action {action}")),
     }
@@ -469,6 +534,29 @@ mod tests {
         assert_eq!(shortcut_name(Path::new("/mnt/G/Touhou 14/th14.exe"), &none), "Touhou 14");
         assert_eq!(shortcut_name(Path::new("/mnt/G/Downloads/setup.exe"), &none), "setup");
         assert_eq!(shortcut_name(Path::new("/x/Game/a.exe"), &json!({ "product": "Real Name" })), "Real Name");
+    }
+
+    #[test]
+    fn shortcut_kinds() {
+        let t = "[Desktop Entry]\nName=X\nIcon=wine\nCategories=Game;\nTerminal=false\n";
+        assert_eq!(kind_of(t), "game");
+        let a = with_kind(t, "app");
+        assert_eq!(a, "[Desktop Entry]\nName=X\nIcon=wine\nCategories=Utility;\nTerminal=false\n");
+        assert_eq!(kind_of(&a), "app");
+        assert_eq!(with_kind(&a, "game"), t);
+        assert_eq!(kind_of("[Desktop Entry]\nName=X\n"), "app");
+    }
+
+    #[test]
+    fn runner_choices() {
+        let t = with_choice("", "/a b.exe", "wine");
+        assert_eq!(t, "/a b.exe\twine\n");
+        let t = with_choice(&t, "/c.exe", "proton:GE-Proton10-1");
+        assert_eq!(choice_in(&t, "/a b.exe").as_deref(), Some("wine"));
+        let t = with_choice(&t, "/a b.exe", "bottles");
+        assert_eq!(t, "/c.exe\tproton:GE-Proton10-1\n/a b.exe\tbottles\n");
+        assert_eq!(with_choice(&t, "/c.exe", ""), "/a b.exe\tbottles\n");
+        assert_eq!(choice_in(&t, "/x.exe"), None);
     }
 
     #[test]

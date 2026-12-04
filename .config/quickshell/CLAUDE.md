@@ -26,7 +26,7 @@ Personal Quickshell (QML) shell for Hyprland: bar, popups, notifications, lock, 
 ## Style
 - M3 Expressive everywhere. Sizes, shapes, colour roles and motion come from `~/Projects/m3-source/`, not memory; the source wins unless the user decided otherwise. Not covered there: say so and ask.
 - Pills, connected groups, morphing shapes, spring motion. Every new/changed component gets enter/exit and state-change motion (`Appear`, `Collapse`, `SwapText`, `SpringValue`). Radii from `Motion.shape*`/`Shapes`, nested one step down.
-- No borders, no bold, no title bars; Google Sans + Zen Maru Gothic.
+- No borders, no title bars; Google Sans Flex + Rounded-X Mgen+ 1c (JP, fontconfig fallback + `Typography.familyJp`).
 
 ## Finishing
 The user tests pointer and visual behaviour: give concrete steps. End each finished task with a short **Next** block: next step, and whether to continue or wrap up (to wrap up: update the memory file, suggest `/clear` or `/compact`).

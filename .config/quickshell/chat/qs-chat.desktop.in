@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Roleplay Chat
+GenericName=Character Chat
+Comment=Role-play chat with character cards and lorebooks
+Exec=@RUN@ open
+Icon=qs-chat
+Terminal=false
+Categories=Utility;Chat;
+Keywords=chat;roleplay;character;llm;rp;
+StartupWMClass=qs-chat

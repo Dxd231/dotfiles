@@ -121,7 +121,7 @@ Item {
                 anchors.margins: 24
                 spacing: 0
 
-                // ---- kind-coded header + solid InfoPill row
+                // ---- kind-coded header + editorial metadata line
                 RowLayout {
                     id: head
                     Layout.fillWidth: true
@@ -133,6 +133,9 @@ Item {
                         Layout.preferredWidth: 44
                         Layout.preferredHeight: 44
                         shapeRest: "cookie9"
+                        shapeActive: "cookie9"
+                        calmRest: false
+                        ownHover: false
                         color: sheet.kindBg
                         Icon {
                             anchors.centerIn: parent
@@ -144,7 +147,7 @@ Item {
 
                     ColumnLayout {
                         Layout.fillWidth: true
-                        spacing: 6
+                        spacing: 3
                         StyledText {
                             Layout.fillWidth: true
                             role: "headlineSmall"
@@ -154,31 +157,17 @@ Item {
                             color: Colors.on_surface
                             text: sheet.name
                         }
-                        Flow {
+                        StyledText {
                             Layout.fillWidth: true
-                            spacing: 6
-                            InfoPill {
-                                text: sheet.gone ? "Moved or deleted" : Format.kindName(sheet.kind)
-                                container: sheet.kindBg
-                                content: sheet.kindFg
-                            }
-                            InfoPill {
-                                visible: sheet.sizeChip !== ""
-                                text: sheet.sizeChip
-                                container: Colors.secondary_container
-                                content: Colors.on_secondary_container
-                            }
-                            InfoPill {
-                                visible: sheet.dimsChip !== ""
-                                text: sheet.dimsChip
-                                container: Colors.tertiary_container
-                                content: Colors.on_tertiary_container
-                            }
-                            InfoPill {
-                                visible: sheet.dateChip !== ""
-                                text: sheet.dateChip
-                                container: Colors.surface_container_highest
-                                content: Colors.on_surface_variant
+                            role: "labelMedium"
+                            color: sheet.gone ? Colors.error : Colors.on_surface_variant
+                            elide: Text.ElideRight
+                            text: {
+                                const parts = [sheet.gone ? "Moved or deleted" : Format.kindName(sheet.kind)];
+                                if (sheet.sizeChip !== "") parts.push(sheet.sizeChip);
+                                if (sheet.dimsChip !== "") parts.push(sheet.dimsChip);
+                                if (sheet.dateChip !== "") parts.push(sheet.dateChip);
+                                return parts.join(" · ");
                             }
                         }
                     }

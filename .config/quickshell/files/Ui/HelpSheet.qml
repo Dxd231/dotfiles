@@ -81,6 +81,7 @@ Item {
                 { label: "Next / prev tab", keys: ["Ctrl", "Tab"] },
                 { label: "Jump to tab", keys: ["Alt", "1–9"] },
                 { label: "New window", keys: ["Ctrl", "N"] },
+                { label: "Sessions & restore", keys: ["Ctrl", "⇧", "S"] },
                 { label: "Pin to Favorites", keys: ["Ctrl", "⇧", "T"] },
                 { label: "Open terminal here", keys: ["Ctrl", "Alt", "T"] }
             ]
@@ -473,10 +474,10 @@ Item {
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: 8
-                    InfoPill {
+                    StyledText {
+                        role: "labelMedium"
+                        color: Colors.on_surface_variant
                         text: sheet.matchCount + (sheet.matchCount === 1 ? " shortcut" : " shortcuts")
-                        container: Colors.secondary_container
-                        content: Colors.on_secondary_container
                     }
                     Item { Layout.fillWidth: true }
                     KeyCap { text: "?" }

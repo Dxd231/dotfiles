@@ -43,12 +43,17 @@ Item {
         return i >= 0 ? tabsRep.itemAt(i) : null;
     }
 
+    // M3 PrimaryNavigationTab active indicator (androidx PrimaryNavigationTabTokens.kt):
+    // 3 dp primary bar at the bottom edge, top corners 3 dp, width matching content (min 24 dp), gliding on SelectionFill
     SelectionFill {
-        z: 0
+        z: 2
         shown: strip.activeItem !== null
-        target: strip.activeItem ? Qt.rect(strip.activeItem.x + 4, 6, Math.max(0, strip.activeItem.width - 8), 36) : Qt.rect(0, 0, 0, 0)
-        color: Colors.secondary_container
-        radius: Motion.shapeFull
+        target: strip.activeItem ? Qt.rect(strip.activeItem.x + 4 + strip.activeItem.contentX, strip.height - 3, strip.activeItem.contentW, 3) : Qt.rect(0, 0, 0, 0)
+        color: Colors.primary
+        topLeftRadius: 3
+        topRightRadius: 3
+        bottomLeftRadius: 0
+        bottomRightRadius: 0
     }
 
     Row {
@@ -118,13 +123,13 @@ Item {
                 Clickable {
                     id: hit
                     x: 4
-                    y: 6
+                    y: 2
                     width: Math.max(0, strip.tabWidth - 8)
-                    height: 36
-                    restRadius: height / 2
+                    height: 44
+                    restRadius: Motion.shapeMedium
                     opacity: Math.min(1, slot.width / 48)
                     acceptedButtons: Qt.LeftButton | Qt.MiddleButton
-                    contentColor: slot.dropping ? Colors.on_primary_container : slot.active ? Colors.on_secondary_container : Colors.on_surface_variant
+                    contentColor: slot.dropping ? Colors.on_primary_container : slot.active ? Colors.primary : Colors.on_surface_variant
                     onClicked: m => {
                         if (m.button === Qt.MiddleButton)
                             strip.tabs.close(slot.tab);

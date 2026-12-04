@@ -148,15 +148,18 @@ Item {
         MouseArea { anchors.fill: parent }
 
         ColumnLayout {
-            x: (card.width - ql.width) * (ql.from + 1) / 2 + 16
-            y: 16
-            width: ql.width - 32
-            height: card.height - 32
+            x: (card.width - ql.width) * (ql.from + 1) / 2 + 12
+            y: 12
+            width: ql.width - 24
+            height: card.height - 24
             spacing: 12
 
-            // ---- kind-coded header strip + solid InfoPill metadata chips
+            // ---- kind-coded header strip + clean editorial metadata (no decorative pills)
             RowLayout {
                 Layout.fillWidth: true
+                Layout.leftMargin: 4
+                Layout.rightMargin: 4
+                Layout.topMargin: 2
                 spacing: 12
                 opacity: preview.swap
                 transform: Translate { y: (1 - preview.swap) * 6 }
@@ -165,6 +168,7 @@ Item {
                     Layout.preferredWidth: 44
                     Layout.preferredHeight: 44
                     shapeRest: "cookie9"
+                    calmRest: false
                     color: ql.kindBg
                     Icon {
                         anchors.centerIn: parent
@@ -176,7 +180,7 @@ Item {
 
                 ColumnLayout {
                     Layout.fillWidth: true
-                    spacing: 6
+                    spacing: 2
                     StyledText {
                         Layout.fillWidth: true
                         role: "titleLarge"
@@ -184,35 +188,31 @@ Item {
                         elide: Text.ElideMiddle
                         text: ql.name
                     }
-                    Row {
-                        spacing: 6
-                        InfoPill {
-                            text: ql.isMissing ? "Moved or deleted" : ql.kindLabel
-                            container: ql.kindBg
-                            content: ql.kindFg
-                        }
-                        InfoPill {
-                            visible: ql.sizeChip !== ""
-                            text: ql.sizeChip
-                            container: Colors.secondary_container
-                            content: Colors.on_secondary_container
-                        }
-                        InfoPill {
-                            visible: ql.dateChip !== ""
-                            text: ql.dateChip
-                            container: Colors.surface_container_highest
-                            content: Colors.on_surface_variant
+                    StyledText {
+                        Layout.fillWidth: true
+                        role: "bodyMedium"
+                        elide: Text.ElideRight
+                        color: ql.isMissing ? Colors.error : Colors.on_surface_variant
+                        text: {
+                            if (ql.isMissing)
+                                return "Moved or deleted";
+                            const parts = [ql.kindLabel];
+                            if (ql.sizeChip !== "")
+                                parts.push(ql.sizeChip);
+                            if (ql.dateChip !== "")
+                                parts.push(ql.dateChip);
+                            return parts.join(" · ");
                         }
                     }
                 }
             }
 
-            // ---- the file itself, on a pane one corner step down from the card
+            // ---- the file itself, concentric with card (28 - 12 = 16 -> shapeLarge)
             Rectangle {
                 id: pane
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                radius: Motion.shapeLargeIncreased
+                radius: Motion.shapeLarge
                 color: Colors.surface_container
 
                 FilePreview {
@@ -231,32 +231,37 @@ Item {
                 }
             }
 
-            // ---- actions: Open is the one filled button; shortcuts sit beside them as keycaps
-            RowLayout {
+            // ---- bottom action dock (androidx FloatingToolbarTokens + detached Fab)
+            Item {
                 Layout.fillWidth: true
-                spacing: 8
-                Button {
-                    style: "filled"
-                    icon: "open_in_new"
-                    text: "Open"
-                    enabled: !(ql.ready && ql.facts.missing)
-                    onClicked: ql.openRequested()
-                }
-                KeyCap { visible: ql.openKeys !== ""; text: ql.openKeys }
-                Item { Layout.preferredWidth: 4 }
-                Button {
-                    style: "tonal"
-                    icon: "folder_open"
-                    text: "Show in folder"
-                    onClicked: ql.revealRequested()
-                }
-                KeyCap { visible: ql.revealKeys !== ""; text: ql.revealKeys }
-                Item { Layout.fillWidth: true }
-                KeyCap { visible: ql.closeKeys !== ""; text: ql.closeKeys }
-                IconButton {
-                    icon: "close"
-                    onClicked: ql.closeRequested()
-                    Tooltip { text: "Close preview"; keys: ql.closeKeys }
+                Layout.preferredHeight: 64
+
+                Row {
+                    anchors.centerIn: parent
+                    spacing: 8
+
+                    Toolbar {
+                        anchors.verticalCenter: parent.verticalCenter
+                        withFab: true
+                        IconButton {
+                            icon: "folder_open"
+                            onClicked: ql.revealRequested()
+                            Tooltip { text: "Show in folder"; keys: ql.revealKeys }
+                        }
+                        IconButton {
+                            icon: "close"
+                            onClicked: ql.closeRequested()
+                            Tooltip { text: "Close preview"; keys: ql.closeKeys }
+                        }
+                    }
+
+                    Fab {
+                        anchors.verticalCenter: parent.verticalCenter
+                        icon: "open_in_new"
+                        enabled: !(ql.ready && ql.facts.missing)
+                        onClicked: ql.openRequested()
+                        Tooltip { text: "Open"; keys: ql.openKeys }
+                    }
                 }
             }
         }

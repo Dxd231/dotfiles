@@ -555,9 +555,9 @@ BarPopup {
                                         color: Colors.secondary_container
                                         visible: day.isToday && opacity > 0.01
                                         opacity: day.isToday && !day.isSelected ? 1 : 0
-                                        scale: day.isToday && !day.isSelected ? 1 : 0.72
+                                        SpringValue { id: todayS; target: day.isToday && !day.isSelected ? 1 : 0.72; stiffness: 800; ratio: 0.6; epsilon: 0.002 }
+                                        scale: todayS.value
                                         Behavior on opacity { Fade {} }
-                                        Behavior on scale { Spring { speed: "fast" } }
                                     }
 
                                     StyledText {

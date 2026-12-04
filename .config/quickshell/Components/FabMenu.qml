@@ -47,9 +47,11 @@ Item {
     onExpandedChanged: {
         if (expanded) {
             _anyVisible = true;
-            UiCues.play("bloom");
+            if (typeof UiCues !== "undefined")
+                UiCues.play("bloom");
         } else {
-            UiCues.play("dismiss");
+            if (typeof UiCues !== "undefined")
+                UiCues.play("dismiss");
         }
     }
 
@@ -139,7 +141,7 @@ Item {
                     color: slot.modelData.containerColor || menu.containerColor
                     restRadius: height / 2
                     pressedRadius: Motion.shapeMedium
-                    opacity: Math.max(0, Math.min(1, openS.value * 1.15))
+                    opacity: (slot.itemEnabled ? 1 : 0.42) * Math.max(0, Math.min(1, openS.value * 1.15))
                     scale: 0.78 + 0.22 * openS.value
                     transformOrigin: menu.alignment === "right"
                         ? (menu.direction === "down" ? Item.TopRight : Item.BottomRight)
@@ -147,7 +149,8 @@ Item {
                     transform: Translate { y: slot.slideOffset }
 
                     onClicked: {
-                        UiCues.play("tap");
+                        if (typeof UiCues !== "undefined")
+                            UiCues.play("tap");
                         menu.triggered(slot.modelData.key || "", slot.index);
                     }
 

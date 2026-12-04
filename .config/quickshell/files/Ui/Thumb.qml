@@ -129,8 +129,15 @@ Item {
             opacity: thumb._paged ? 1 : 0
             visible: opacity > 0.01
             Behavior on opacity { enabled: !thumb._snap; Fade { speed: "default" } }
-            scale: thumb._paged ? 1 : 0.94
-            Behavior on scale { enabled: !thumb._snap; Spring { speed: "fast" } }
+            SpringValue {
+                id: pageScale
+                target: thumb._paged ? 1 : 0.94
+                stiffness: 800
+                ratio: 0.6
+                epsilon: 0.002
+                instant: thumb._snap
+            }
+            scale: pageScale.value
             Text {
                 x: page.width * 0.1
                 y: page.width * 0.1

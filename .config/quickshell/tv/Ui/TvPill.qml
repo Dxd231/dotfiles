@@ -26,10 +26,12 @@ Item {
 
     // a tonal pill takes the accent fill when focused (over video, where the 10 % focus layer can't be seen)
     property bool accentFocus: false
+    // a toggled-on state (e.g. Favorited): vivid tertiary_container + M3E ToggleButton checked corner morph
+    property bool active: false
     // a destructive confirm (Unsubscribe): error colours, filled
     property bool danger: false
     readonly property bool _accent: filled || accentFocus && focused
-    readonly property color _fg: danger ? Colors.on_error : _accent ? TvState.textOnAccent : TvState.textOnTonal
+    readonly property color _fg: danger ? Colors.on_error : _accent ? TvState.textOnAccent : active ? Colors.on_tertiary_container : TvState.textOnTonal
     implicitWidth: row.implicitWidth + 2 * 28
     implicitHeight: 56
 
@@ -44,6 +46,13 @@ Item {
         ratio: 0.6
         epsilon: 0.0005
     }
+    SpringValue {
+        id: pillRadius
+        target: pill.active && !pill.filled ? Motion.shapeLarge : pill.height / 2
+        stiffness: 680
+        ratio: 0.72
+        epsilon: 0.05
+    }
 
     Item {
         anchors.fill: parent
@@ -52,16 +61,17 @@ Item {
         Elevation {
             anchors.fill: parent
             level: pill.focused ? 3 : 0
-            radius: height / 2
+            radius: pillRadius.value
         }
         Rectangle {
             anchors.fill: parent
-            radius: height / 2
-            color: pill.danger ? Colors.error : pill._accent ? TvState.accent : TvState.tonal
+            radius: pillRadius.value
+            color: pill.danger ? Colors.error : pill._accent ? TvState.accent : pill.active ? Colors.tertiary_container : TvState.tonal
             Behavior on color { ColorFade {} }
             StateLayer {
                 tint: pill._fg
                 focused: pill.focused
+                radius: pillRadius.value
             }
         }
         Row {

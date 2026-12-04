@@ -232,7 +232,8 @@ Singleton {
     readonly property int rhythmTarget: insights ? insights.target : todayGoal
     readonly property string rhythmTier: insights ? insights.tier : "resting"
     readonly property var tasteProfile: Insights.buildTasteProfile(seriesList, AniList.details, (k, s) => AniList.entryFor(k, s), nowSec)
-    readonly property var rankedRecs: Insights.rankRecommendations(AniList.recommendations, tasteProfile, dismissedRecs)
+    // the shell's own anime suggestions (Services/AnimeRecs.qml, scripts/anime_recs.py), minus the skipped ones
+    readonly property var rankedRecs: AnimeRecs.items.filter(r => r && dismissedRecs.indexOf(Number(r.id)) < 0)
     readonly property var currentRec: rankedRecs.length > 0 ? rankedRecs[Math.abs(recIndex) % rankedRecs.length] : null
 
     function rhythmLevelOf(minutes, key) {
@@ -382,10 +383,22 @@ Singleton {
     }
     // a show is made of parts: its seasons ("1", "2"..), "ova", "sp" and one "movie:<slug>" per movie
     function partOf(s, id) {
-        return s.parts[id] || (s.parts[id] = { id: id, secs: 0, last: 0, path: "", watchedEp: 0, currentEp: 0, lastPos: 0, lastDur: 0, eps: {}, disk: 0, first: "", label: "", kind: "" });
+        return s.parts[id] || (s.parts[id] = { id: id, secs: 0, last: 0, path: "", watchedEp: 0, currentEp: 0, lastPos: 0, lastDur: 0, eps: {}, disk: 0, first: "", label: "", kind: "",
+                                               daySecs: {}, epDays: {}, firstAt: 0 });
     }
     function inAnimeRoots(path) {
         return !!path && animeRoots.some(r => String(path).startsWith(r.replace(/\/+$/, "") + "/"));
+    }
+    // behaviour signals for the anime suggestions (Services/AnimeRecs.qml): the days a part got 5+ minutes,
+    // and the episodes watched most of the way through on two or more different days (a rewatch)
+    function activeDays(p) {
+        return Object.keys(p.daySecs || {}).filter(k => p.daySecs[k] >= 300).sort();
+    }
+    function rewatchedEps(p) {
+        return Object.keys(p.epDays || {}).filter(ep => {
+            const e = p.epDays[ep];
+            return Object.keys(e.days).filter(k => e.days[k] >= 0.6 * Math.max(60, e.dur)).length >= 2;
+        }).length;
     }
     function partCards(s) {
         const cards = Object.keys(s.parts).map(id => {
@@ -402,7 +415,8 @@ Singleton {
                      progress: al && al.episodes && p.watchedEp > 0 ? Math.min(1, p.watchedEp / al.episodes) : null,
                      alId: al ? al.id : 0, related: al && al.related ? al.related : [], year: al && al.year ? al.year : 0,
                      alCover: al ? al.cover : "", localCover: animeCovers[dirOf(path)] || "",
-                     inRoots: inAnimeRoots(p.path) || inAnimeRoots(p.first) };
+                     inRoots: inAnimeRoots(p.path) || inAnimeRoots(p.first),
+                     dayList: activeDays(p), rewatched: rewatchedEps(p), firstAt: p.firstAt || 0 };
         });
         return { key: s.key, name: s.name, counted: s.counted, parts: cards };
     }
@@ -457,14 +471,23 @@ Singleton {
         parts.forEach(p => { if (!p.cover) p.cover = lead; });
         const watched = {};
         seasons.forEach(p => { watched[p.season] = p.watchedEp; });
-        let secs = 0, last = 0;
-        members.forEach(m => m.parts.forEach(p => { secs += p.secs; last = Math.max(last, p.last); }));
+        let secs = 0, last = 0, firstAt = 0, rewatched = 0;
+        const dayUnion = {};
+        members.forEach(m => m.parts.forEach(p => {
+            secs += p.secs;
+            last = Math.max(last, p.last);
+            if (p.firstAt > 0 && (firstAt === 0 || p.firstAt < firstAt))
+                firstAt = p.firstAt;
+            rewatched += p.rewatched;
+            p.dayList.forEach(k => { dayUnion[k] = true; });
+        }));
         return { key: base.key, memberKeys: members.map(m => m.key), name: base.name, minutes: secs / 60,
                  counted: members.some(m => m.counted), episodes: cur.episodes, last: last, path: cur.path,
                  season: cur.season, matchKey: cur.key, partKind: cur.partKind, partName: cur.name,
                  watchedEp: cur.watchedEp, currentEp: cur.currentEp, lastPos: cur.lastPos, lastDur: cur.lastDur,
                  watched: watched, title: cur.title, total: cur.total,
-                 progress: cur.progress, cover: cur.cover, partCount: parts.length, parts: parts, face: cur };
+                 progress: cur.progress, cover: cur.cover, partCount: parts.length, parts: parts, face: cur,
+                 days: Object.keys(dayUnion).length, rewatched: rewatched, firstAt: firstAt };
     }
 
     function parsePath(path, title) {
@@ -607,8 +630,15 @@ Singleton {
                 pt.watchedEp = Math.max(pt.watchedEp, epN);
             s.secs += seg.secs;
             pt.secs += seg.secs;
-            if (epN > 0)
+            pt.daySecs[k] = (pt.daySecs[k] || 0) + seg.secs;
+            if (seg.start > 0 && (pt.firstAt === 0 || seg.start < pt.firstAt))
+                pt.firstAt = seg.start;
+            if (epN > 0) {
                 pt.eps[epN] = true;
+                const ed = pt.epDays[epN] || (pt.epDays[epN] = { dur: 0, days: {} });
+                ed.dur = Math.max(ed.dur, seg.dur || 0);
+                ed.days[k] = (ed.days[k] || 0) + seg.secs;
+            }
             if (seg.end >= pt.last) {
                 pt.last = seg.end;
                 pt.path = seg.path;
@@ -907,7 +937,7 @@ Singleton {
         setRhythmMode(order[(idx + 1) % order.length]);
     }
     function nextRec() {
-        AniList.refreshGuide(false);
+        AnimeRecs.refreshIfStale();
         if (rankedRecs.length > 1)
             recIndex = (recIndex + 1) % rankedRecs.length;
     }

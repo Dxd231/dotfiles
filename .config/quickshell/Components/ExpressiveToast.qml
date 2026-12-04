@@ -23,6 +23,13 @@ Item {
     property bool badgeActive: false
     property bool shapeSpin: false
     property real badgeSpinSpeed: 60
+    // the badge as the M3E loader (ShapeBadge.busy); finishBadge(ok) lands it on a flower / boom. Set
+    // imperatively: ShapeBadge.finish() clears its own busy, which would break a binding.
+    property bool badgeBusy: false
+    onBadgeBusyChanged: badge.busy = badgeBusy
+    function finishBadge(ok) {
+        badge.finish(ok);
+    }
     property color containerColor: Colors.surface_container_highest
     property color contentColor: Colors.on_surface
     property color subtitleColor: Colors.on_surface_variant
@@ -158,40 +165,53 @@ Item {
 
         HoverHandler { id: toastHover }
 
-        DragHandler {
-            id: swipeDrag
-            target: null
-            enabled: root.swipeable && root.shown && !root._dismissing
-            yAxis.enabled: false
-            onCentroidChanged: {
-                if (!active)
-                    return;
-                const dx = centroid.scenePosition.x - centroid.scenePressPosition.x;
-                const now = Date.now();
-                const dt = Math.max(1, now - root._lastT);
-                root._vx = 0.5 * root._vx + 0.5 * (dx - root._lastX) / dt * 1000;
-                root._lastX = dx;
-                root._lastT = now;
-                swipeS.target = dx;
+        // the swipe sits on an item above the swallowing MouseArea but under the content: its handler keeps
+        // the press it sees (Qt 6.12), so over the buttons it stopped every click on them. A parent's handlers
+        // only see a press after its children took it, so on the card itself it never got one.
+        Item {
+            anchors.fill: parent
+
+            // the MouseArea below no longer sees the press while the swipe is on, so the card's tap is here
+            TapHandler {
+                enabled: swipeDrag.enabled
+                onTapped: root.clicked()
             }
-            onActiveChanged: {
-                if (active) {
-                    root._vx = 0;
-                    root._lastX = 0;
-                    root._lastT = Date.now();
-                    return;
+
+            DragHandler {
+                id: swipeDrag
+                target: null
+                enabled: root.swipeable && root.shown && !root._dismissing
+                yAxis.enabled: false
+                onCentroidChanged: {
+                    if (!active)
+                        return;
+                    const dx = centroid.scenePosition.x - centroid.scenePressPosition.x;
+                    const now = Date.now();
+                    const dt = Math.max(1, now - root._lastT);
+                    root._vx = 0.5 * root._vx + 0.5 * (dx - root._lastX) / dt * 1000;
+                    root._lastX = dx;
+                    root._lastT = now;
+                    swipeS.target = dx;
                 }
-                const x = swipeS.target;
-                const farEnough = card.width > 0 && Math.abs(x) > card.width * 0.4;
-                const fastEnough = Math.abs(root._vx) > 460 && (x === 0 || root._vx * x > 0);
-                if (farEnough || fastEnough) {
-                    root._dismissing = true;
-                    if (root.playCues)
-                        UiCues.play("dismiss");
-                    const dir = x !== 0 ? Math.sign(x) : Math.sign(root._vx);
-                    swipeS.target = dir * (card.width + 64);
-                } else {
-                    swipeS.target = 0;
+                onActiveChanged: {
+                    if (active) {
+                        root._vx = 0;
+                        root._lastX = 0;
+                        root._lastT = Date.now();
+                        return;
+                    }
+                    const x = swipeS.target;
+                    const farEnough = card.width > 0 && Math.abs(x) > card.width * 0.4;
+                    const fastEnough = Math.abs(root._vx) > 460 && (x === 0 || root._vx * x > 0);
+                    if (farEnough || fastEnough) {
+                        root._dismissing = true;
+                        if (root.playCues)
+                            UiCues.play("dismiss");
+                        const dir = x !== 0 ? Math.sign(x) : Math.sign(root._vx);
+                        swipeS.target = dir * (card.width + 64);
+                    } else {
+                        swipeS.target = 0;
+                    }
                 }
             }
         }
@@ -210,6 +230,7 @@ Item {
                 spacing: 12
 
                 ShapeBadge {
+                    id: badge
                     visible: root.icon !== ""
                     Layout.alignment: Qt.AlignVCenter
                     Layout.preferredWidth: root.badgeSize

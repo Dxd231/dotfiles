@@ -22,7 +22,7 @@ Item {
     signal back()
 
     readonly property real _headerHeight: 10 + 40 + 2 + sub.implicitHeight
-    readonly property real _chrome: _headerHeight + 12 + 14
+    readonly property real _chrome: _headerHeight + 14 + 14
     implicitHeight: Math.max(260, Math.min(540, _chrome + list.implicitHeight))
 
     Item {
@@ -62,28 +62,25 @@ Item {
         value: details.subtitle
     }
 
-    // scanning: a short segment walks along the track while busy, and the line fades out when done
-    LinearProgress {
+    // scanning: M3E indeterminate wavy progress line while busy, fading out when done
+    WavyProgress {
         id: scan
-        y: details._headerHeight + 4
+        y: details._headerHeight + 2
         x: 16
         width: parent.width - 32
-        stepping: true
+        thickness: 4
+        amplitude: 2
+        indeterminate: true
+        waving: details.busy
         showStop: false
         opacity: details.busy ? 1 : 0
         visible: opacity > 0
         Behavior on opacity { Fade {} }
-        Timer {
-            running: details.busy && details.visible
-            interval: 260
-            repeat: true
-            onTriggered: scan.tick++
-        }
     }
 
     Flickable {
         id: flick
-        y: details._headerHeight + 12
+        y: details._headerHeight + 14
         x: 16
         width: parent.width - 32
         height: details.height - y - 14

@@ -151,10 +151,10 @@ Item {
     }
     Rectangle {
         opacity: word.due ? 1 : 0
-        scale: word.due ? 1 : 0.3
+        SpringValue { id: dueS; target: word.due ? 1 : 0.3; stiffness: 800; ratio: 0.6; epsilon: 0.002 }
+        scale: dueS.value
         visible: opacity > 0
         Behavior on opacity { Fade {} }
-        Behavior on scale { Spring { speed: "fast" } }
         x: parent.width - width * 0.6
         y: word.rubyH - height * 0.3
         width: Math.max(6, Math.round(word.fontPx * 0.13))

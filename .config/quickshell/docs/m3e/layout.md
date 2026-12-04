@@ -39,10 +39,41 @@ Spotlight launcher, Mission Control, Finder) follow this grammar too.** Numbers 
   Library" pill): every item shows its text, and the selected one gains its leading icon inside a
   `secondary_container` pill that slides to it. Use labels when an icon alone would be guessed (a mode name,
   a value like "3 s"); use icon-only when the symbol is the meaning (share, download, close, ⋮).
-- **Plain tooltip** [`PlainTooltipTokens`, `Tooltip.kt`]: `inverse_surface` / `inverse_on_surface`, `shapeExtraSmall`
-  (4), bodySmall, 4 × 8 padding, at least 24 high and 40 wide, at most 200 wide, 4 px from its anchor. Shell:
-  shows after a hover rest, never moves the layout (hover rule), fades in/out. Add the shortcut as a `KeyCap` inside
-  when the action has one. Built 2026-11-21: `Components/Tooltip.qml`; with `Components/Toolbar.qml`, `ToolbarModes.qml` and `Fab.qml` (gallery Toolbar tab).
+- **Tooltips** (the pattern; androidx `Tooltip.kt`, `internal/BasicTooltip.kt`, `tokens/{Plain,Rich}TooltipTokens.kt`,
+  `samples/TooltipSamples.kt`; gallery Tooltips tab).
+  - **Which one.** *Plain* names a control: every icon-only button carries one (androidx toolbar, rail and app-bar
+    samples wrap each `IconButton` in `TooltipBox { PlainTooltip }`). One short noun or verb, no separating dots
+    (`·`), no mouse instructions, the shortcut inline in parentheses (`Search chats (Ctrl+Shift+K)`) [shell, user
+    2026-12-02]. *Rich* explains a feature: optional title, a sentence or two, at most one action (the sample's
+    `RichTooltip` on an Info icon: title + text + one `TextButton`) [androidx samples]. A plain tooltip holds only brief
+    descriptive text and doesn't repeat text already visible in the UI [M3 material.io/go/design-tooltips, via search
+    snippet 2026-12-04], so a labelled button gets none, unless the tooltip adds its shortcut
+    (`Save (Ctrl+S)`) [shell, user 2026-12-04]. Never put what the user must know to finish a task only in a tooltip
+    [shell, user 2026-12-04].
+  - **Plain** [`PlainTooltipTokens`, `PlainTooltip`]: `inverse_surface` / `inverse_on_surface`, `shapeExtraSmall` (4),
+    bodySmall, 4 × 8 padding, min 40 × 24, max 280 wide [shell, user 2026-12-04; source `plainTooltipMaxWidth` 200].
+  - **Rich** [`RichTooltipTokens`, `RichTooltip`]: `surface_container`, `shapeMedium` (12), shadow level 2, max 320
+    wide, 16 px sides. Title titleSmall `on_surface_variant`, baseline 28 from the top (`HeightToSubheadFirstLine`);
+    text bodyMedium `on_surface_variant`, baseline 24 below the title or the top, 16 below
+    (`HeightFromSubheadToTextFirstLine`, `TextBottomPadding`); alone, 4 above and below. Action: labelLarge `primary`
+    text button, box at least 36 high, 8 below (`ActionLabelMinHeight`, `ActionLabelBottomPadding`).
+  - **Position** [`TooltipPositionProviderImpl`]: above (default), below, left, right, start, end; flips to the other
+    side when it doesn't fit, centred on the anchor across, clamped to the window. 4 px from the anchor
+    (`SpacingBetweenTooltipAndAnchor`). Use below near the top edge (bar, app bars), left/right beside a rail.
+  - **Caret** [`TooltipDefaults.caretSize`, `DefaultTooltipCaretShape`, `TooltipCaretShape`]: opt-in, 16 × 8, pointing
+    at the anchor's centre and kept clear of the corners. Shell: the 4 px gap is to the caret's tip (the source lets
+    it reach into the anchor) [shell].
+  - **Motion** [`TooltipBox`]: scale 0.8 ⇄ 1 on FastSpatial (expressive 800 / 0.6), alpha on FastEffects (3800 / 1),
+    from the bubble's centre, both ways.
+  - **Timing.** The source shows on mouse enter and hides on exit; shell: after a 500 ms hover rest, at once within
+    400 ms of another tooltip closing, hidden on press [shell, user 2026-12-04]. One at a time
+    (`BasicTooltipDefaults.GlobalMutatorMutex`). The source's rich tooltip is persistent (closes on action or outside
+    click); shell hover bridge: stays while the pointer is on the anchor or the card, closes 300 ms after leaving
+    both, on the action, or on Esc [shell, user 2026-12-04].
+  - **Never moves the layout** (hover rule): the bubble is drawn in the window's content item (or `host`). A rich
+    card takes the pointer: in a masked layer-shell window, give it a `host` inside the input region.
+  - Shell: `Components/Tooltip.qml` (`Tooltip { text; keys; position; caret }`), `Components/RichTooltip.qml`
+    (`RichTooltip { title; text; actionText; onActionClicked }`), shared placement in `Components/TooltipState.js`.
 - **Icon button scale** [`XSmall…XLargeIconButtonTokens`; the shell's `Components/IconButton` already follows it]:
   height 32 / 40 / 56 / 96 / 136, icon 20 / 24 / 24 / 32 / 40. Round = full corners; square = medium (12) for
   xs and s, large (16) for m, extraLarge (28) for l and xl. Pressed squeezes to small / small / medium / large /

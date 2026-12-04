@@ -39,8 +39,8 @@ Item {
 
     implicitWidth: 24
     implicitHeight: 24
-    scale: badgeScale
-    Behavior on scale { Spring { speed: "fast" } }
+    SpringValue { id: scaleS; target: badge.badgeScale; stiffness: 800; ratio: 0.6; epsilon: 0.002 }
+    scale: scaleS.value
 
     // morph 0 -> 1 runs between the previous and the current shape; the outline snaps to the old
     // shape and springs to the new one, so every change overshoots

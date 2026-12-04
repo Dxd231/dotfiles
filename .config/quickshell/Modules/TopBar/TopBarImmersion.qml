@@ -30,20 +30,20 @@ TopBarPill {
     badgeActiveShape: "cookie9"
     badgeActive: live || inRhythm
     badgeColor: checked ? Qt.alpha(Colors.on_primary, 0.22)
-        : inRhythm ? Colors.tertiary
+        : inRhythm ? Colors.secondary
         : live ? Colors.primary
         : Colors.secondary_container
     badgeIconColor: checked ? Colors.on_primary
-        : inRhythm ? Colors.on_tertiary
+        : inRhythm ? Colors.on_secondary
         : live ? Colors.on_primary
         : Colors.on_secondary_container
 
     color: checked ? Colors.primary
-        : inRhythm ? Colors.tertiary_container
+        : inRhythm ? Colors.secondary_container
         : live ? Colors.primary_container
         : Colors.surface_container_high
     contentColor: checked ? Colors.on_primary
-        : inRhythm ? Colors.on_tertiary_container
+        : inRhythm ? Colors.on_secondary_container
         : live ? Colors.on_primary_container
         : Colors.on_surface
 

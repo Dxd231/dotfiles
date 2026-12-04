@@ -11,12 +11,10 @@ Rectangle {
     readonly property bool large: text !== ""
     implicitHeight: large ? 16 : 6
     implicitWidth: large ? Math.max(16, label.implicitWidth + 8) : 6
-    width: Math.max(0, _w)
-    height: Math.max(0, _h)
-    property real _w: implicitWidth
-    property real _h: implicitHeight
-    Behavior on _w { Spring { speed: "fast" } }
-    Behavior on _h { Spring { speed: "fast" } }
+    width: Math.max(0, wSpring.value)
+    height: Math.max(0, hSpring.value)
+    SpringValue { id: wSpring; target: badge.implicitWidth; stiffness: 800; ratio: 0.6; epsilon: 0.1 }
+    SpringValue { id: hSpring; target: badge.implicitHeight; stiffness: 800; ratio: 0.6; epsilon: 0.1 }
     Behavior on color { ColorFade {} }
     radius: height / 2
     color: Colors.error

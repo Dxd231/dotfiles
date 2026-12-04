@@ -43,7 +43,7 @@ TopBarPill {
     contentColor: checked ? (checkedTint ? MediaPalette.textOnAccent : Colors.on_primary)
         : tinted ? MediaPalette.textOnAccentContainer
         : Colors.on_surface
-    tip: playing ? "Now playing · Middle-click pause" : "Paused · Middle-click play"
+    tip: playing ? "Now playing" : "Paused"
     forceTip: false
 
     acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
@@ -116,58 +116,61 @@ TopBarPill {
                 anchors.centerIn: parent
                 width: 26
                 height: 26
+                opacity: media.checked ? 0 : 1
+                visible: opacity > 0
+                Behavior on opacity { Fade {} }
                 calmRest: !media.playing
                 hovered: false
                 ownHover: false
                 shapeRest: "softBurst"
                 shapeActive: "flower"
-                active: media.checked
+                active: false
                 spinning: false
-                badgeScale: media.playing ? 1.0 : 0.92
+                badgeScale: media.checked ? 0.72 : media.playing ? 1.0 : 0.92
                 color: media.checked ? (media.checkedTint ? MediaPalette.textOnAccent : Colors.on_primary)
                     : media.tinted ? MediaPalette.accent
                     : media.playing ? Colors.primary
                     : Colors.primary_container
+            }
 
-                Row {
-                    anchors.centerIn: parent
-                    spacing: 2
-                    Repeater {
-                        model: 3
-                        delegate: Rectangle {
-                            id: eqBar
-                            required property int index
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: 3
-                            radius: Motion.shapeFull
-                            height: 4
-                            color: media.checked ? (media.checkedTint ? MediaPalette.accent : Colors.primary)
-                                : media.tinted ? MediaPalette.textOnAccent
-                                : media.playing ? Colors.on_primary
-                                : Colors.on_primary_container
-                            Behavior on color { ColorFade {} }
+            Row {
+                anchors.centerIn: parent
+                spacing: 2
+                Repeater {
+                    model: 3
+                    delegate: Rectangle {
+                        id: eqBar
+                        required property int index
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 3
+                        radius: Motion.shapeFull
+                        height: 4
+                        color: media.checked ? media.contentColor
+                            : media.tinted ? MediaPalette.textOnAccent
+                            : media.playing ? Colors.on_primary
+                            : Colors.on_primary_container
+                        Behavior on color { ColorFade {} }
 
-                            SequentialAnimation on height {
-                                running: media.playing && media.onScreen
-                                loops: Animation.Infinite
-                                // paused: the bars sink back to rest instead of freezing at the heights they had
-                                onRunningChanged: {
-                                    if (running)
-                                        eqRest.stop();
-                                    else if (eqBar.height !== 4)
-                                        eqRest.restart();
-                                }
-                                NumberAnimation { to: 11 - (eqBar.index % 2) * 2; duration: 240 + eqBar.index * 95; easing.type: Easing.InOutSine }
-                                NumberAnimation { to: 4; duration: 220 + eqBar.index * 85; easing.type: Easing.InOutSine }
+                        SequentialAnimation on height {
+                            running: media.playing && media.onScreen
+                            loops: Animation.Infinite
+                            // paused: the bars sink back to rest instead of freezing at the heights they had
+                            onRunningChanged: {
+                                if (running)
+                                    eqRest.stop();
+                                else if (eqBar.height !== 4)
+                                    eqRest.restart();
                             }
-                            NumberAnimation {
-                                id: eqRest
-                                target: eqBar
-                                property: "height"
-                                to: 4
-                                duration: Motion.short4
-                                easing.type: Easing.OutCubic
-                            }
+                            NumberAnimation { to: 11 - (eqBar.index % 2) * 2; duration: 240 + eqBar.index * 95; easing.type: Easing.InOutSine }
+                            NumberAnimation { to: 4; duration: 220 + eqBar.index * 85; easing.type: Easing.InOutSine }
+                        }
+                        NumberAnimation {
+                            id: eqRest
+                            target: eqBar
+                            property: "height"
+                            to: 4
+                            duration: Motion.short4
+                            easing.type: Easing.OutCubic
                         }
                     }
                 }
@@ -180,7 +183,7 @@ TopBarPill {
                 width: 8
                 height: 8
                 radius: Motion.shapeFull
-                color: media.checked ? Colors.primary : Colors.tertiary
+                color: media.checked ? media.contentColor : Colors.tertiary
                 scale: loopSv.value
                 visible: scale > 0.01
                 SpringValue {

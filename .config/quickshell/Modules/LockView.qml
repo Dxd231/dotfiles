@@ -168,9 +168,9 @@ Item {
                         width: 18 + dateRow.implicitWidth + 18
                         topLeftRadius: height / 2
                         bottomLeftRadius: height / 2
-                        topRightRadius: topGroup.wx ? Motion.shapeSmall : height / 2
+                        SpringValue { id: dateTrS; target: topGroup.wx ? Motion.shapeSmall : datePill.height / 2; stiffness: 800; ratio: 0.6; epsilon: 0.1 }
+                        topRightRadius: dateTrS.value
                         bottomRightRadius: topRightRadius
-                        Behavior on topRightRadius { Spring { speed: "fast" } }
                         color: Colors.secondary_container
                         Row {
                             id: dateRow
@@ -199,9 +199,9 @@ Item {
                         implicitWidth: 16 + wxRow.implicitWidth + 16
                         topLeftRadius: Motion.shapeSmall
                         bottomLeftRadius: Motion.shapeSmall
-                        topRightRadius: topGroup.badAir ? Motion.shapeSmall : implicitHeight / 2
+                        SpringValue { id: wxTrS; target: topGroup.badAir ? Motion.shapeSmall : 22; stiffness: 800; ratio: 0.6; epsilon: 0.1 }
+                        topRightRadius: wxTrS.value
                         bottomRightRadius: topRightRadius
-                        Behavior on topRightRadius { Spring { speed: "fast" } }
                         color: Colors.tertiary_container
                         Row {
                             id: wxRow
@@ -275,9 +275,9 @@ Item {
                             width: 8 + unreadContent.implicitWidth + 14
                             topLeftRadius: height / 2
                             bottomLeftRadius: height / 2
-                            topRightRadius: view.dnd ? Motion.shapeSmall : height / 2
+                            SpringValue { id: unreadTrS; target: view.dnd ? Motion.shapeSmall : unreadPill.height / 2; stiffness: 800; ratio: 0.6; epsilon: 0.1 }
+                            topRightRadius: unreadTrS.value
                             bottomRightRadius: topRightRadius
-                            Behavior on topRightRadius { Spring { speed: "fast" } }
                             color: Colors.primary_container
 
                             Row {
@@ -322,11 +322,11 @@ Item {
                             id: dndPill
                             height: 40
                             width: 14 + dndContent.implicitWidth + 14
-                            topLeftRadius: view.unreadCount > 0 ? Motion.shapeSmall : height / 2
+                            SpringValue { id: dndTlS; target: view.unreadCount > 0 ? Motion.shapeSmall : dndPill.height / 2; stiffness: 800; ratio: 0.6; epsilon: 0.1 }
+                            topLeftRadius: dndTlS.value
                             bottomLeftRadius: topLeftRadius
                             topRightRadius: height / 2
                             bottomRightRadius: height / 2
-                            Behavior on topLeftRadius { Spring { speed: "fast" } }
                             color: Colors.surface_container_high
 
                             Row {
@@ -1353,10 +1353,10 @@ Item {
             property string shownPower: ""
             property real pop: 1
             opacity: view.pendingPower !== "" ? 1 : 0
-            scale: (view.pendingPower !== "" ? 1 : 0.88) * pop
+            SpringValue { id: pendingScaleS; target: (view.pendingPower !== "" ? 1 : 0.88) * pendingPillHolder.pop; stiffness: 380; ratio: 0.8; epsilon: 0.002 }
+            scale: pendingScaleS.value
             transform: Translate { y: (1 - pendingPillHolder.opacity) * 8 }
             Behavior on opacity { Fade { speed: "default" } }
-            Behavior on scale { Spring { speed: "default" } }
 
             Connections {
                 target: view

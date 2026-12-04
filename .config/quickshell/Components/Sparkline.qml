@@ -68,10 +68,10 @@ Item {
         radius: Motion.shapeFull
         color: root.color
         Behavior on color { ColorFade {} }
-        x: root._p1.length ? root._p1[root._p1.length - 1].x - width / 2 : 0
-        y: root._p1.length ? root._p1[root._p1.length - 1].y - height / 2 : 0
-        Behavior on x { Spring { speed: "fast" } }
-        Behavior on y { Spring { speed: "fast" } }
+        SpringValue { id: dotX; target: root._p1.length ? root._p1[root._p1.length - 1].x - 6 : 0; stiffness: 800; ratio: 0.6; epsilon: 0.1 }
+        SpringValue { id: dotY; target: root._p1.length ? root._p1[root._p1.length - 1].y - 6 : 0; stiffness: 800; ratio: 0.6; epsilon: 0.1 }
+        x: dotX.value
+        y: dotY.value
         SequentialAnimation on scale {
             running: root._onScreen && root._p1.length > 1
             loops: Animation.Infinite

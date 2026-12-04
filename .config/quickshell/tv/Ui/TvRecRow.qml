@@ -4,11 +4,11 @@ import qs
 import qs.Components
 import qs.Services
 
-// Expressive cinema poster shelf for Anime's "Because you finished…" recommendations row.
+// Expressive cinema poster shelf for Anime's "For you" recommendations row.
 // Matches TvRow's navigation and pointer-anchor contract (hover NEVER scrolls the strip),
-// while upgrading the shelf with a spinning cookie9 header, vivid solid seed/count pills,
+// with a spinning cookie9 header, full reason pill, quiet editorial source label,
 // tall 224×336 full-bleed poster cards, spring art zoom, corner morph (16→32),
-// borderless tonal focus aura, pop-in cookie9 score medallions, and sibling dimming.
+// pop-in cookie9 match % medallions, Planning badge, focused Skip pill, and sibling dimming.
 Item {
     id: row
 
@@ -20,6 +20,7 @@ Item {
     property bool hosted: false
     signal cardHovered(int c)
     signal cardClicked(int c)
+    signal cardSkipped(int c)
 
     property real cardsOpacity: 1
     Behavior on cardsOpacity { Fade { speed: "default" } }
@@ -63,37 +64,29 @@ Item {
         epsilon: 0.3
     }
 
-    // Active recommendation (for the header's "Like <show>" seed badge)
+    // Active recommendation (for the header's full reason pill & quiet source label)
     readonly property var _items: rowData.items || []
     readonly property var _activeItem: _items.length > 0 ? _items[Math.max(0, Math.min(_items.length - 1, col))] : null
-    readonly property string _activeSeed: _activeItem && _activeItem.becauseOf ? _activeItem.becauseOf : ""
-
-    // Shared breathing aura phase for the focused card (CPU-gated on visible && active)
-    readonly property bool _animLive: row.visible && row.cardsOpacity > 0.5 && row.focused
-    property real auraPhase: 0
-    NumberAnimation on auraPhase {
-        running: row._animLive
-        from: 0
-        to: 1
-        duration: 1900
-        loops: Animation.Infinite
-        easing.type: Easing.InOutSine
-        // focus leaving mid-breath: the aura settles to rest instead of freezing there (and jumping on return)
-        onRunningChanged: {
-            if (running)
-                auraRest.stop();
-            else if (row.auraPhase !== 0)
-                auraRest.restart();
+    readonly property string _activeReason: {
+        if (!_activeItem)
+            return "";
+        return _activeItem.reason || (_activeItem.becauseOf ? ("Like " + _activeItem.becauseOf) : "");
+    }
+    readonly property string _activeSources: {
+        const s = _activeItem && _activeItem.sources ? _activeItem.sources : [];
+        const names = [];
+        for (let i = 0; i < s.length; i++) {
+            const k = String(s[i] || "").toLowerCase();
+            if (k === "anilist" && names.indexOf("AniList") < 0)
+                names.push("AniList");
+            else if (k === "mal" && names.indexOf("MAL") < 0)
+                names.push("MAL");
         }
+        return names.join(" · ");
     }
-    NumberAnimation {
-        id: auraRest
-        target: row
-        property: "auraPhase"
-        to: 0
-        duration: Motion.short4
-        easing.type: Easing.OutCubic
-    }
+
+    // CPU-gated live motion flag
+    readonly property bool _animLive: row.visible && row.cardsOpacity > 0.5 && row.focused
 
     // ---- Expressive Row Header ----
     Row {
@@ -153,10 +146,10 @@ Item {
             }
         }
 
-        // Vivid solid seed pill ("Like <show>"), width springs cleanly inside a clip
+        // Vivid solid reason pill ("Like <show> · 5 h · Tag"), width springs cleanly inside a clip
         Rectangle {
             id: seedPill
-            visible: row._activeSeed !== "" && row.cardsOpacity > 0.01
+            visible: row._activeReason !== "" && row.cardsOpacity > 0.01
             opacity: row.cardsOpacity
             anchors.verticalCenter: parent.verticalCenter
             height: 30
@@ -165,7 +158,7 @@ Item {
             clip: true
             SpringValue {
                 id: seedPillW
-                target: Math.min(420, seedSwap.implicitWidth + 24)
+                target: Math.min(540, seedSwap.implicitWidth + 24)
                 stiffness: 520
                 ratio: 0.85
                 epsilon: 0.5
@@ -174,15 +167,25 @@ Item {
             SwapText {
                 id: seedSwap
                 x: 12
-                width: Math.min(396, implicitWidth)
+                width: Math.min(516, implicitWidth)
                 anchors.verticalCenter: parent.verticalCenter
                 role: "labelMedium"
                 emphasized: true
-                jp: /[぀-ヿ一-鿿]/.test(row._activeSeed)
+                jp: /[぀-ヿ一-鿿]/.test(row._activeReason)
                 color: TvState.textOnAccent
                 elide: Text.ElideRight
-                value: row._activeSeed ? ("Like " + row._activeSeed) : ""
+                value: row._activeReason
             }
+        }
+
+        // Quiet editorial source label ("AniList · MAL") — no decorative pill
+        SwapText {
+            visible: row._activeSources !== "" && row.cardsOpacity > 0.01
+            opacity: row.cardsOpacity
+            anchors.verticalCenter: parent.verticalCenter
+            role: "labelMedium"
+            color: Colors.on_surface_variant
+            value: row._activeSources
         }
     }
 
@@ -214,9 +217,10 @@ Item {
                     readonly property bool isFocused: row.focused && index === row.col
                     readonly property bool isDown: isFocused && (row.pressed || cardTap.pressed)
                     readonly property bool isDimmed: row.focused && !isFocused
+                    readonly property int matchPct: item.matchScore || 0
                     readonly property int score: item.score || 0
-                    readonly property string seed: item.becauseOf || ""
-                    readonly property var genres: (item.genres || []).slice(0, 2)
+                    readonly property int medalValue: matchPct > 0 ? matchPct : score
+                    readonly property bool planning: !!item.planning
                     readonly property string badgeMeta: {
                         const f = (item.format || "TV").replace("_", " ");
                         return item.year ? (f + " · " + item.year) : f;
@@ -266,16 +270,6 @@ Item {
                         scale: grow.value
                         transformOrigin: Item.Center
 
-                        // Soft borderless tonal focus aura (strictly gated on focus + row active)
-                        Rectangle {
-                            visible: pop.value > 0.01
-                            anchors.centerIn: parent
-                            width: parent.width + 18 + 8 * row.auraPhase
-                            height: parent.height + 18 + 8 * row.auraPhase
-                            radius: corner.value + 10
-                            color: Qt.alpha(TvState.accent, (0.28 - 0.12 * row.auraPhase) * pop.value)
-                        }
-
                         Elevation {
                             anchors.fill: parent
                             level: slot.isFocused ? 3 : 1
@@ -310,44 +304,48 @@ Item {
                                 Behavior on opacity { Fade { speed: "default" } }
                             }
 
-                            // Solid M3E tonal scrim for legible title + chips
-                            Rectangle {
-                                anchors.fill: parent
-                                color: Qt.alpha(Colors.surface_container_lowest, 0.56)
-                            }
-
                             // Subtle accent tonal wash on focus
                             Rectangle {
                                 anchors.fill: parent
-                                color: Qt.alpha(TvState.accent, slot.isFocused ? 0.12 : 0)
+                                color: Qt.alpha(TvState.accent, slot.isFocused ? 0.10 : 0)
                                 Behavior on color { ColorFade {} }
                             }
 
-                            // Top-left vivid format · year pill
+                            // Top-left Planning badge (only when on user's AniList Planning list)
                             Rectangle {
+                                visible: slot.planning
                                 anchors.left: parent.left
                                 anchors.top: parent.top
                                 anchors.margins: 10
-                                height: 24
-                                width: metaLbl.implicitWidth + 16
+                                height: 26
+                                width: planRow.implicitWidth + 16
                                 radius: height / 2
-                                color: slot.isFocused ? TvState.accent : Colors.secondary_container
-                                Behavior on color { ColorFade {} }
-                                StyledText {
-                                    id: metaLbl
+                                color: Colors.secondary_container
+                                Row {
+                                    id: planRow
                                     anchors.centerIn: parent
-                                    role: "labelSmall"
-                                    preset: "badge"
-                                    emphasized: true
-                                    color: slot.isFocused ? TvState.textOnAccent : Colors.on_secondary_container
-                                    Behavior on color { ColorFade {} }
-                                    text: slot.badgeMeta
+                                    spacing: 4
+                                    Icon {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        name: "bookmark"
+                                        filled: true
+                                        size: 13
+                                        color: Colors.on_secondary_container
+                                    }
+                                    StyledText {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        role: "labelSmall"
+                                        preset: "badge"
+                                        emphasized: true
+                                        color: Colors.on_secondary_container
+                                        text: "Planning"
+                                    }
                                 }
                             }
 
-                            // Top-right expressive cookie9 score medallion (pops & spins on focus; text stays level)
+                            // Top-right expressive cookie9 match % medallion (pops & spins on focus; text stays level)
                             Item {
-                                visible: slot.score > 0
+                                visible: slot.medalValue > 0
                                 anchors.right: parent.right
                                 anchors.top: parent.top
                                 anchors.margins: 8
@@ -371,80 +369,97 @@ Item {
                                         emphasized: true
                                         color: slot.isFocused ? TvState.textOnAccent : Colors.on_tertiary_container
                                         Behavior on color { ColorFade {} }
-                                        text: slot.score + "%"
+                                        text: slot.medalValue + "%"
                                     }
                                 }
                             }
 
-                            // Bottom editorial overlay: seed pill + title + genre pills
-                            Column {
+                            // Bottom flat M3E tonal footer band: clean title + quiet meta + focused Skip pill
+                            Rectangle {
                                 anchors.left: parent.left
                                 anchors.right: parent.right
                                 anchors.bottom: parent.bottom
-                                anchors.margins: 12
-                                spacing: 6
+                                height: footerCol.implicitHeight + 22
+                                color: Qt.alpha(Colors.surface_container_lowest, 0.88)
 
-                                // Vivid solid "Like <show>" pill
-                                Rectangle {
-                                    visible: slot.seed !== ""
-                                    height: 22
-                                    width: Math.min(parent.width, cardSeedLbl.implicitWidth + 16)
-                                    radius: height / 2
-                                    color: Colors.tertiary
-                                    clip: true
-                                    StyledText {
-                                        id: cardSeedLbl
-                                        x: 8
-                                        width: Math.min(parent.width - 16, implicitWidth)
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        role: "labelSmall"
-                                        emphasized: true
-                                        jp: /[぀-ヿ一-鿿]/.test(slot.seed)
-                                        color: Colors.on_tertiary
-                                        elide: Text.ElideRight
-                                        text: "Like " + slot.seed
-                                    }
-                                }
-
-                                // Show title (JP Zen Maru or Romaji, 2 lines)
-                                StyledText {
-                                    width: parent.width
-                                    role: "titleMedium"
-                                    emphasized: true
-                                    jp: !!slot.item.jp
-                                    text: slot.item.title || ""
-                                    color: "white"
-                                    wrapMode: Text.Wrap
-                                    maximumLineCount: 2
-                                    elide: Text.ElideRight
-                                }
-
-                                // Vivid genre pills (up to 2)
-                                Row {
-                                    visible: slot.genres.length > 0
+                                Column {
+                                    id: footerCol
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.bottom: parent.bottom
+                                    anchors.margins: 12
                                     spacing: 6
-                                    Repeater {
-                                        model: slot.genres
+
+                                    // Show title (JP Rounded Mplus or Romaji, 2 lines)
+                                    StyledText {
+                                        width: parent.width
+                                        role: "titleMedium"
+                                        emphasized: true
+                                        jp: !!slot.item.jp
+                                        text: slot.item.title || ""
+                                        color: Colors.on_surface
+                                        wrapMode: Text.Wrap
+                                        maximumLineCount: 2
+                                        elide: Text.ElideRight
+                                    }
+
+                                    // Quiet format · year on left + focused Skip button on right
+                                    Item {
+                                        width: parent.width
+                                        height: 26
+
+                                        StyledText {
+                                            anchors.left: parent.left
+                                            anchors.right: skipPill.visible ? skipPill.left : parent.right
+                                            anchors.rightMargin: skipPill.visible ? 8 : 0
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            role: "labelSmall"
+                                            color: Colors.on_surface_variant
+                                            elide: Text.ElideRight
+                                            text: slot.badgeMeta
+                                        }
+
                                         Rectangle {
-                                            required property string modelData
-                                            height: 22
-                                            width: Math.min(96, genreLbl.implicitWidth + 14)
+                                            id: skipPill
+                                            visible: pop.value > 0.02
+                                            opacity: pop.value
+                                            scale: 0.78 + 0.22 * pop.value
+                                            anchors.right: parent.right
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            height: 26
+                                            width: skipRow.implicitWidth + 16
                                             radius: height / 2
-                                            color: slot.isFocused ? TvState.accentContainer : Colors.surface_container_highest
+                                            color: skipHover.hovered ? Colors.error_container : Colors.surface_container_highest
                                             Behavior on color { ColorFade {} }
-                                            clip: true
-                                            StyledText {
-                                                id: genreLbl
+
+                                            Row {
+                                                id: skipRow
                                                 anchors.centerIn: parent
-                                                width: Math.min(parent.width - 12, implicitWidth)
-                                                horizontalAlignment: Text.AlignHCenter
-                                                role: "labelSmall"
-                                                preset: "badge"
-                                                emphasized: true
-                                                color: slot.isFocused ? TvState.textOnAccentContainer : Colors.on_surface
-                                                Behavior on color { ColorFade {} }
-                                                elide: Text.ElideRight
-                                                text: modelData
+                                                spacing: 4
+                                                Icon {
+                                                    anchors.verticalCenter: parent.verticalCenter
+                                                    name: "close"
+                                                    size: 13
+                                                    color: skipHover.hovered ? Colors.on_error_container : Colors.on_surface_variant
+                                                    Behavior on color { ColorFade {} }
+                                                }
+                                                StyledText {
+                                                    anchors.verticalCenter: parent.verticalCenter
+                                                    role: "labelSmall"
+                                                    emphasized: true
+                                                    color: skipHover.hovered ? Colors.on_error_container : Colors.on_surface_variant
+                                                    Behavior on color { ColorFade {} }
+                                                    text: "Skip"
+                                                }
+                                            }
+                                            HoverHandler {
+                                                id: skipHover
+                                                cursorShape: Qt.PointingHandCursor
+                                            }
+                                            TapHandler {
+                                                id: skipTap
+                                                gesturePolicy: TapHandler.WithinBounds
+                                                onTapped: row.cardSkipped(slot.index)
                                             }
                                         }
                                     }
@@ -454,8 +469,8 @@ Item {
                             StateLayer {
                                 tint: Colors.on_surface
                                 focused: slot.isFocused
-                                hovered: cardHover.hovered
-                                pressed: slot.isDown
+                                hovered: cardHover.hovered && !skipHover.hovered
+                                pressed: slot.isDown && !skipHover.hovered
                             }
                         }
                     }
@@ -477,7 +492,7 @@ Item {
                         id: cardTap
                         gesturePolicy: TapHandler.WithinBounds
                         onTapped: {
-                            if (slot.edgeFade <= 0.5)
+                            if (slot.edgeFade <= 0.5 || skipHover.hovered)
                                 return;
                             if (row.hosted) {
                                 row.cardClicked(slot.index);

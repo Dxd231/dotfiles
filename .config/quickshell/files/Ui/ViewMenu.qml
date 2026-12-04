@@ -42,7 +42,7 @@ Item {
             id: sc
             target: menu.open ? 1 : 0.9
             stiffness: 800
-            ratio: 0.75
+            ratio: 0.6
             epsilon: 0.001
         }
         // the card itself swallows clicks between its rows

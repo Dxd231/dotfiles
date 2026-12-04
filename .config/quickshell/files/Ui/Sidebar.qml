@@ -22,6 +22,8 @@ Rectangle {
     // a right-click: place = { path, name, kind: "builtin" | "pin" | "disk" | "tag" | "device" | "section", device },
     // at = in this item
     signal menuAsked(var place, point at)
+    // the ⏏ of a mounted disc image (FilesWindow ejects it)
+    signal ejectAsked(string path)
     // a pin's rename ended (the window takes the keys back)
     signal editDone()
     // the drop target the window found ("place:<path>" lights that row)
@@ -226,7 +228,12 @@ Rectangle {
     Flickable {
         id: flick
         anchors.fill: parent
-        anchors.margins: 12
+        anchors.topMargin: 12
+        anchors.bottomMargin: 12
+        // 6 px inside flick + 6 px col inset = 12 px visual margin, leaving 6 px of unclipped room on each
+        // side for the 1.04x drop-target pill swell
+        anchors.leftMargin: 6
+        anchors.rightMargin: 6
         contentHeight: col.implicitHeight
         boundsBehavior: Flickable.StopAtBounds
         clip: true
@@ -239,26 +246,28 @@ Rectangle {
 
         // a right-click on the sidebar itself: which built-in rows show
         MouseArea {
+            x: col.x
             width: col.width
             height: Math.max(flick.height, col.implicitHeight)
             acceptedButtons: Qt.RightButton
             onClicked: m => bar.menuAsked({ kind: "section" }, mapToItem(bar, m.x, m.y))
         }
 
-        // the active pill: glides to the active row with its leading edge first (SelectionFill), fades when no
-        // row matches; the first time it shows it appears on the row instead of sliding in
+        // the active pill (androidx NavigationRailColorTokens.ItemActiveIndicator = SecondaryContainer):
+        // glides to the active row with its leading edge first (SelectionFill), fades when no row matches
         SelectionFill {
             id: pill
             readonly property var r: bar._rev >= 0 && bar.activeRow ? bar.activeRow.mapToItem(col, 0, 0) : null
             shown: !!bar.activeRow && !(bar.lift && bar.lift.path === bar.activeRow.path)
-            target: r ? Qt.rect(0, r.y, col.width, bar.activeRow.height) : Qt.rect(0, 0, 0, 0)
+            target: r ? Qt.rect(col.x, r.y, col.width, bar.activeRow.height) : Qt.rect(0, 0, 0, 0)
             radius: Math.min(width, height) / 2
-            color: Colors.primary_container
+            color: Colors.secondary_container
         }
 
         Column {
             id: col
-            width: flick.width
+            x: 6
+            width: flick.width - 12
             spacing: 0
             onImplicitHeightChanged: Qt.callLater(bar._scan)
 
@@ -312,17 +321,25 @@ Rectangle {
                 id: locs
                 title: "Locations"
                 gap: 8
+                rowSpacing: 0
+                // a mounted disc image grows in with a ⏏ and its size (it's read-only, so no usage bar)
                 Repeater {
                     model: Places.disks
-                    delegate: PlaceRow {
-                        sidebar: bar
+                    delegate: Fold {
+                        id: kf
                         required property var modelData
-                        path: modelData.path
-                        label: modelData.name
-                        icon: modelData.icon
-                        detail: modelData.total > 0 ? Format.size(modelData.free) + " free" : ""
-                        usedFrac: modelData.total > 0 ? Math.max(0, Math.min(1, (modelData.total - modelData.free) / modelData.total)) : -1
-                        shown: locs.open
+                        grow: !!modelData.image
+                        PlaceRow {
+                            sidebar: bar
+                            path: kf.modelData.path
+                            label: kf.modelData.name
+                            icon: kf.modelData.icon
+                            ejectable: !!kf.modelData.image
+                            detail: kf.modelData.image ? (kf.modelData.total > 0 ? Format.size(kf.modelData.total) : "")
+                                : kf.modelData.total > 0 ? Format.size(kf.modelData.free) + " free" : ""
+                            usedFrac: !kf.modelData.image && kf.modelData.total > 0 ? Math.max(0, Math.min(1, (kf.modelData.total - kf.modelData.free) / kf.modelData.total)) : -1
+                            shown: locs.open && kf.open
+                        }
                     }
                 }
                 // remembered LocalSend devices while they're nearby, like a plugged-in drive: a drop sends to
@@ -398,7 +415,22 @@ Rectangle {
             }
         }
         x: bar.width + 8
-        y: cy - height / 2
+        SpringValue {
+            id: tipY
+            target: tip.cy - tip.height / 2
+            stiffness: 800
+            ratio: 0.6
+            epsilon: 0.2
+            instant: !tip.visible
+        }
+        SpringValue {
+            id: tipScale
+            target: bar.tipShown ? 1 : 0.9
+            stiffness: 800
+            ratio: 0.6
+            epsilon: 0.002
+        }
+        y: tipY.value
         width: tipText.implicitWidth + 16
         height: 24
         radius: Motion.shapeExtraSmall
@@ -406,10 +438,8 @@ Rectangle {
         opacity: bar.tipShown ? 1 : 0
         visible: opacity > 0.01
         Behavior on opacity { Fade {} }
-        Behavior on y { enabled: tip.visible; Spring { speed: "fast" } }
         transformOrigin: Item.Left
-        scale: bar.tipShown ? 1 : 0.9
-        Behavior on scale { Spring { speed: "fast" } }
+        scale: tipScale.value
         StyledText {
             id: tipText
             anchors.verticalCenter: parent.verticalCenter
@@ -526,8 +556,14 @@ Rectangle {
                 name: "keyboard_arrow_down"
                 size: 18
                 color: Colors.primary
-                rotation: sec.open ? 0 : -90
-                Behavior on rotation { Spring { speed: "fast" } }
+                SpringValue {
+                    id: chevRot
+                    target: sec.open ? 0 : -90
+                    stiffness: 800
+                    ratio: 0.6
+                    epsilon: 0.2
+                }
+                rotation: chevRot.value
                 opacity: !bar.rail && (headRow.hovered || !sec.open) ? 1 : 0
                 Behavior on opacity { Fade {} }
             }
@@ -543,7 +579,7 @@ Rectangle {
         }
     }
 
-    // a Favorites row's slot (40 px + the 2 px between rows) that folds shut and open on a spring; `grow`
+    // a sidebar row's slot (child height + the 2 px between rows) that folds shut and open on a spring; `grow`
     // starts it shut, so a row that just arrived folds in
     component Fold: Item {
         id: fold
@@ -551,8 +587,9 @@ Rectangle {
         property bool grow: false
         property bool _born: !grow
         default property alias content: holder.data
+        readonly property real rowH: holder.children.length > 0 && holder.children[0].height > 0 ? holder.children[0].height : 40
         width: parent ? parent.width : 0
-        height: 42 * fv.value
+        height: (rowH + 2) * fv.value
         clip: fv.value < 0.999
         opacity: Math.min(1, fv.value * 1.5)
         SpringValue {
@@ -566,7 +603,7 @@ Rectangle {
         Item {
             id: holder
             width: parent.width
-            height: 40
+            height: fold.rowH
         }
     }
 
@@ -623,6 +660,8 @@ Rectangle {
         property string tagName: ""
         // a LocalSend device's row: its fingerprint
         property string device: ""
+        // a mounted disc image: a trailing ⏏ and "Eject" in its menu
+        property bool ejectable: false
         readonly property color tint: tagName !== "" ? Tags.colorOf(tagName) : "transparent"
         property var sidebar
         readonly property bool active: sidebar && sidebar.activeRow === row
@@ -631,7 +670,7 @@ Rectangle {
         width: parent ? parent.width : 0
         height: usedFrac >= 0 && (!sidebar || !sidebar.rail) ? 52 : 40
         restRadius: height / 2
-        contentColor: dropping || active ? Colors.on_primary_container : Colors.on_surface
+        contentColor: dropping ? Colors.on_primary_container : active ? Colors.on_secondary_container : Colors.on_surface_variant
         tactile: !active
         opacity: missing ? 0.5 : 1
         acceptedButtons: Qt.LeftButton | Qt.RightButton
@@ -645,7 +684,7 @@ Rectangle {
             if (row._dragged)
                 return;
             if (m.button === Qt.RightButton)
-                sidebar.menuAsked({ path: path, name: tagName || label, kind: tagName !== "" ? "tag" : device !== "" ? "device" : pinIndex >= 0 ? "pin" : builtin ? "builtin" : "disk", device: device }, mapToItem(sidebar, m.x, m.y));
+                sidebar.menuAsked({ path: path, name: tagName || label, kind: tagName !== "" ? "tag" : device !== "" ? "device" : ejectable ? "image" : pinIndex >= 0 ? "pin" : builtin ? "builtin" : "disk", device: device }, mapToItem(sidebar, m.x, m.y));
             else
                 sidebar.go(path);
         }
@@ -707,26 +746,53 @@ Rectangle {
             border.width: row.tint.a === 0 ? 1.5 : 0
             border.color: glyph.color
             Behavior on color { ColorFade {} }
-            scale: row.dropping ? 1.3 : 1
-            Behavior on scale { Spring { speed: "fast" } }
+            SpringValue {
+                id: dotScale
+                target: row.dropping ? 1.3 : 1
+                stiffness: 800
+                ratio: 0.6
+                epsilon: 0.002
+            }
+            scale: dotScale.value
         }
         Icon {
             id: glyph
             // centred on the rail's 56 px pill
-            x: row.sidebar && row.sidebar.rail ? 18 : 12
-            Behavior on x { Spring { speed: "fast" } }
+            SpringValue {
+                id: glyphX
+                target: row.sidebar && row.sidebar.rail ? 18 : 12
+                stiffness: 800
+                ratio: 0.6
+                epsilon: 0.2
+            }
+            x: glyphX.value
             anchors.verticalCenter: parent.verticalCenter
             visible: row.tagName === ""
             name: row.icon || "label"
             size: 20
             filled: row.active || row.dropping
-            color: row.dropping || row.active ? Colors.on_primary_container : Colors.on_surface_variant
+            color: row.dropping ? Colors.on_primary_container : row.active ? Colors.on_secondary_container : Colors.on_surface_variant
+        }
+        // macOS Finder's eject: a standard icon button at the trailing edge, always there (nothing moves on hover)
+        IconButton {
+            id: ejectButton
+            visible: row.ejectable && opacity > 0.01
+            opacity: row.sidebar.rail ? 0 : 1
+            Behavior on opacity { Fade {} }
+            anchors.right: parent.right
+            anchors.rightMargin: 4
+            anchors.verticalCenter: parent.verticalCenter
+            size: "xs"
+            widthMode: "narrow"
+            icon: "eject"
+            contentColor: row.active ? Colors.on_secondary_container : Colors.on_surface_variant
+            onClicked: row.sidebar.ejectAsked(row.path)
         }
         Column {
             anchors.left: glyph.right
             anchors.leftMargin: 12
-            anchors.right: parent.right
-            anchors.rightMargin: 12
+            anchors.right: row.ejectable ? ejectButton.left : parent.right
+            anchors.rightMargin: row.ejectable ? 4 : 12
             anchors.verticalCenter: parent.verticalCenter
             spacing: 3
             opacity: row.sidebar.rail ? 0 : 1
@@ -758,30 +824,25 @@ Rectangle {
                     role: "labelSmall"
                     preset: "clock"
                     text: row.detail
-                    color: row.dropping || row.active ? Colors.on_primary_container : Colors.on_surface_variant
+                    color: row.dropping ? Colors.on_primary_container : row.active ? Colors.on_secondary_container : Colors.on_surface_variant
                 }
             }
             Row {
                 visible: row.usedFrac >= 0
                 width: parent.width
                 spacing: 8
-                Rectangle {
+                LinearProgress {
                     anchors.verticalCenter: parent.verticalCenter
                     width: Math.max(24, parent.width - (diskInfo.visible ? diskInfo.implicitWidth + parent.spacing : 0))
-                    height: 4
-                    radius: 2
-                    clip: true
-                    color: row.active || row.dropping
-                        ? Qt.rgba(Colors.on_primary_container.r, Colors.on_primary_container.g, Colors.on_primary_container.b, 0.24)
-                        : Colors.surface_container_highest
-                    Rectangle {
-                        height: parent.height
-                        width: row.usedFrac > 0 ? Math.max(parent.height, parent.width * row.usedFrac) : 0
-                        radius: parent.radius
-                        color: row.usedFrac > 0.9 ? Colors.error
-                             : (row.active || row.dropping) ? Colors.on_primary_container
-                             : Colors.primary
-                    }
+                    thickness: 4
+                    value: Math.max(0, row.usedFrac)
+                    activeColor: row.usedFrac > 0.9 ? Colors.error
+                               : row.dropping ? Colors.on_primary_container
+                               : row.active ? Colors.on_secondary_container
+                               : Colors.primary
+                    trackColor: row.dropping ? Qt.alpha(Colors.on_primary_container, 0.24)
+                              : row.active ? Qt.alpha(Colors.on_secondary_container, 0.24)
+                              : Colors.surface_container_highest
                 }
                 StyledText {
                     id: diskInfo
@@ -790,7 +851,7 @@ Rectangle {
                     role: "labelSmall"
                     preset: "clock"
                     text: row.detail
-                    color: row.dropping || row.active ? Colors.on_primary_container : Colors.on_surface_variant
+                    color: row.dropping ? Colors.on_primary_container : row.active ? Colors.on_secondary_container : Colors.on_surface_variant
                 }
             }
         }

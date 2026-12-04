@@ -281,9 +281,12 @@ Item {
                 StyledText {
                     width: parent.width
                     text: root.shown && root.shown.en ? root.shown.en : ""
-                    role: root.hasJp ? "titleMedium" : text.length > 76 ? "titleLarge" : "headlineSmall"
+                    role: root.hasJp ? "titleMedium"
+                        : text.length > 125 ? "titleMedium"
+                        : text.length > 72 ? "titleLarge"
+                        : "headlineSmall"
                     emphasized: !root.hasJp
-                    maximumLineCount: root.hasJp ? 2 : 3
+                    maximumLineCount: root.hasJp ? 2 : text.length > 125 ? 5 : 4
                     elide: Text.ElideRight
                     color: root.hasJp ? Qt.alpha(Colors.on_tertiary_container, 0.88) : Colors.on_tertiary_container
                     wrapMode: Text.Wrap

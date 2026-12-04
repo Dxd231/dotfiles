@@ -18,7 +18,7 @@ TopBarPill {
         + (memAbsolute ? SystemStats.gb(SystemStats.memUsedKb) + " GB" : Math.round(SystemStats.memPercent) + "%")
     labelEmphasized: critical
     extraRight: 13
-    tip: "System status · Right-click toggle GB"
+    tip: "System status"
 
     badge: true
     badgeShape: "circle"

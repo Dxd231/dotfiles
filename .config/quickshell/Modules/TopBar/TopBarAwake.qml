@@ -16,18 +16,10 @@ TopBarPill {
     labelEmphasized: IdleInhibit.active
     checked: IdleInhibit.active
 
-    badge: true
-    badgeSize: 24
-    badgeShape: "circle"
-    badgeActiveShape: "cookie9"
-    badgeActive: IdleInhibit.active
-    badgeColor: IdleInhibit.active ? Colors.tertiary : Colors.surface_container_highest
-    badgeIconColor: IdleInhibit.active ? Colors.on_tertiary : Colors.on_surface_variant
-
-    color: IdleInhibit.active ? Colors.tertiary_container : Colors.surface_container_high
-    contentColor: IdleInhibit.active ? Colors.on_tertiary_container : Colors.on_surface
+    color: IdleInhibit.active ? Colors.primary_container : Colors.surface_container_high
+    contentColor: IdleInhibit.active ? Colors.on_primary_container : Colors.on_surface
 
     suppressTipWhenChecked: false
-    tip: IdleInhibit.active ? "Keep awake · On" : "Keep awake"
+    tip: IdleInhibit.active ? "Keep awake on" : "Keep awake"
     onClicked: IdleInhibit.advanceMode()
 }

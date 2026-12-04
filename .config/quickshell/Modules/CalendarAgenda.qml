@@ -143,31 +143,17 @@ ColumnLayout {
                     Layout.fillWidth: true
                     Layout.alignment: Qt.AlignVCenter
                     spacing: 0
-                    // Expressive Google Sans Flex split-axis weekday (chunky wide prefix + thin condensed tail)
-                    Row {
+                    SwapText {
                         Layout.fillWidth: true
-                        spacing: 0
-                        clip: true
-                        SwapText {
-                            role: "headlineSmall"
-                            emphasized: true
-                            widthAxis: 118
-                            roundness: 100
-                            weightAxis: 860
-                            gradeAxis: 70
-                            color: root.heroFg
-                            value: root.weekdayFull.slice(0, 3)
-                        }
-                        SwapText {
-                            role: "headlineSmall"
-                            emphasized: false
-                            widthAxis: 76
-                            roundness: 25
-                            weightAxis: 340
-                            gradeAxis: 0
-                            color: root.heroMuted
-                            value: root.weekdayFull.slice(3)
-                        }
+                        role: "titleLarge"
+                        emphasized: true
+                        widthAxis: root.weekdayFull.length >= 9 ? 94 : 108
+                        roundness: 85
+                        weightAxis: 840
+                        gradeAxis: 70
+                        elide: Text.ElideRight
+                        color: root.heroFg
+                        value: root.weekdayFull
                     }
                     SwapText {
                         Layout.fillWidth: true

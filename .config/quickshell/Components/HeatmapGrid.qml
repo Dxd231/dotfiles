@@ -167,20 +167,14 @@ Item {
     }
 
     // paging or switching tasks throws the cells sideways and they spring back
-    property real slide: 0
-    property bool slideSpring: true
-    Behavior on slide {
-        enabled: grid.slideSpring
-        Spring { speed: "default" }
-    }
+    SpringValue { id: slideS; target: 0; stiffness: 380; ratio: 0.8; epsilon: 0.1 }
+    readonly property real slide: slideS.value
     onEndOffsetChanged: {
         // the page that was on show fades out and drifts away while the new one pops in
         ghostDir = endOffset > _prevOffset ? 1 : -1;
         ghostAnim.restart();
-        slideSpring = false;
-        slide = (endOffset > _prevOffset ? -1 : 1) * 28;
-        slideSpring = true;
-        slide = 0;
+        slideS.jump((endOffset > _prevOffset ? -1 : 1) * 28);
+        slideS.target = 0;
         _prevOffset = endOffset;
         replay();
     }
@@ -353,10 +347,10 @@ Item {
             shape: "softBurst"
             fromShape: "softBurst"
             color: Qt.alpha(grid.accent, 0.3)
-            x: grid.todayIndex >= 0 ? grid.cells[grid.todayIndex].col * grid.step - 5 : 0
-            y: grid.todayIndex >= 0 ? grid.cells[grid.todayIndex].row * grid.step - 5 : 0
-            Behavior on x { Spring { speed: "fast" } }
-            Behavior on y { Spring { speed: "fast" } }
+            SpringValue { id: todayX; target: grid.todayIndex >= 0 ? grid.cells[grid.todayIndex].col * grid.step - 5 : 0; stiffness: 800; ratio: 0.6; epsilon: 0.1 }
+            SpringValue { id: todayY; target: grid.todayIndex >= 0 ? grid.cells[grid.todayIndex].row * grid.step - 5 : 0; stiffness: 800; ratio: 0.6; epsilon: 0.1 }
+            x: todayX.value
+            y: todayY.value
             scale: 0.55 + 0.45 * grid.backOut(Math.min(1, grid.phase * 1.4))
             opacity: grid.ghost ? 0 : 1
             Behavior on opacity { Fade {} }
@@ -382,14 +376,14 @@ Item {
             shape: "sunny"
             fromShape: "sunny"
             color: Qt.alpha(Colors.tertiary, 0.45)
-            x: cellAt ? cellAt.col * grid.step - 6 : 0
-            y: cellAt ? cellAt.row * grid.step - 6 : 0
+            SpringValue { id: pickX; target: pick.cellAt ? pick.cellAt.col * grid.step - 6 : 0; instant: !pick.glide; stiffness: 800; ratio: 0.6; epsilon: 0.1 }
+            SpringValue { id: pickY; target: pick.cellAt ? pick.cellAt.row * grid.step - 6 : 0; instant: !pick.glide; stiffness: 800; ratio: 0.6; epsilon: 0.1 }
+            SpringValue { id: pickS; target: pick.idx >= 0 ? 1 : 0.5; stiffness: 800; ratio: 0.6; epsilon: 0.002 }
+            x: pickX.value
+            y: pickY.value
             opacity: idx >= 0 ? 1 : 0
-            scale: idx >= 0 ? 1 : 0.5
-            Behavior on x { enabled: pick.glide; Spring { speed: "fast" } }
-            Behavior on y { enabled: pick.glide; Spring { speed: "fast" } }
+            scale: pickS.value
             Behavior on opacity { Fade {} }
-            Behavior on scale { Spring { speed: "fast" } }
         }
 
         Repeater {
@@ -426,19 +420,26 @@ Item {
                 contentColor: grid.accent
                 // a click on a ticking grid kicks the cell hard; selecting only nudges it (and never on top of the hover swell)
                 readonly property real popGain: grid.dayInfo || grid.selectMode ? 0.15 : 0.5
-                scale: (0.55 + 0.45 * grid.backOut(p)) * Math.max(1 + popGain * pop, grid.focusIndex === index && enabled ? 1.2 : 1)
+                SpringValue { id: popS; target: day.pop; stiffness: 800; ratio: 0.6; epsilon: 0.002 }
+                SpringValue {
+                    id: dayS
+                    target: (0.55 + 0.45 * grid.backOut(day.p)) * Math.max(1 + day.popGain * popS.value, grid.focusIndex === day.index && day.enabled ? 1.2 : 1)
+                    instant: grid.phase < 1
+                    stiffness: 800
+                    ratio: 0.6
+                    epsilon: 0.002
+                }
+                scale: dayS.value
                 opacity: !exists ? 0 : (grid.ghost ? 0.32 : 1) * (0.38 + 0.62 * Math.min(1, p * 2.2))
-                z: pop > 0 ? 2 : grid.focusIndex === index ? 1 : 0
-                Behavior on scale { enabled: grid.phase >= 1; Spring { speed: "fast" } }
-                Behavior on pop { Spring { speed: "fast" } }
+                z: popS.value > 0 ? 2 : grid.focusIndex === index ? 1 : 0
 
                 MorphShape {
                     // pops in and out with a spring as the day's state changes
                     opacity: (cd.star && day.isDone) ? 1 : 0
-                    scale: (cd.star && day.isDone) ? 1 : 0.4
+                    SpringValue { id: starS; target: (day.cd.star && day.isDone) ? 1 : 0.4; stiffness: 800; ratio: 0.6; epsilon: 0.002 }
+                    scale: starS.value
                     visible: opacity > 0
                     Behavior on opacity { Fade {} }
-                    Behavior on scale { Spring { speed: "fast" } }
                     anchors.centerIn: parent
                     width: grid.cell + 6
                     height: grid.cell + 6
@@ -451,10 +452,10 @@ Item {
                 Rectangle {
                     // pops in and out with a spring as the day's state changes
                     opacity: (cd.state === "off" || cd.state === "before") ? 1 : 0
-                    scale: (cd.state === "off" || cd.state === "before") ? 1 : 0.4
+                    SpringValue { id: offS; target: (day.cd.state === "off" || day.cd.state === "before") ? 1 : 0.4; stiffness: 800; ratio: 0.6; epsilon: 0.002 }
+                    scale: offS.value
                     visible: opacity > 0
                     Behavior on opacity { Fade {} }
-                    Behavior on scale { Spring { speed: "fast" } }
                     anchors.centerIn: parent
                     width: 4
                     height: 4
@@ -466,14 +467,13 @@ Item {
                 Rectangle {
                     // pops in and out with a spring as the day's state changes
                     opacity: (cd.state === "partial") ? 1 : 0
-                    scale: (cd.state === "partial") ? 1 : 0.4
+                    SpringValue { id: partS; target: (day.cd.state === "partial") ? 1 : 0.4; stiffness: 800; ratio: 0.6; epsilon: 0.002 }
+                    scale: partS.value
                     visible: opacity > 0
                     Behavior on opacity { Fade {} }
-                    Behavior on scale { Spring { speed: "fast" } }
                     anchors.centerIn: parent
-                    property real fill: cd.target > 0 ? cd.count / cd.target : 0
-                    Behavior on fill { Spring { speed: "fast" } }
-                    width: Math.max(0, 4 + 8 * fill)
+                    SpringValue { id: fillS; target: day.cd.target > 0 ? day.cd.count / day.cd.target : 0; stiffness: 800; ratio: 0.6; epsilon: 0.002 }
+                    width: Math.max(0, 4 + 8 * fillS.value)
                     height: width
                     radius: width / 2
                     color: grid.accent
@@ -483,10 +483,10 @@ Item {
                 Rectangle {
                     // pops in and out with a spring as the day's state changes
                     opacity: (cd.state === "skipped") ? 1 : 0
-                    scale: (cd.state === "skipped") ? 1 : 0.4
+                    SpringValue { id: skipS; target: (day.cd.state === "skipped") ? 1 : 0.4; stiffness: 800; ratio: 0.6; epsilon: 0.002 }
+                    scale: skipS.value
                     visible: opacity > 0
                     Behavior on opacity { Fade {} }
-                    Behavior on scale { Spring { speed: "fast" } }
                     anchors.centerIn: parent
                     width: grid.cell * 0.62
                     height: 4
@@ -497,10 +497,10 @@ Item {
                 Rectangle {
                     // pops in and out with a spring as the day's state changes
                     opacity: (cd.state === "busy") ? 1 : 0
-                    scale: (cd.state === "busy") ? 1 : 0.4
+                    SpringValue { id: busyS; target: (day.cd.state === "busy") ? 1 : 0.4; stiffness: 800; ratio: 0.6; epsilon: 0.002 }
+                    scale: busyS.value
                     visible: opacity > 0
                     Behavior on opacity { Fade {} }
-                    Behavior on scale { Spring { speed: "fast" } }
                     anchors.centerIn: parent
                     width: 7
                     height: 7
@@ -511,10 +511,10 @@ Item {
                 Rectangle {
                     // pops in and out with a spring as the day's state changes
                     opacity: (cd.note !== "") ? 1 : 0
-                    scale: (cd.note !== "") ? 1 : 0.4
+                    SpringValue { id: noteS; target: (day.cd.note !== "") ? 1 : 0.4; stiffness: 800; ratio: 0.6; epsilon: 0.002 }
+                    scale: noteS.value
                     visible: opacity > 0
                     Behavior on opacity { Fade {} }
-                    Behavior on scale { Spring { speed: "fast" } }
                     x: parent.width - width - 1
                     y: 1
                     width: 5
@@ -604,18 +604,18 @@ Item {
             readonly property bool wraps: oneLine > maxW
             readonly property real fit: wraps ? maxW : oneLine
             readonly property real fitH: wraps ? twoLine.implicitHeight + 16 : 28
-            property real wNow: fit
-            property real hNow: fitH
+            SpringValue { id: bubX; target: bubble.lastCell ? Math.max(bubble.fit / 2 - grid.labelW, Math.min(grid.gridW - bubble.fit / 2, bubble.lastCell.col * grid.step + grid.cell / 2)) : 0; instant: !bubble.glide; stiffness: 800; ratio: 0.6; epsilon: 0.1 }
+            SpringValue { id: bubY; target: bubble.lastCell ? bubble.lastCell.row * grid.step - 6 : 0; instant: !bubble.glide; stiffness: 800; ratio: 0.6; epsilon: 0.1 }
+            SpringValue { id: bubW; target: bubble.fit; instant: !bubble.glide; stiffness: 800; ratio: 0.6; epsilon: 0.1 }
+            SpringValue { id: bubH; target: bubble.fitH; instant: !bubble.glide; stiffness: 800; ratio: 0.6; epsilon: 0.1 }
+            readonly property real wNow: bubW.value
+            readonly property real hNow: bubH.value
             // the cell's centre, kept inside the grid area for the width the pill is heading for
-            x: lastCell ? Math.max(fit / 2 - grid.labelW, Math.min(grid.gridW - fit / 2, lastCell.col * grid.step + grid.cell / 2)) : 0
-            y: lastCell ? lastCell.row * grid.step - 6 : 0
+            x: bubX.value
+            y: bubY.value
             width: 0
             height: 0
             z: 5
-            Behavior on x { enabled: bubble.glide; Spring { speed: "fast" } }
-            Behavior on y { enabled: bubble.glide; Spring { speed: "fast" } }
-            Behavior on wNow { enabled: bubble.glide; Spring { speed: "fast" } }
-            Behavior on hNow { enabled: bubble.glide; Spring { speed: "fast" } }
 
             // measures the label on one line
             StyledText {
@@ -664,15 +664,15 @@ Item {
                 y: -height
                 width: Math.max(0, bubble.wNow)
                 height: Math.max(0, bubble.hNow)
-                radius: bubble.wraps ? Motion.shapeMedium : height / 2
+                SpringValue { id: pillRad; target: bubble.wraps ? Motion.shapeMedium : pill.height / 2; stiffness: 800; ratio: 0.6; epsilon: 0.1 }
+                SpringValue { id: pillS; target: bubble.shown ? 1 : 0.6; stiffness: 800; ratio: 0.6; epsilon: 0.002 }
+                radius: pillRad.value
                 clip: true
                 color: Colors.inverse_surface
                 opacity: bubble.shown ? 1 : 0
-                scale: bubble.shown ? 1 : 0.6
+                scale: pillS.value
                 transformOrigin: Item.Bottom
                 Behavior on opacity { Fade {} }
-                Behavior on scale { Spring { speed: "fast" } }
-                Behavior on radius { Spring { speed: "fast" } }
                 StyledText {
                     anchors.centerIn: parent
                     opacity: bubble.wraps ? 0 : 1

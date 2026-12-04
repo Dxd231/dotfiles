@@ -69,13 +69,22 @@ Scope {
     property var livePts: []                // the stroke being drawn
     property bool fadeIn: false             // items that come back by undo / redo fade in
     property string freshId: ""             // a picture that was just pasted springs in
-    property bool clearArmed: false
+    property bool styleOpen: false
+    property bool fabMenuOpen: false
+    property bool exporting: false
     property string hint: ""
     property bool _loaded: false
     readonly property string dir: Paths.state + "/blackboard"
+    readonly property bool hasStyle: mode !== "move" || selText
 
-    // leaving the Text tool finishes the box being typed
-    onModeChanged: if (mode !== "text") commitEdit()
+    // leaving the Text tool finishes the box being typed; Move without a text selection closes Style
+    onModeChanged: {
+        if (mode !== "text")
+            commitEdit();
+        if (!hasStyle)
+            styleOpen = false;
+    }
+    onHasStyleChanged: if (!hasStyle) styleOpen = false
 
     function uid() {
         return Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
@@ -129,9 +138,42 @@ Scope {
         fadeIn = false;
     }
     function clear() {
-        clearArmed = false;
-        if (items.length > 0)
+        fabMenuOpen = false;
+        if (items.length > 0) {
             commit([]);
+            say("Cleared — Ctrl+Z to undo");
+        }
+    }
+    function exportBoard(copyOnly) {
+        fabMenuOpen = false;
+        styleOpen = false;
+        if (items.length === 0) {
+            say("Board is empty");
+            return;
+        }
+        commitEdit();
+        selected = "";
+        exporting = true;
+        Qt.callLater(() => {
+            board.grabToImage(result => {
+                exporting = false;
+                const tmp = Paths.cache + "/blackboard-export-" + Date.now() + ".png";
+                if (!result.saveToFile(tmp)) {
+                    say("Couldn't export board");
+                    return;
+                }
+                if (copyOnly) {
+                    Quickshell.execDetached(["sh", "-c", "wl-copy --type image/png < \"$1\" && rm -f \"$1\"", "sh", tmp]);
+                    say("Copied to clipboard");
+                } else {
+                    const stamp = Qt.formatDateTime(new Date(), "yyyy-MM-dd_hh-mm-ss");
+                    const destDir = Quickshell.env("HOME") + "/Pictures/screenshots";
+                    const dest = destDir + "/blackboard-" + stamp + ".png";
+                    Quickshell.execDetached(["sh", "-c", "mkdir -p \"$1\" && mv \"$2\" \"$3\"", "sh", destDir, tmp, dest]);
+                    say("Saved to Pictures/screenshots");
+                }
+            });
+        });
     }
     function removeSelected() {
         if (selected === "")
@@ -423,12 +465,6 @@ Scope {
         interval: 2200
         onTriggered: root.hint = ""
     }
-    Timer {
-        id: clearTimer
-        interval: 3000
-        running: root.clearArmed
-        onTriggered: root.clearArmed = false
-    }
     FileView {
         id: store
         path: root.dir + "/board.json"
@@ -526,6 +562,22 @@ Scope {
         function select(id: string): void {
             root.select(id);
         }
+        function copyBoard(): void {
+            root.exportBoard(true);
+        }
+        function saveBoard(): void {
+            root.exportBoard(false);
+        }
+        function setStyleOpen(v: bool): void {
+            root.styleOpen = v;
+            if (v)
+                root.fabMenuOpen = false;
+        }
+        function setFabMenuOpen(v: bool): void {
+            root.fabMenuOpen = v;
+            if (v)
+                root.styleOpen = false;
+        }
         function dump(): string {
             return JSON.stringify({ open: root.isOpen, items: root.items.length, strokes: root.items.filter(i => i.kind === "stroke").length,
                                     images: root.items.filter(i => i.kind === "image").length, rows: boardModel.count,
@@ -551,7 +603,8 @@ Scope {
         Connections {
             target: root
             function onIsOpenChanged() {
-                root.clearArmed = false;
+                root.styleOpen = false;
+                root.fabMenuOpen = false;
                 root.spaceHeld = false;
                 root.commitEdit();
                 if (root.isOpen) {
@@ -659,10 +712,12 @@ Scope {
                             if (!event.isAutoRepeat)
                                 root.spaceHeld = true;
                         } else if (event.key === Qt.Key_Escape) {
-                            if (root.selected !== "")
+                            if (root.fabMenuOpen)
+                                root.fabMenuOpen = false;
+                            else if (root.styleOpen)
+                                root.styleOpen = false;
+                            else if (root.selected !== "")
                                 root.selected = "";
-                            else if (root.clearArmed)
-                                root.clearArmed = false;
                             else
                                 root.close();
                         } else
@@ -687,6 +742,12 @@ Scope {
                         maskSource: boardMask
                         maskThresholdMin: 0.5
                         maskSpreadAtMin: 1.0
+                    }
+
+                    // opaque board backing so grabToImage exports with the blackboard surface
+                    Rectangle {
+                        anchors.fill: parent
+                        color: card.color
                     }
 
                     MouseArea {
@@ -716,7 +777,8 @@ Scope {
                             root.drag = { id: it.id, act: a, x: g.x, y: g.y, w: g.w, h: g.h };
                         }
                         onPressed: m => {
-                            root.clearArmed = false;
+                            root.styleOpen = false;
+                            root.fabMenuOpen = false;
                             lastX = m.x;
                             lastY = m.y;
                             // a press outside the box being typed only finishes it
@@ -852,7 +914,7 @@ Scope {
                                 ratio: 0.8
                                 epsilon: 0.002
                             }
-                            Component.onCompleted: if (cell._enter) kS.jump(0)
+                            Component.onCompleted: if (cell._enter) { kS.jump(0); kS.target = 1; }
                             readonly property real k: kS.value
                             property real alive: gone ? 0 : 1
                             Behavior on alive { NumberAnimation { duration: Motion.short4; easing.type: Easing.OutCubic } }
@@ -1106,7 +1168,7 @@ Scope {
                             ratio: 0.6
                             epsilon: 0.5
                         }
-                        onOnChanged: if (on) chipWS.jump(width)
+                        onOnChanged: if (on) chipWS.snap()
                         readonly property real chipW: editBox.on && editBox.popT >= 1 ? chipWS.value : editBox.width
                         visible: on || popT > 0.01
                         property real popT: on ? 1 : 0
@@ -1188,7 +1250,7 @@ Scope {
                         height: ptrSizeS.value
                         radius: width / 2
                         color: eraser ? Qt.alpha(Colors.on_surface, ink.act === "eraser" ? 0.28 : 0.16) : root.penColor
-                        opacity: ink.containsMouse && ((root.mode !== "move" && root.mode !== "text") || ink.act === "eraser") && !(ink.act === "" ? ink.overHandle : ink.act === "resize") ? 1 : 0
+                        opacity: !root.exporting && ink.containsMouse && ((root.mode !== "move" && root.mode !== "text") || ink.act === "eraser") && !(ink.act === "" ? ink.overHandle : ink.act === "resize") ? 1 : 0
                         visible: opacity > 0.01
                         Behavior on opacity { Fade {} }
                         Behavior on color { ColorFade {} }
@@ -1262,6 +1324,13 @@ Scope {
                 }
 
                 // ---- hint ----
+                Elevation {
+                    anchors.fill: hintPill
+                    radius: hintPill.radius
+                    level: 2
+                    opacity: hintPill.opacity
+                    scale: hintPill.scale
+                }
                 Rectangle {
                     id: hintPill
                     anchors.horizontalCenter: parent.horizontalCenter
@@ -1291,12 +1360,6 @@ Scope {
                     scale: hintScaleS.value
                     visible: opacity > 0.01
                     Behavior on opacity { Fade {} }
-                    Elevation {
-                        z: -1
-                        anchors.fill: parent
-                        radius: parent.radius
-                        level: 2
-                    }
                     SwapText {
                         id: hintText
                         anchors.left: parent.left
@@ -1309,43 +1372,293 @@ Scope {
                     }
                 }
 
-                // ---- toolbar (Android 16 64 px floating dock) ----
-                Elevation {
-                    anchors.fill: bar
-                    radius: bar.radius
-                    level: 3
-                    opacity: bar.opacity
-                    transform: Translate { y: (1 - stage.openT) * 32 }
+                // ---- floating style popover (color swatches + connected size + text chip) ----
+                Item {
+                    id: stylePopover
+                    anchors.horizontalCenter: dockRow.horizontalCenter
+                    anchors.bottom: dockRow.top
+                    anchors.bottomMargin: 10
+                    width: styleRow.implicitWidth + 24
+                    height: 60
+                    SpringValue {
+                        id: stylePopS
+                        target: root.styleOpen && root.hasStyle ? 1 : 0
+                        stiffness: root.styleOpen ? 620 : 960
+                        ratio: root.styleOpen ? 0.72 : 0.96
+                        epsilon: 0.002
+                        Component.onCompleted: value = target
+                    }
+                    visible: stylePopS.value > 0.01
+                    opacity: Math.max(0, Math.min(1, stylePopS.value * 1.15))
+                    scale: 0.86 + 0.14 * stylePopS.value
+                    transformOrigin: Item.Bottom
+                    transform: Translate { y: (1 - stylePopS.value) * 14 }
+
+                    Elevation {
+                        anchors.fill: styleCard
+                        radius: styleCard.radius
+                        level: 3
+                    }
+                    Rectangle {
+                        id: styleCard
+                        anchors.fill: parent
+                        radius: Motion.shapeExtraLarge
+                        color: Colors.surface_container_high
+                        MouseArea { anchors.fill: parent }
+
+                        Row {
+                            id: styleRow
+                            x: 12
+                            anchors.verticalCenter: parent.verticalCenter
+                            spacing: 0
+
+                            // colours, for pen and text (and a selected text box): circle -> cookie9 morph
+                            Collapse {
+                                anchors.verticalCenter: parent.verticalCenter
+                                horizontal: true
+                                frameSpring: true
+                                open: root.mode === "pen" || root.mode === "text" || root.selText
+                                gap: 0
+                                Row {
+                                    spacing: 2
+                                    Repeater {
+                                        model: [
+                                            { role: "on_surface", onRole: "surface", label: "Ink" },
+                                            { role: "primary", onRole: "on_primary", label: "Primary" },
+                                            { role: "tertiary", onRole: "on_tertiary", label: "Tertiary" },
+                                            { role: "error", onRole: "on_error", label: "Error" },
+                                            { role: "secondary", onRole: "on_secondary", label: "Secondary" }
+                                        ]
+                                        delegate: Item {
+                                            id: swatch
+                                            required property var modelData
+                                            required property int index
+                                            readonly property bool on: root.colorIdx === index
+                                            readonly property bool hovered: tapArea.containsMouse
+                                            readonly property bool pressed: tapArea.pressed
+                                            width: 36
+                                            height: 44
+                                            SpringValue {
+                                                id: swScaleS
+                                                target: swatch.pressed ? 0.84 : swatch.on ? 1.12 : swatch.hovered ? 1.0 : 0.86
+                                                stiffness: 800
+                                                ratio: 0.6
+                                                epsilon: 0.002
+                                            }
+                                            ShapeBadge {
+                                                anchors.centerIn: parent
+                                                width: 28
+                                                height: 28
+                                                color: Colors[swatch.modelData.role]
+                                                calmRest: true
+                                                shapeRest: "cookie9"
+                                                shapeActive: "cookie9"
+                                                active: swatch.on
+                                                hovered: swatch.hovered
+                                                scale: swScaleS.value
+                                                Icon {
+                                                    anchors.centerIn: parent
+                                                    name: "check"
+                                                    size: 16
+                                                    color: Colors[swatch.modelData.onRole]
+                                                    opacity: swatch.on ? 1 : 0
+                                                    Behavior on opacity { Fade {} }
+                                                }
+                                            }
+                                            MouseArea {
+                                                id: tapArea
+                                                anchors.fill: parent
+                                                hoverEnabled: true
+                                                cursorShape: Qt.PointingHandCursor
+                                                onClicked: {
+                                                    root.colorIdx = swatch.index;
+                                                    if (!root.restyle({ c: swatch.modelData.role }) && root.mode !== "text")
+                                                        root.tool = "pen";
+                                                    if (root.editing === "")
+                                                        keys.forceActiveFocus();
+                                                }
+                                            }
+                                            Tooltip { text: swatch.modelData.label }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // sizes: connected M3E stroke-size buttons (2 px seams, full round when selected)
+                            Item {
+                                width: root.mode === "pen" || root.mode === "text" || root.selText ? 10 : 0
+                                height: 1
+                            }
+                            Row {
+                                anchors.verticalCenter: parent.verticalCenter
+                                spacing: 2
+                                Repeater {
+                                    model: 3
+                                    delegate: Clickable {
+                                        id: sizeBtn
+                                        required property int index
+                                        readonly property bool on: root.sizeIdx === index
+                                        readonly property bool isFirst: index === 0
+                                        readonly property bool isLast: index === 2
+                                        width: 40
+                                        height: 40
+                                        restRadius: on ? height / 2 : Motion.shapeExtraSmall
+                                        pressedRadius: Motion.shapeSmall
+                                        topLeftRadius: on ? height / 2 : (isFirst ? Motion.shapeLarge : Motion.shapeExtraSmall)
+                                        bottomLeftRadius: on ? height / 2 : (isFirst ? Motion.shapeLarge : Motion.shapeExtraSmall)
+                                        topRightRadius: on ? height / 2 : (isLast ? Motion.shapeLarge : Motion.shapeExtraSmall)
+                                        bottomRightRadius: on ? height / 2 : (isLast ? Motion.shapeLarge : Motion.shapeExtraSmall)
+                                        color: on ? Colors.primary_container : Colors.surface_container_highest
+                                        Behavior on color { ColorFade {} }
+                                        onClicked: {
+                                            root.sizeIdx = index;
+                                            root.restyle({ s: index });
+                                            if (root.editing === "")
+                                                keys.forceActiveFocus();
+                                        }
+                                        readonly property bool letters: root.mode === "text" || root.editing !== "" || (root.mode === "move" && root.selText)
+                                        SpringValue {
+                                            id: dotScaleS
+                                            target: sizeBtn.letters ? 0.5 : 1
+                                            stiffness: 800
+                                            ratio: 0.6
+                                            epsilon: 0.002
+                                        }
+                                        SpringValue {
+                                            id: letterScaleS
+                                            target: sizeBtn.letters ? 1 : 0.5
+                                            stiffness: 800
+                                            ratio: 0.6
+                                            epsilon: 0.002
+                                        }
+                                        Rectangle {
+                                            anchors.centerIn: parent
+                                            width: [6, 12, 18][sizeBtn.index]
+                                            height: width
+                                            radius: width / 2
+                                            color: root.mode === "eraser"
+                                                ? (sizeBtn.on ? Colors.on_primary_container : Colors.on_surface_variant)
+                                                : (sizeBtn.on ? Colors.on_primary_container : root.penColor)
+                                            opacity: sizeBtn.letters ? 0 : 1
+                                            scale: dotScaleS.value
+                                            Behavior on color { ColorFade {} }
+                                            Behavior on opacity { Fade {} }
+                                        }
+                                        Text {
+                                            anchors.centerIn: parent
+                                            text: "A"
+                                            font.family: Typography.family
+                                            font.weight: Font.Bold
+                                            font.pixelSize: [13, 18, 22][sizeBtn.index]
+                                            color: sizeBtn.on ? Colors.on_primary_container : root.penColor
+                                            opacity: sizeBtn.letters ? 1 : 0
+                                            scale: letterScaleS.value
+                                            Behavior on color { ColorFade {} }
+                                            Behavior on opacity { Fade {} }
+                                        }
+                                        Tooltip {
+                                            text: ["Fine", "Medium", "Bold"][sizeBtn.index]
+                                            keys: String(sizeBtn.index + 1)
+                                        }
+                                    }
+                                }
+                            }
+
+                            // text on a tonal chip or bare
+                            Collapse {
+                                anchors.verticalCenter: parent.verticalCenter
+                                horizontal: true
+                                frameSpring: true
+                                open: root.mode === "text" || root.editing !== "" || (root.mode === "move" && root.selText)
+                                gap: 8
+                                IconButton {
+                                    icon: "format_color_fill"
+                                    checkable: true
+                                    checked: root.chip
+                                    style: "tonal"
+                                    onClicked: {
+                                        root.chip = !root.chip;
+                                        root.restyle({ bg: root.chip });
+                                        if (root.editing === "")
+                                            keys.forceActiveFocus();
+                                    }
+                                    Tooltip { text: root.chip ? "Tonal chip on" : "Tonal chip off" }
+                                }
+                            }
+                        }
+                    }
                 }
-                Rectangle {
-                    id: bar
+
+                // ---- M3E FAB menu (pops up above the detached FAB) ----
+                FabMenu {
+                    id: boardFabMenu
+                    anchors.right: dockRow.right
+                    anchors.bottom: dockRow.top
+                    anchors.bottomMargin: 10
+                    direction: "up"
+                    alignment: "right"
+                    expanded: root.fabMenuOpen
+                    items: [
+                        {
+                            key: "clear",
+                            icon: "delete_sweep",
+                            label: "Clear board",
+                            containerColor: Colors.error_container,
+                            contentColor: Colors.on_error_container,
+                            enabled: root.items.length > 0
+                        },
+                        {
+                            key: "save",
+                            icon: "download",
+                            label: "Save PNG",
+                            enabled: root.items.length > 0
+                        },
+                        {
+                            key: "copy",
+                            icon: "content_copy",
+                            label: "Copy board",
+                            enabled: root.items.length > 0
+                        },
+                        {
+                            key: "paste",
+                            icon: "content_paste",
+                            label: "Paste",
+                            enabled: true
+                        }
+                    ]
+                    onTriggered: key => {
+                        if (key === "paste") {
+                            root.fabMenuOpen = false;
+                            root.paste();
+                        } else if (key === "copy") {
+                            root.exportBoard(true);
+                        } else if (key === "save") {
+                            root.exportBoard(false);
+                        } else if (key === "clear") {
+                            root.clear();
+                        }
+                        keys.forceActiveFocus();
+                    }
+                }
+
+                // ---- trimmed toolbar (androidx HorizontalFloatingToolbarWithFabLayout: 64 px Toolbar + Toggle FAB) ----
+                Row {
+                    id: dockRow
                     anchors.horizontalCenter: parent.horizontalCenter
                     anchors.bottom: parent.bottom
                     anchors.bottomMargin: 20
-                    SpringValue {
-                        id: barWS
-                        target: tools.implicitWidth + 20
-                        stiffness: 800
-                        ratio: 0.6
-                        epsilon: 0.5
-                    }
-                    width: Math.max(64, barWS.value)
-                    height: 64
-                    radius: height / 2
-                    clip: true
-                    color: Colors.surface_container_high
+                    spacing: 8
                     opacity: Math.max(0, Math.min(1, stage.openT * 1.4 - 0.2))
                     transform: Translate { y: (1 - stage.openT) * 32 }
-                    MouseArea { anchors.fill: parent }
 
-                    Row {
-                        id: tools
-                        anchors.left: parent.left
-                        anchors.leftMargin: 10
+                    Toolbar {
+                        id: bar
                         anchors.verticalCenter: parent.verticalCenter
+                        withFab: true
+                        elevation: 3
                         spacing: 0
 
-                        // gliding tool dock (Pen · Eraser · Text · Move)
+                        // icon-only gliding tool dock (Pen · Eraser · Text · Move)
                         Rectangle {
                             id: toolTrack
                             anchors.verticalCenter: parent.verticalCenter
@@ -1399,7 +1712,7 @@ Scope {
                                         required property var modelData
                                         required property int index
                                         readonly property bool on: root.mode === modelData.tool
-                                        implicitWidth: tRow.implicitWidth + 24
+                                        implicitWidth: 40
                                         implicitHeight: 40
                                         restRadius: height / 2
                                         pressedRadius: Motion.shapeMedium
@@ -1409,207 +1722,78 @@ Scope {
                                             root.tool = modelData.tool;
                                             keys.forceActiveFocus();
                                         }
-                                        Row {
-                                            id: tRow
+                                        Icon {
                                             anchors.centerIn: parent
-                                            spacing: 5
-                                            Icon {
-                                                anchors.verticalCenter: parent.verticalCenter
-                                                name: toolBtn.modelData.icon
-                                                filled: toolBtn.on
-                                                size: 18
-                                                color: toolBtn.contentColor
-                                                fadeColor: false
-                                            }
-                                            StyledText {
-                                                anchors.verticalCenter: parent.verticalCenter
-                                                role: "labelLarge"
-                                                emphasized: true
-                                                text: toolBtn.modelData.text
-                                                color: toolBtn.contentColor
-                                            }
-                                            KeyCap {
-                                                anchors.verticalCenter: parent.verticalCenter
-                                                text: toolBtn.modelData.key
-                                                tint: toolBtn.contentColor
-                                            }
+                                            name: toolBtn.modelData.icon
+                                            filled: toolBtn.on
+                                            size: 20
+                                            color: toolBtn.contentColor
+                                            fadeColor: false
                                         }
+                                        Tooltip { text: toolBtn.modelData.text; keys: toolBtn.modelData.key }
                                     }
                                 }
                             }
                         }
 
-                        // colours, for the pen and text (and a selected text box): circle -> cookie9 morph
+                        // live Style button (color/size/chip preview → toggles Style popover)
                         Collapse {
                             anchors.verticalCenter: parent.verticalCenter
                             horizontal: true
                             frameSpring: true
-                            open: root.mode === "pen" || root.mode === "text" || root.selText
-                            gap: 12
-                            Row {
-                                spacing: 4
-                                Repeater {
-                                    model: [
-                                        { role: "on_surface", onRole: "surface", label: "Ink" },
-                                        { role: "primary", onRole: "on_primary", label: "Primary" },
-                                        { role: "tertiary", onRole: "on_tertiary", label: "Tertiary" },
-                                        { role: "error", onRole: "on_error", label: "Error" },
-                                        { role: "secondary", onRole: "on_secondary", label: "Secondary" }
-                                    ]
-                                    delegate: Item {
-                                        id: swatch
-                                        required property var modelData
-                                        required property int index
-                                        readonly property bool on: root.colorIdx === index
-                                        readonly property bool hovered: tapArea.containsMouse
-                                        readonly property bool pressed: tapArea.pressed
-                                        width: 38
-                                        height: 44
-                                        SpringValue {
-                                            id: swScaleS
-                                            target: swatch.pressed ? 0.84 : swatch.on ? 1.12 : swatch.hovered ? 1.0 : 0.86
-                                            stiffness: 800
-                                            ratio: 0.6
-                                            epsilon: 0.002
-                                        }
-                                        ShapeBadge {
-                                            anchors.centerIn: parent
-                                            width: 30
-                                            height: 30
-                                            color: Colors[swatch.modelData.role]
-                                            calmRest: true
-                                            shapeRest: "cookie9"
-                                            shapeActive: "cookie9"
-                                            active: swatch.on
-                                            hovered: swatch.hovered
-                                            scale: swScaleS.value
-                                            Icon {
-                                                anchors.centerIn: parent
-                                                name: "check"
-                                                size: 16
-                                                color: Colors[swatch.modelData.onRole]
-                                                opacity: swatch.on ? 1 : 0
-                                                Behavior on opacity { Fade {} }
-                                            }
-                                        }
-                                        MouseArea {
-                                            id: tapArea
-                                            anchors.fill: parent
-                                            hoverEnabled: true
-                                            cursorShape: Qt.PointingHandCursor
-                                            onClicked: {
-                                                root.colorIdx = swatch.index;
-                                                if (!root.restyle({ c: swatch.modelData.role }) && root.mode !== "text")
-                                                    root.tool = "pen";
-                                                if (root.editing === "")
-                                                    keys.forceActiveFocus();
-                                            }
-                                        }
-                                        Tooltip { text: swatch.modelData.label }
-                                    }
-                                }
-                            }
-                        }
-
-                        // sizes: expressive stroke-size pills (dots for pen/eraser, letters for text)
-                        Collapse {
-                            anchors.verticalCenter: parent.verticalCenter
-                            horizontal: true
-                            frameSpring: true
-                            open: root.mode !== "move" || root.selText
-                            gap: 12
-                            Row {
-                                spacing: 4
-                                Repeater {
-                                    model: 3
-                                    delegate: Clickable {
-                                        id: sizeBtn
-                                        required property int index
-                                        readonly property bool on: root.sizeIdx === index
-                                        width: 44
-                                        height: 44
-                                        restRadius: on ? height / 2 : Motion.shapeMedium
-                                        pressedRadius: Motion.shapeSmall
-                                        color: on ? Colors.primary_container : Colors.surface_container_highest
-                                        Behavior on color { ColorFade {} }
-                                        onClicked: {
-                                            root.sizeIdx = index;
-                                            root.restyle({ s: index });
-                                            if (root.editing === "")
-                                                keys.forceActiveFocus();
-                                        }
-                                        readonly property bool letters: root.mode === "text" || root.editing !== "" || (root.mode === "move" && root.selText)
-                                        SpringValue {
-                                            id: dotScaleS
-                                            target: sizeBtn.letters ? 0.5 : 1
-                                            stiffness: 800
-                                            ratio: 0.6
-                                            epsilon: 0.002
-                                        }
-                                        SpringValue {
-                                            id: letterScaleS
-                                            target: sizeBtn.letters ? 1 : 0.5
-                                            stiffness: 800
-                                            ratio: 0.6
-                                            epsilon: 0.002
-                                        }
-                                        Rectangle {
-                                            anchors.centerIn: parent
-                                            width: [6, 12, 20][sizeBtn.index]
-                                            height: width
-                                            radius: width / 2
-                                            color: root.mode === "eraser"
-                                                ? (sizeBtn.on ? Colors.on_primary_container : Colors.on_surface_variant)
-                                                : (sizeBtn.on ? Colors.on_primary_container : root.penColor)
-                                            opacity: sizeBtn.letters ? 0 : 1
-                                            scale: dotScaleS.value
-                                            Behavior on color { ColorFade {} }
-                                            Behavior on opacity { Fade {} }
-                                        }
-                                        Text {
-                                            anchors.centerIn: parent
-                                            text: "A"
-                                            font.family: Typography.family
-                                            font.weight: Font.Bold
-                                            font.pixelSize: [13, 18, 24][sizeBtn.index]
-                                            color: sizeBtn.on ? Colors.on_primary_container : root.penColor
-                                            opacity: sizeBtn.letters ? 1 : 0
-                                            scale: letterScaleS.value
-                                            Behavior on color { ColorFade {} }
-                                            Behavior on opacity { Fade {} }
-                                        }
-                                        Tooltip {
-                                            text: ["Fine", "Medium", "Bold"][sizeBtn.index]
-                                            keys: String(sizeBtn.index + 1)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        // text on a tonal chip or bare
-                        Collapse {
-                            anchors.verticalCenter: parent.verticalCenter
-                            horizontal: true
-                            frameSpring: true
-                            open: root.mode === "text" || root.editing !== "" || (root.mode === "move" && root.selText)
+                            open: root.hasStyle
                             gap: 8
-                            IconButton {
-                                icon: "format_color_fill"
-                                checkable: true
-                                checked: root.chip
-                                style: "tonal"
+                            Clickable {
+                                id: styleBtn
+                                implicitWidth: 40
+                                implicitHeight: 40
+                                restRadius: root.styleOpen ? Motion.shapeMedium : height / 2
+                                pressedRadius: Motion.shapeSmall
+                                color: root.styleOpen ? Colors.primary_container : Colors.surface_container_highest
+                                Behavior on color { ColorFade {} }
                                 onClicked: {
-                                    root.chip = !root.chip;
-                                    root.restyle({ bg: root.chip });
+                                    root.styleOpen = !root.styleOpen;
+                                    if (root.styleOpen)
+                                        root.fabMenuOpen = false;
                                     if (root.editing === "")
                                         keys.forceActiveFocus();
                                 }
-                                Tooltip { text: root.chip ? "Tonal chip on" : "Tonal chip off" }
+                                readonly property bool letters: root.mode === "text" || root.editing !== "" || (root.mode === "move" && root.selText)
+                                SpringValue {
+                                    id: previewDotS
+                                    target: [8, 13, 18][root.sizeIdx]
+                                    stiffness: 800
+                                    ratio: 0.6
+                                    epsilon: 0.1
+                                }
+                                Rectangle {
+                                    anchors.centerIn: parent
+                                    width: previewDotS.value
+                                    height: width
+                                    radius: width / 2
+                                    color: root.mode === "eraser"
+                                        ? (root.styleOpen ? Colors.on_primary_container : Colors.on_surface_variant)
+                                        : root.penColor
+                                    opacity: styleBtn.letters ? 0 : 1
+                                    Behavior on color { ColorFade {} }
+                                    Behavior on opacity { Fade {} }
+                                }
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: "A"
+                                    font.family: Typography.family
+                                    font.weight: Font.Bold
+                                    font.pixelSize: [14, 18, 22][root.sizeIdx]
+                                    color: root.styleOpen ? Colors.on_primary_container : root.penColor
+                                    opacity: styleBtn.letters ? 1 : 0
+                                    Behavior on color { ColorFade {} }
+                                    Behavior on opacity { Fade {} }
+                                }
+                                Tooltip { text: "Style & size"; keys: "1–3" }
                             }
                         }
 
-                        Item { width: 10; height: 1 }
+                        Item { width: 8; height: 1 }
                         IconButton {
                             anchors.verticalCenter: parent.verticalCenter
                             icon: "undo"
@@ -1624,67 +1808,22 @@ Scope {
                             onClicked: root.redo()
                             Tooltip { text: "Redo"; keys: "Ctrl+Y" }
                         }
-                        Item { width: 8; height: 1 }
-                        // armed error_container "Clear board?" pill
-                        Clickable {
-                            id: clearPill
-                            anchors.verticalCenter: parent.verticalCenter
-                            SpringValue {
-                                id: clearWS
-                                target: clearRow.implicitWidth + 28
-                                stiffness: 800
-                                ratio: 0.6
-                                epsilon: 0.5
-                            }
-                            implicitWidth: Math.max(44, clearWS.value)
-                            implicitHeight: 44
-                            restRadius: height / 2
-                            pressedRadius: Motion.shapeMedium
-                            clip: true
-                            color: root.clearArmed ? Colors.error_container : Colors.surface_container_highest
-                            contentColor: root.clearArmed ? Colors.on_error_container : Colors.on_surface_variant
-                            Behavior on color { ColorFade {} }
-                            enabled: root.items.length > 0
-                            opacity: enabled ? 1 : 0.38
-                            Behavior on opacity { Fade {} }
-                            onClicked: {
-                                if (root.clearArmed)
-                                    root.clear();
-                                else
-                                    root.clearArmed = true;
-                                keys.forceActiveFocus();
-                            }
-                            Row {
-                                id: clearRow
-                                anchors.left: parent.left
-                                anchors.leftMargin: 14
-                                anchors.verticalCenter: parent.verticalCenter
-                                spacing: 6
-                                Icon {
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    name: "delete_sweep"
-                                    filled: root.clearArmed
-                                    size: 18
-                                    color: clearPill.contentColor
-                                    fadeColor: false
-                                }
-                                SwapText {
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    role: "labelLarge"
-                                    emphasized: true
-                                    value: root.clearArmed ? "Clear board?" : "Clear"
-                                    color: clearPill.contentColor
-                                    fadeColor: false
-                                }
-                            }
+                    }
+
+                    // Detached 56x56 M3E Toggle FAB (+ -> × circle when menu expanded)
+                    Fab {
+                        anchors.verticalCenter: parent.verticalCenter
+                        icon: "add"
+                        checkedIcon: "close"
+                        checked: root.fabMenuOpen
+                        checkedRole: "primary"
+                        onClicked: {
+                            root.fabMenuOpen = !root.fabMenuOpen;
+                            if (root.fabMenuOpen)
+                                root.styleOpen = false;
+                            keys.forceActiveFocus();
                         }
-                        Item { width: 8; height: 1 }
-                        IconButton {
-                            anchors.verticalCenter: parent.verticalCenter
-                            icon: "close"
-                            onClicked: root.close()
-                            Tooltip { text: "Close"; keys: "Esc" }
-                        }
+                        Tooltip { text: root.fabMenuOpen ? "Close menu" : "Board actions" }
                     }
                 }
             }

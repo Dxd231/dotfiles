@@ -82,6 +82,8 @@ Singleton {
         readonly property bool canTogglePlaying: root.connected
         readonly property bool canGoNext: root.connected
         readonly property bool canGoPrevious: root.connected
+        readonly property bool canSeek: root.connected
+        readonly property bool volumeSupported: root.connected
         readonly property bool shuffleSupported: true
         readonly property bool loopSupported: true
 

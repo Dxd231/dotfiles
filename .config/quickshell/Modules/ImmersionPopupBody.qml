@@ -224,7 +224,7 @@ ColumnLayout {
         }
 
         Tooltip {
-            text: "Open activity & history"
+            text: "Activity & history"
             below: true
         }
 
@@ -319,7 +319,7 @@ ColumnLayout {
                         }
                     }
                     Tooltip {
-                        text: root.modePillText + " · Click to switch"
+                        text: "Switch mode"
                         below: true
                     }
                 }
@@ -360,7 +360,7 @@ ColumnLayout {
                         text: root.modePillText
                     }
                     Tooltip {
-                        text: "Switch rhythm mode (Adaptive / Gentle / Custom)"
+                        text: "Switch rhythm mode"
                         below: true
                     }
                 }
@@ -952,6 +952,13 @@ ColumnLayout {
                 Item { Layout.fillWidth: true }
 
                 StyledText {
+                    visible: recCard.recSources !== ""
+                    role: "labelSmall"
+                    color: Colors.on_surface_variant
+                    text: recCard.recSources
+                }
+
+                StyledText {
                     visible: (Immersion.rankedRecs || []).length > 1
                     role: "labelSmall"
                     emphasized: true
@@ -972,6 +979,22 @@ ColumnLayout {
 
                 readonly property bool hovered: recMouse.containsMouse
                 readonly property bool pressed: recMouse.pressed
+                readonly property bool recHearted: {
+                    AnimeRecs.favorites;
+                    return !!(root.rec && root.rec.id && AnimeRecs.favoriteOf("al:" + root.rec.id));
+                }
+                readonly property string recSources: {
+                    const s = root.rec && root.rec.sources ? root.rec.sources : [];
+                    const out = [];
+                    for (let i = 0; i < s.length; i++) {
+                        const k = String(s[i] || "").toLowerCase();
+                        if (k === "anilist" && out.indexOf("AniList") < 0)
+                            out.push("AniList");
+                        else if (k === "mal" && out.indexOf("MAL") < 0)
+                            out.push("MAL");
+                    }
+                    return out.join(" · ");
+                }
 
                 SpringValue {
                     id: recCorner
@@ -1124,7 +1147,43 @@ ColumnLayout {
                                 }
                             }
 
+                            // Quiet Planning indicator when on user's AniList Planning list
+                            Row {
+                                visible: !!(root.rec && root.rec.planning)
+                                Layout.alignment: Qt.AlignVCenter
+                                spacing: 3
+                                Icon {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    size: 13
+                                    name: "bookmark"
+                                    filled: true
+                                    color: Colors.secondary
+                                }
+                                StyledText {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    role: "labelSmall"
+                                    emphasized: true
+                                    color: Colors.secondary
+                                    text: "Planning"
+                                }
+                            }
+
                             Item { Layout.fillWidth: true }
+
+                            IconButton {
+                                size: "xs"
+                                style: "tonal"
+                                checkable: true
+                                checked: recCard.recHearted
+                                icon: "favorite"
+                                iconSize: 16
+                                onClicked: {
+                                    UiCues.play("tap");
+                                    if (root.rec && root.rec.id)
+                                        AnimeRecs.toggleFavorite("al:" + root.rec.id);
+                                }
+                                Tooltip { text: recCard.recHearted ? "Remove favorite" : "Favorite" }
+                            }
 
                             IconButton {
                                 size: "xs"
@@ -1483,8 +1542,8 @@ ColumnLayout {
                             }
                             Tooltip {
                                 text: listRow.counted
-                                    ? "Counted toward immersion (click to exclude)"
-                                    : "Excluded from immersion (click to count)"
+                                    ? "Exclude from immersion"
+                                    : "Count toward immersion"
                             }
                         }
                     }
@@ -1599,7 +1658,7 @@ ColumnLayout {
                         UiCues.play("tap");
                         Immersion.setGoal(Math.max(10, Immersion.goal - 5));
                     }
-                    Tooltip { text: "Lower custom goal (-5m)" }
+                    Tooltip { text: "Lower goal" }
                 }
 
                 IconButton {
@@ -1611,7 +1670,7 @@ ColumnLayout {
                         UiCues.play("tap");
                         Immersion.setGoal(Immersion.goal + 5);
                     }
-                    Tooltip { text: "Raise custom goal (+5m)" }
+                    Tooltip { text: "Raise goal" }
                 }
             }
         }

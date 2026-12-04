@@ -28,6 +28,7 @@ Item {
     readonly property alias hovered: body.hovered
     readonly property alias pressed: body.pressed
     readonly property alias moving: sz.moving
+    property alias acceptedButtons: body.acceptedButtons
     signal clicked(var mouse)
 
     // [side, icon, corner, pressedCorner]
