@@ -1,6 +1,8 @@
 -- Keys for the interactive subtitles drawn by the shell (SubOverlay / SubTranscript). The shell does the
 -- work; these only ask it over IPC, like jimaku.lua does.
 local m3e = mp.get_opt("lexicon-m3e") == "yes"
+-- plain mpv is only for ordinary videos now: the keys live in m3e-mpv (which loads this file by path)
+if not m3e then return end
 local function shell(...)
   if m3e then
     -- inside m3e-mpv the player itself handles these (it is not the shell)

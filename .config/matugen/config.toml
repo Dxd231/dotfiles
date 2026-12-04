@@ -51,10 +51,11 @@ input_path = './templates/spicetify.ini'
 output_path = '~/.config/spicetify/Themes/Sleek/color.ini'
 post_hook = 'pgrep -x spicetify > /dev/null || spicetify apply -n'
 
-[templates.quickshell]
-input_path = '~/.config/matugen/templates/quickshell.json'
-output_path = '~/.local/state/quickshell/colors.json'
-post_hook = '~/.config/quickshell/sddm/sync.sh || true'
+# Managed by ~/.config/quickshell/scripts/m3e_colors/generate.mjs (SPEC_2025)
+# [templates.quickshell]
+# input_path = '~/.config/matugen/templates/quickshell.json'
+# output_path = '~/.local/state/quickshell/colors.json'
+# post_hook = '~/.config/quickshell/sddm/sync.sh || true'
 
 [templates.zathura]
 input_path = './templates/zathura-colors'
@@ -120,3 +121,21 @@ post_hook = "pkill -SIGUSR1 nvim"
 input_path = '~/.config/matugen/templates/m3e-mpv.svg'
 output_path = '~/.local/share/icons/hicolor/scalable/apps/m3e-mpv.svg'
 post_hook = 'gtk-update-icon-cache -f -t ~/.local/share/icons/hicolor 2>/dev/null || true'
+
+[templates.material-finder-icon]
+input_path = '~/.config/matugen/templates/material-finder.svg'
+output_path = '~/.local/share/icons/hicolor/scalable/apps/material-finder.svg'
+post_hook = 'gtk-update-icon-cache -f -t ~/.local/share/icons/hicolor 2>/dev/null || true'
+
+[templates.qs-chat-icon]
+input_path = '~/.config/matugen/templates/qs-chat.svg'
+output_path = '~/.local/share/icons/hicolor/scalable/apps/qs-chat.svg'
+post_hook = 'gtk-update-icon-cache -f -t ~/.local/share/icons/hicolor 2>/dev/null || true'
+
+[templates.youtube]
+input_path = '~/.config/matugen/templates/websites/youtube.css'
+output_path = '~/.librewolf/fw04otmq.default-default/chrome/websites/youtube.css'
+
+[templates.github]
+input_path = '~/.config/matugen/templates/websites/github.css'
+output_path = '~/.librewolf/fw04otmq.default-default/chrome/websites/github.css'
