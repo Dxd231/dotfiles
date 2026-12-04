@@ -130,6 +130,8 @@ hl.config({
 		preserve_split = true,
 	},
 	misc = {
+		-- the surface tone (colors.lua, matugen) instead of grey while the session starts: the gap after SDDM
+		background_color = surface,
 		allow_session_lock_restore = true,
 		key_press_enables_dpms = true,
 		mouse_move_enables_dpms = true,

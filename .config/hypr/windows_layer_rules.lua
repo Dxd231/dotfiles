@@ -26,6 +26,12 @@ hl.window_rule({ match = { class = "zalo" }, float = true })
 -- Jisho lookup window opened from the subtitle word card (Services/Lexicon.qml lookupOnline)
 hl.window_rule({ match = { class = "qs-lookup" }, float = true, size = { 1000, 760 }, center = true, pin = true })
 
+-- Files, the shell's own file manager (files/shell.qml, class qs-files): tiles like any app; floating (desktop mode) it opens at its own size
+hl.window_rule({ match = { class = "qs-files" }, size = { 1120, 720 }, center = true })
+
+-- Character chat (chat/shell.qml, class qs-chat): tiles like any app; floating it opens at its own size
+hl.window_rule({ match = { class = "qs-chat" }, size = { 1200, 780 }, center = true })
+
 hl.window_rule({ match = { class = "org.gnome.Calculator" }, float = true, size = { 360, 616 }, stay_focused = true })
 
 hl.window_rule({ match = { class = "librewolf", title = "Picture-in-Picture" }, float = true, border_size = 0 })
@@ -148,8 +154,28 @@ hl.layer_rule({
 
 hl.layer_rule({
 	match = { namespace = "quickshell:popup" },
-	blur = true,
-	ignore_alpha = 0.3,
+	-- cards are opaque; blur only caught the shadows (a hard-edged blurred patch around the stack)
+	blur = false,
+	no_anim = true,
+})
+
+hl.layer_rule({
+	match = { namespace = "quickshell:polkit" },
+	blur = false,
+	no_anim = true,
+})
+
+-- TV (tv/shell.qml, its own instance): an opaque full-screen overlay with its own spring reveal
+hl.layer_rule({
+	match = { namespace = "quickshell:tv" },
+	blur = false,
+	no_anim = true,
+})
+
+-- black under a TV game (Modules/TvGameUnderlay.qml)
+hl.layer_rule({
+	match = { namespace = "quickshell:tvgame" },
+	blur = false,
 	no_anim = true,
 })
 
@@ -162,8 +188,8 @@ hl.layer_rule({
 
 hl.layer_rule({
 	match = { namespace = "quickshell:mpris_popup" },
-	blur = false,
-	ignore_alpha = 0.3,
+	blur = true,
+	ignore_alpha = 0.5,
 	no_anim = true,
 })
 
@@ -183,7 +209,7 @@ hl.layer_rule({
 
 hl.layer_rule({
 	match = { namespace = "quickshell:applauncher" },
-	blur = true,
+	blur = false,
 	ignore_alpha = 0.3,
 	no_anim = true,
 })
@@ -218,7 +244,7 @@ hl.layer_rule({
 
 hl.layer_rule({
 	match = { namespace = "quickshell:clipboardmanager" },
-	blur = true,
+	blur = false,
 	ignore_alpha = 0.3,
 	no_anim = true,
 })
@@ -256,6 +282,7 @@ for _, ns in ipairs({
 	"quickshell:capturecount", -- the delay countdown
 	"quickshell:captureframe", -- brackets around a region being recorded
 	"quickshell:capturegrab", -- the hidden window that renders window / workspace shots
+	"quickshell:rectoast", -- the recording start toast / stop pill
 }) do
 	hl.layer_rule({
 		match = { namespace = ns },
@@ -263,6 +290,27 @@ for _, ns in ipairs({
 		no_anim = true,
 	})
 end
+
+-- Claude's desk glow (click-through edge frame while Claude uses the mouse/keyboard)
+hl.layer_rule({
+	match = { namespace = "quickshell:deskglow" },
+	blur = false,
+	no_anim = true,
+})
+
+-- Mission Control animates its own windows and scrim
+hl.layer_rule({
+	match = { namespace = "quickshell:mission" },
+	blur = false,
+	no_anim = true,
+})
+
+hl.layer_rule({
+	match = { namespace = "quickshell:quicksettings" }, -- the right panel of the dual shade (Modules/QuickSettingsPanel)
+	blur = true,
+	ignore_alpha = 0.3,
+	no_anim = true,
+})
 
 hl.layer_rule({
 	match = { namespace = "quickshell:controlcenter" },
@@ -287,19 +335,36 @@ hl.layer_rule({
 
 -- Remaining quickshell panels: no compositor animation, the shell animates them itself
 for _, ns in ipairs({
+	"quickshell:ankireview",
+	"quickshell:ankitoast", -- "Anki cards ready" when a learning step comes due
+	"quickshell:annotate", -- Screen annotate overlay (markup & live)
+	"quickshell:app_switcher",
 	"quickshell:blackboard",
+	"quickshell:break_card",
+	"quickshell:break_dim",
 	"quickshell:closing_apps",
 	"quickshell:closing_goodbye",
 	"quickshell:closing_tint",
 	"quickshell:copy_toast",
-	"quickshell:desktop_clock",
-	"quickshell:emoji_picker",
+	"quickshell:desktop_widgets",
+	"quickshell:files-picker", -- the file chooser card (files/Ui/PickerCard)
+	"quickshell:hotcorner",
+	"quickshell:localsend", -- LocalSend coming in: ask / progress / Show (Modules/LocalSendCard)
+	"quickshell:lyric_pill", -- Floating synced lyric pill (Modules/LyricPill)
+	"quickshell:music", -- Unified M3E Music Client (Modules/Music/MusicView)
+	"quickshell:quick_actions", -- M3E FloatingActionButtonMenu speed dial (Modules/QuickActionsMenu)
+	"quickshell:quicklook", -- Quick Look beside the dock's Downloads stack
 	"quickshell:screen_frame",
 	"quickshell:session_restore",
+	"quickshell:shape_burst", -- Daily milestone ShapeBurst overlay above all panels (Modules/TopBar/TopBar)
 	"quickshell:shelf",
-	"quickshell:shelf_edge",
+	"quickshell:snap_preview",
+	"quickshell:snapassist",
+	"quickshell:snaplayouts",
 	"quickshell:subs",
-	"quickshell:tray_menu_dismiss",
+	"quickshell:tray_menu", -- M3E grouped tray menu (Modules/TopBar/TopBarTrayMenu)
+	"quickshell:wallpaper", -- wallpaper/shell.qml (own instance, the wallpaper daemon on the Background layer)
+	"quickshell:welcome", -- welcome/shell.qml (own instance, after SDDM)
 }) do
 	hl.layer_rule({
 		match = { namespace = ns },
