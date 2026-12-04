@@ -2,25 +2,24 @@
 
 A personal desktop shell for **Hyprland**, written in QML on [Quickshell](https://quickshell.org). It replaces the bar, launcher, dock, notifications, lock screen, screenshot tool and many standalone apps. It also has a Japanese-immersion toolkit: a manga reader, a headless Anki client, OCR, an immersion tracker and a link to the mpv player.
 
-Everything follows **Material 3 Expressive**: pills, connected button groups, morphing shapes, keycaps and spring motion on every enter, exit and state change. There are no borders and the type is bold. Fonts are Google Sans (Flex) and Zen Maru Gothic, and colours come from the wallpaper through matugen.
-
-> **Showcase.** A 2 min 12 s tour of every panel: `~/Videos/Video_2026-11-09_14-41-19.mp4` (see [Showcase](#showcase)).
+Everything follows **Material 3 Expressive**: pills, connected button groups, morphing shapes, keycaps and spring motion on every enter, exit and state change. There are no borders and the type is bold. Fonts are Google Sans Flex and Rounded-X Mgen+ 1c (Japanese), and colours come from the wallpaper through matugen.
 
 ---
 
 ## Contents
 
-- [Showcase](#showcase)
+- [Screenshots](#screenshots)
 - [Bar](#bar)
 - [Launcher, dock and windows](#launcher-dock-and-windows)
 - [Control center, notifications, OSD](#control-center-notifications-osd)
 - [Screenshots, recording and screen share](#screenshots-recording-and-screen-share)
 - [Clipboard](#clipboard)
 - [Japanese immersion](#japanese-immersion)
-- [Productivity and wellbeing](#productivity-and-wellbeing)
-- [Music and Spotify](#music-and-spotify)
+- [Productivity and health](#productivity-and-health)
+- [Music](#music)
 - [Wallpaper and desktop](#wallpaper-and-desktop)
 - [Power, lock, login and session restore](#power-lock-login-and-session-restore)
+- [Separate apps](#separate-apps)
 - [Extras](#extras)
 - [Keybinds](#keybinds)
 - [IPC reference](#ipc-reference)
@@ -29,32 +28,34 @@ Everything follows **Material 3 Expressive**: pills, connected button groups, mo
 
 ---
 
-## Showcase
+## Screenshots
 
-The tour was recorded with the shell's own recorder (`qs ipc call capture recordScreen`) on an empty workspace while the panels were opened over IPC. In order:
+Taken on an empty workspace with each panel opened over IPC (`qs ipc call <target> open`, then `grim`).
 
-desktop widgets peek → launcher (home, calc mode, emoji mode) → control center → notification center → calendar → system status → volume OSD → tasks → immersion → Anki mining → focus timer → alarm → wellbeing → keybind cheat sheet → Mission Control → media shelf → wallpaper carousel → blackboard → OCR card → manga library → Anki review → Anki browser → Spotify player → power menu.
-
-To record a fresh one: `SUPER + CTRL + Print` (whole screen), then `SUPER + ALT + R` to stop. The trim card appears afterwards.
+| | |
+|---|---|
+| <img src="../../assets/desktop.png" width="400"><br>Desktop, bar, widgets and dock | <img src="../../assets/launcher.png" width="400"><br>Launcher |
+| <img src="../../assets/music.png" width="400"><br>Music | <img src="../../assets/wallpaper.png" width="400"><br>Wallpaper picker |
+| <img src="../../assets/immersion.png" width="400"><br>Immersion | <img src="../../assets/focus.png" width="400"><br>Focus timer |
+| <img src="../../assets/tasks.png" width="400"><br>Tasks | <img src="../../assets/manga-library.png" width="400"><br>Manga library |
+| <img src="../../assets/manga-reader.png" width="400"><br>Manga reader, hovering a bubble | |
 
 ---
 
 ## Bar
 
-A full-width floating toolbar at the top (`Modules/Bar.qml`) built from 32 px M3 Expressive chips.
+Floating islands along the top of the screen (`Modules/TopBar/`), with clicks passing through the gaps between them.
 
-- **Workspaces**: a track with a springing active indicator.
-- **Media chip**: equalizer badge and a marquee title. A click opens **Now playing**: cookie-shaped spinning artwork (drag or scroll it to seek), wavy progress, a transport button group and a synced-lyrics pane.
-- **Clock** (centre, alone): rolling digits. The time pill opens the **quick alarm** and the date opens an M3 **calendar** whose selection blob springs between days.
-- **Tracker chips** on the right, as one connected group:
-  - **Anki**: cards mined today against the goal (a ring that takes a second lap past the goal), plus a learning-step pill when cards are due.
-  - **Focus**: the pomodoro.
-  - **Immersion**: today's listening and reading time.
+- **Left**: the notification bell, **workspaces** (a track with a springing active indicator) and the **media** island: an equalizer badge and a marquee title. A click opens **Now playing**: cookie-shaped spinning artwork (drag or scroll it to seek), wavy progress, a transport button group and a synced-lyrics pane.
+- **Clock** (centre): rolling digits. The time pill opens the **quick alarm** and the date opens an M3 **calendar** whose selection blob springs between days.
+- **Live island**: shown only while something runs: a recording or the replay buffer, downloads, a LocalSend transfer, the focus timer.
+- **Trackers** on the right, as one connected group:
   - **Tasks**: pending habits only.
-  - **Wellbeing**: screen time, and an eye-break nudge.
-  - **Recording / Replay**: shown only while a recording or the replay buffer runs.
-- **Tray** with M3 context menus, a **volume** chip (scroll to change, click for the per-app mixer) and a **system status** popup. The status popup has a shape that changes with the machine's state, wavy CPU/memory dials that ripple harder under load, a one-minute history and storage bars.
-- **Screen frame**: rounded corners drawn around the desktop.
+  - **Hydration**: glasses today against the goal.
+  - **Immersion**: today's listening and reading time.
+  - **Anki**: cards mined today against the goal (a ring that takes a second lap past the goal), plus a learning-step pill when cards are due.
+- **System**: CPU and memory, which open the **system status** popup (a shape that changes with the machine's state, wavy CPU/memory dials that ripple harder under load, a one-minute history and storage bars), then **volume** (scroll to change, click for the per-app mixer), keep-awake and the **tray** with M3 menus.
+- **Power**: a detached button at the far right that opens the power menu.
 
 ## Launcher, dock and windows
 
@@ -73,12 +74,14 @@ A full-width floating toolbar at the top (`Modules/Bar.qml`) built from 32 px M3
   | `@` | open windows | `SUPER+CTRL+A` |
 
 - Tab or Right unfolds an app's desktop actions, Alt+1-9 picks a row, Shift+Enter runs the alternate action.
+- **Launches land where they started**: an app opens on the workspace it was launched from, even if you switch away while it starts (Hyprland's initial-workspace token). A snackbar shows while it loads.
 
-**Dock** (`Modules/AppDock.qml`): an M3 floating toolbar with the launcher as its paired button.
+**Dock** (`Modules/Dock/`, `Services/Dock.qml`): an M3 floating toolbar with the launcher as its paired button.
 - macOS-like gliding focus dot and running dots. A loading shape shows while a pin launches.
 - Drag to reorder, pin or unpin.
 - **Badges**: unread counts and progress pills (Unity LauncherEntry, else unread notifications).
-- **Hover peek**: a live thumbnail. **Window picker**: thumbnails of each window.
+- **Hover peek**: a live thumbnail. **Window strip**: thumbnails of each window.
+- **Apps without a desktop file** (Wine/Proton games, AppImages, hand-run binaries) keep their own icon and name, and can be pinned and relaunched.
 - **Right-click menu**: the app's windows, **Recent files**, desktop actions, *Show all windows* (App Exposé), keep/remove, minimize all, close all.
 - **Drop files** from a file manager on an icon to open them in that app.
 - **Downloads stack**: a grid of the newest downloads with live progress while files arrive. Space opens Quick Look.
@@ -98,8 +101,8 @@ A full-width floating toolbar at the top (`Modules/Bar.qml`) built from 32 px M3
 
 ## Control center, notifications, OSD
 
-- **Control center** `SUPER+C`: Android-16 style quick-settings tiles with detail pages for Wi-Fi and Bluetooth. It also holds a night-light slider, keep-awake (timed or indefinite), DND and the **grayscale / low-colour** cycle (`SUPER+SHIFT+F12`).
-- **Notifications** `SUPER+SHIFT+C`: popups, plus a left-side center with history, DND and per-app mute.
+- **Quick settings** `SUPER+C`: an Android 16 style shade on the left, as two stacked cards: quick-settings tiles on top (detail pages for Wi-Fi and Bluetooth, night light, keep-awake timed or indefinite, DND and the **grayscale / low-colour** cycle, `SUPER+SHIFT+F12`) and notifications below.
+- **Notifications** `SUPER+SHIFT+C`: heads-up popups (at most three; swipe sideways to dismiss), plus history, DND and per-app mute in the shade.
 - **Volume OSD**: one pill with a morphing mute badge, a slider, a big percentage and a shortcut to the full mixer.
 - **Copy toast**: an M3 snackbar for "Copied" and "Undo" messages.
 
@@ -113,6 +116,7 @@ Owned by `Services/Capture.qml`; window- and workspace-aware.
 - **Replay buffer**: `SUPER+ALT+Print` turns it on or off, and `SUPER+ALT+SHIFT+Print` saves the last moments as a clip.
 - **Screen-share picker** for xdg-desktop-portal-hyprland (`Picker/run.sh`): the same overlay in share mode.
 - **Freeze** the screen with `SUPER+SHIFT+X`, and pick a colour with `SUPER+G`.
+- **Annotate**: draw on a screenshot (the Edit button on the capture card) or live over the screen (`SUPER+SHIFT+A`). Live mode can let clicks through to the windows below with only the toolbar catching input (`SUPER+CTRL+A`), and can fade the drawing out after 5 or 10 s.
 
 ## Clipboard
 
@@ -125,7 +129,8 @@ Owned by `Services/Capture.qml`; window- and workspace-aware.
 ## Japanese immersion
 
 - **mpv link** (`Services/Mpv.qml`): follows the m3e-mpv player (which draws its own subtitles, lookup, mining and Jimaku panel) or plain mpv over its IPC socket.
-- **Jimaku subtitles**: auto-fetch with cleaning rules, and a picker panel (Alt+j in mpv).
+- **Jimaku subtitles**: auto-fetch with cleaning rules, and a picker panel (Alt+j in the player).
+- **Local subtitles**: when Jimaku has nothing, `scripts/transcribe.py` makes them with silero VAD and anime-whisper, as a queue that runs in the background (started from the player's Jimaku panel).
 - **Word parsing** (`scripts/lexicon.py`, fugashi/UniDic or Sudachi):
   - The **word popup** shows the dictionary entry via the Yomitan API, pitch accent graphs, frequency, a kanji view and known/learning status from Anki.
   - Spellings merge by JMdict id.
@@ -137,6 +142,7 @@ Owned by `Services/Capture.qml`; window- and workspace-aware.
   - Can import Kavita progress.
 - **OCR snip** `SUPER+A`: freezes the monitor so you can pick a region, reads it with manga_ocr (manga) or PaddleOCR, copies the text and shows a card with word lookups. It can relay to a Texthooker page over WebSocket and keeps a history.
 - **Immersion tracker**: listening time from mpv and reading time from the manga reader, ttu and Kavita. It also keeps per-day goals and a heatmap, plus manual logs with Undo. AniList syncs covers, titles and progress.
+- **Anime suggestions**: an own ranking (`scripts/anime_recs.py`) of the AniList and MyAnimeList recommendations for the shows you watch most and the ones you heart. They show in the immersion panel and TV mode.
 - **Anki**:
   - **Mining panel** (bar chip): today against the goal, streak, heatmap, latest words and the review queue.
   - **Headless Anki client**, replacing Anki desktop. `scripts/anki_worker.py` owns the collection and serves AnkiConnect on :8765 and AJT furigana on :8766.
@@ -145,26 +151,27 @@ Owned by `Services/Capture.qml`; window- and workspace-aware.
   - Learning steps keep their time. A toast says when cards come due with the overlay closed, and stays quiet while video plays, manga is open or a window is fullscreen.
   - `qs ipc call ankireview desktop` hands the collection to Anki desktop for add-on updates.
 
-## Productivity and wellbeing
+## Productivity and health
 
 - **Tasks**: daily habits with per-day counts, chosen weekdays, reminders, notes, streaks and a GitHub-style heatmap with a day list. It also gives a **Sunday recap** and Undo toasts. Busy and rest days (`DayMarks`) are shared by every streak.
 - **Focus timer**: a pomodoro with a wavy dial. You can't pick a break; it is earned by finishing a focus session. It runs one timer per task and keeps a whitelist.
 - **Alarm**: a quick countdown ("in 10 minutes") or a clock time ("at 07:30").
-- **Wellbeing**: screen time and breaks. Eye breaks only nudge the bar chip. A long-break card waits for a pause in input and then becomes the countdown.
+- **Hydration**: glasses or cups against a daily goal, with a streak, a weekly view and a heatmap. Reminders come at an interval but stay quiet during fullscreen, video, manga, TV mode, DND or the lock screen, and the notification has Drink and Snooze buttons.
 
-## Music and Spotify
+## Music
 
 - **Now playing** popup and the **media shelf** (on the right screen edge or the bottom-right hot corner).
 - **Synced lyrics** for any MPRIS player, tuned for Japanese songs.
-- **Own Spotify client** `SUPER+S`, which replaces the official app:
-  - The playback engine is Soloist (headless Connect), with the Web API for the library.
-  - The player is a spinning record: grab and turn it to scrub, flick to coast. It has a wavy seek bar, synced lyrics or the queue, and accents taken from the cover.
-  - Library (playlists, albums, liked, recent), search with type-ahead, a track menu, an add-to-playlist picker with a duplicate check, and new playlists.
+- **Music client** `SUPER+S` (`Modules/Music/`), one app for **Spotify and YouTube Music** that replaces the official apps:
+  - Spotify plays through Soloist (headless Connect) with the Web API for the library. YouTube Music plays through a private headless mpv that keeps going across shell restarts.
+  - Home (jump back in, quick picks, your artists), Explore (moods and genres, shelves built from your top artists), a Library filtered by `All | Spotify | YT Music`, and one search across both.
+  - A collapsible navigation rail, lyrics or the queue in a side pane, a floating player dock that expands into a now-playing stage with a morphing cover and wavy progress, and radio.
 
 ## Wallpaper and desktop
 
-- **Wallpaper picker** `SUPER+W`: a full-screen M3 hero carousel (keyline masks, spring and fling) over `~/Pictures/Wallpapers`, plus a random online slot and a grid of every wallpaper. Matugen colour mode and preference live here too, and it can rotate the wallpaper.
-- **Desktop widgets** under the windows: quote of the day, now playing, word of the day (from recently mined cards), "continue watching/reading" and a clock (digital or analog). `SUPER+ALT+L` peeks at them over a scrim, `SUPER+ALT+W` shows or hides them all, and `SUPER+K` / `SUPER+ALT+K` bring back the clock or change its face.
+- **Wallpaper daemon**: the shell draws the wallpaper itself, in its own instance (`wallpaper/`, which replaced awww, kept only as a fallback). Changes play an M3 Expressive transition (a cut, a shape reveal or a fade-through) and the picture follows the pointer with a little parallax.
+- **Wallpaper picker** `SUPER+W`: a full-screen M3 hero carousel (keyline masks, spring and fling) over `~/Pictures/Wallpapers`, plus online wallpapers and a grid of every wallpaper. Matugen colour mode and preference live here too, and it can rotate the wallpaper.
+- **Desktop widgets** under the windows: quote of the day, now playing, word of the day (from recently mined cards), weather, hydration, "continue watching/reading" and a clock (digital or analog). `SUPER+ALT+L` peeks at them over a scrim, `SUPER+ALT+W` shows or hides them all, and `SUPER+K` / `SUPER+ALT+K` bring back the clock or change its face.
 - **Blackboard** `SUPER+B`: a scribble and paste board with text boxes, pasted pictures and resize handles.
 
 ## Power, lock, login and session restore
@@ -173,8 +180,18 @@ Owned by `Services/Capture.qml`; window- and workspace-aware.
 - **Closing apps**: shutdown waits for windows to close cleanly and shows which are still open.
 - **Session restore**: the shell remembers which apps were open on which workspace (and where they floated, and the file mpv was playing). It offers to bring them back in a new Hyprland session.
 - **Lock screen** (`qs ipc call lockscreen lock`): the blurred wallpaper with a field of soft shapes. The **SDDM theme** in `sddm/` is built from the same components.
+- **Welcome screen** (`welcome/`): after SDDM, a Japanese greeting over the blurred login background that stays until the wallpaper is ready.
+- **Boot** (`boot/`): an M3 Expressive rEFInd menu and Plymouth splash.
 
-## Extras
+## Separate apps
+
+Each runs as its own Quickshell instance, so a restart of the main shell leaves it alone.
+
+- **Files** `SUPER+E` (`files/`, "Material Finder"): a two-pane file manager with tabs, big previews, a preview pane and Quick Look, backed by a Rust helper (`files/helper`). It also opens archives and disk images and sends files with LocalSend.
+- **TV mode** `SUPER+SHIFT+T` (`tv/`): a 10-foot overlay for anime, manga, music, YouTube and games, driven by keys, the mouse or a phone remote over the LAN. `SUPER+Escape` goes home.
+- **Character chat** `SUPER+ALT+C` (`chat/`): roleplay with a character card and lorebook, with swipes, regenerate, edit and rewind.
+- **Polkit agent** (`polkit/`): the password dialog for root actions, in place of mate-polkit's GTK window.
+- **LocalSend**: receives in the shell (accept or decline from a notification) and sends from Files.
 
 - **Keybind cheat sheet** `SUPER+/`: reads the live Hyprland binds and groups them into tabs by their descriptions.
 - **Health**: `qs ipc call health report` says which outside dependencies are up (Anki library, AJT, Yomitan, OCR and others).
@@ -197,7 +214,10 @@ Owned by `Services/Capture.qml`; window- and workspace-aware.
 | | `SUPER+W` | Wallpaper picker |
 | | `SUPER+M` | Manga reader |
 | | `SUPER+N` / `SUPER+SHIFT+N` | Anki review / browser |
-| | `SUPER+S` | Spotify |
+| | `SUPER+S` | Music (Spotify + YouTube Music) |
+| | `SUPER+E` | Files (a new window each press) |
+| | `SUPER+SHIFT+T` / `SUPER+Escape` | TV mode / TV home |
+| | `SUPER+ALT+C` | Character chat |
 | | `SUPER+B` | Blackboard |
 | | `SUPER+K` / `SUPER+ALT+K` | Desktop clock / clock face |
 | | `SUPER+ALT+L` / `SUPER+ALT+W` | Widgets peek / show-hide all |
@@ -219,6 +239,7 @@ Owned by `Services/Capture.qml`; window- and workspace-aware.
 | | `SUPER+CTRL+Print` | Record the whole screen |
 | | `SUPER+ALT+Print` / `SUPER+ALT+SHIFT+Print` | Replay buffer / save replay |
 | | `SUPER+A` | OCR snip |
+| | `SUPER+SHIFT+A` / `SUPER+CTRL+A` | Live annotate / let clicks through |
 | | `SUPER+SHIFT+X` | Freeze the screen |
 | System | `CTRL+ALT+Delete` | Power menu |
 | | `SUPER+SHIFT+F11` / `SUPER+SHIFT+F12` | Night light / grayscale cycle |
@@ -245,8 +266,10 @@ Every panel can be driven with `qs ipc call <target> <function> [args]`. These a
 | `immersion` | `toggle open close log(title,minutes) goal(minutes) tab(name) undo sync …` |
 | `jimaku` / `jimakuPanel` / `subs` / `anilist` | `fetch hints` / `toggle` / `sync mine known ignore furigana focus state` / `rematch sync` |
 | `tasks` | `toggle add(name,time) done(name) mark skip note archive recap undo …` |
-| `focus` / `alarm` / `wellbeing` / `wellbeingpanel` | `toggle start pause skip reset` / `toggle inMinutes(m) at(time) stop cancel` / `status pause(min) resume toggle` / `toggle` |
-| `spotify` / `mprispopup` / `shelf` | `toggle open close login logout status` / `toggle` / `toggle show hide filter(kind)` |
+| `focus` / `alarm` / `hydration` | `toggle open close start pause reset toggleTimer` / `toggle open close inMinutes(m) at(time) stop cancel` / `add remove undo status setGoal snooze setReminder …` |
+| `music` / `spotify` / `mprispopup` / `shelf` | `toggle open close playPause next prev radio state` / `toggle open close play login logout status` / `toggle` / `toggle show hide filter(kind)` |
+| `annotate` | `toggleLive clickThrough markup tool(name) color(c) width(w) undo redo clear copy save close …` |
+| `recs` / `weather` / `localsend` / `tv` | `refresh rank favorite dismiss favorites` / `state refresh locate pin unpin` / `state accept decline scan setVisibility` / `shown state power …` |
 | `wallpaper` | `toggle open close next previous random rotateNow keep setMode(mode) setPreference(pref)` |
 | `widgets` / `clock` | `toggle(name) toggleAll peek unpeek next(name) list …` / `toggle setFace(name) cycleFace toggleLayer` |
 | `blackboard` | `toggle open close clear paste undo text(t)` |
@@ -263,10 +286,14 @@ Every panel can be driven with `qs ipc call <target> <function> [args]`. These a
 | `Components/` | Shared M3 Expressive widgets: `Chip`, `Button`, `Appear`, `Collapse`, `SpringValue`, `MorphShape`, `ShapeMask`, `KeyCap`, wavy progress… |
 | `Modules/` | Bar chips, popups, cards and fullscreen overlays |
 | `Services/` | Singletons that hold state and own processes, sockets and files |
-| `scripts/` | Python and shell workers (lexicon, Anki worker, OCR, Spotify, lyrics, Jimaku, AniList, wallpaper) |
+| `scripts/` | Python and shell workers (lexicon, Anki worker, OCR, Spotify, YouTube Music, lyrics, Jimaku, AniList, anime suggestions, transcription, annotate, wallpaper) |
 | `reader/` | `qs-manga`, the Rust manga backend (`reader/install.sh`) |
 | `sddm/` | The SDDM login theme, assembled from the shell's components |
 | `Picker/` | The xdg-desktop-portal-hyprland screen-share picker |
+| `wallpaper/` | The wallpaper daemon (own instance) |
+| `files/`, `tv/`, `chat/`, `polkit/` | Separate apps, each its own instance (see [Separate apps](#separate-apps)) |
+| `welcome/`, `boot/` | The welcome screen after SDDM, and the rEFInd menu and Plymouth splash |
+| `gallery/` | A bench of every M3 Expressive shape and morph, for development |
 | `docs/` | `MAP.md` (generated file index), `features.md` (developer feature → file index), `m3e/README.md` (M3 Expressive rules) |
 
 ## Running and developing
@@ -275,13 +302,13 @@ Every panel can be driven with `qs ipc call <target> <function> [args]`. These a
 quickshell                          # run (hot-reloads from this folder)
 qs log                              # logs
 qs list                             # running instances (expect exactly one)
-pkill -TERM -x quickshell; sleep 2; hyprctl dispatch 'hl.dsp.exec_cmd("quickshell")'   # restart
+qs kill -p ~/.config/quickshell/shell.qml; sleep 2; hyprctl dispatch 'hl.dsp.exec_cmd("quickshell")'   # restart the main shell only
 /usr/lib/qt6/bin/qmllint Modules/Foo.qml                                               # lint (the qmllint on PATH is Qt 5)
 reader/install.sh                   # build + install qs-manga
 python3 scripts/gen_icons.py        # regenerate the icon table
 python3 scripts/gen_map.py          # regenerate docs/MAP.md from docs/notes.tsv
 ```
 
-Developer notes (testing in a scratch instance, QML pitfalls, conventions) are in `CLAUDE.md`, `AGENTS.MD` and `docs/`.
+Developer notes (testing in a scratch instance, QML pitfalls, conventions) are in `CLAUDE.md` and `docs/`.
 
-**Outside dependencies**: Hyprland (Lua config), matugen, cliphist + wtype, grim, gpu-screen-recorder, fd, qalc, ffmpeg/ffmpegthumbnailer, playerctl, mpv / m3e-mpv, Anki (Python library) + AnkiConnect clients, Yomitan (browser API), manga-ocr / PaddleOCR, Soloist, hyprsunset, hyprpicker.
+**Outside dependencies**: Hyprland (Lua config), matugen, cliphist + wtype, grim, gpu-screen-recorder, fd, qalc, ffmpeg/ffmpegthumbnailer, playerctl, mpv / m3e-mpv, Anki (Python library) + AnkiConnect clients, Yomitan (browser API), manga-ocr / PaddleOCR, Soloist, ytmusicapi + yt-dlp (YouTube Music), hyprsunset, hyprpicker. Optional: anime-whisper + silero VAD (local subtitles), a Rust toolchain (`reader/`, `files/helper`).
