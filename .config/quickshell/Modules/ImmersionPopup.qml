@@ -41,6 +41,13 @@ Scope {
                 root.copyToast.showToast(message, "Undo", () => Immersion.undo());
         }
     }
+    Connections {
+        target: AniList
+        function onListFailed(error) {
+            if (root.copyToast)
+                root.copyToast.showToast(error === "rate limited" ? "AniList busy · not updated" : "AniList not updated", "", null);
+        }
+    }
 
     IpcHandler {
         target: "immersion"

@@ -24,6 +24,10 @@ fn path_arg(req: &Value, key: &str) -> Result<PathBuf, String> {
     }
 }
 
+fn str_of<'a>(req: &'a Value, key: &str) -> &'a str {
+    req.get(key).and_then(Value::as_str).unwrap_or("")
+}
+
 fn flag(req: &Value, key: &str, def: bool) -> bool {
     req.get(key).and_then(Value::as_bool).unwrap_or(def)
 }
@@ -156,6 +160,23 @@ pub fn handle(op: &str, req: &Value, st: &State) -> Result<Value, String> {
         "mkfile" => {
             let p = mkfile(&path_arg(req, "path")?, req.get("name").and_then(Value::as_str).unwrap_or("untitled.txt"))?;
             Ok(json!({ "path": p.to_string_lossy() }))
+        }
+        // the Trash place: every trash's files/ (home + each disk's own) as one listing; `dirs` are those folders
+        "trash_list" => {
+            let home = trash::home_trash();
+            let dirs = trash::all_files(&home);
+            let hidden = flag(req, "hidden", false);
+            let mut v = vec![];
+            for d in &dirs {
+                // a disk trash can go away under us (unmounted): the rest still lists
+                if let Ok(mut e) = list::list(d, hidden, list::Key::Name, false, false) {
+                    v.append(&mut e);
+                }
+            }
+            let key = Key::parse(req.get("sort").and_then(Value::as_str).unwrap_or("name"));
+            list::sort(&mut v, key, flag(req, "desc", false), flag(req, "foldersFirst", true));
+            let (free, total) = list::space(&home).unwrap_or((0, 0));
+            Ok(json!({ "dirs": dirs.iter().map(|d| d.to_string_lossy()).collect::<Vec<_>>(), "entries": v.iter().map(|e| e.json()).collect::<Vec<_>>(), "free": free, "total": total }))
         }
         // to the trash; each item says where it went so undo can bring it back
         "trash" => {
@@ -374,6 +395,14 @@ pub fn handle(op: &str, req: &Value, st: &State) -> Result<Value, String> {
             st.thumbs.set_gen(req.get("gen").and_then(Value::as_u64).unwrap_or(0));
             Ok(json!({}))
         }
+        // the Vault (vault.rs): passwords ride in the request, never logged
+        "vault_status" => Ok(crate::vault::status()),
+        "vault_create" => crate::vault::create(str_of(req, "password")),
+        "vault_unlock" => crate::vault::unlock(str_of(req, "password"), str_of(req, "idle")),
+        "vault_lock" => crate::vault::lock(),
+        "vault_passwd" => crate::vault::passwd(str_of(req, "old"), str_of(req, "password")),
+        "vault_adopt" => crate::vault::adopt(&path_arg(req, "from")?),
+        "vault_recover" => crate::vault::recover(str_of(req, "key"), str_of(req, "password")),
         _ => Err(format!("unknown op: {op}")),
     }
 }

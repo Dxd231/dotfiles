@@ -94,8 +94,10 @@ QtObject {
     readonly property var paths: {
         const s = [];
         for (const t of list)
-            if (!t.closing && t.path && !t.isVirtual && s.indexOf(t.path) < 0)
-                s.push(t.path);
+            if (!t.closing && t.path && !t.isVirtual)
+                for (const p of t.inTrash ? [t.path].concat(Places.trashes) : [t.path])
+                    if (s.indexOf(p) < 0)
+                        s.push(p);
         return s;
     }
 }

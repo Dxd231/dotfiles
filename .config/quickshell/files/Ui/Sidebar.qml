@@ -19,7 +19,9 @@ Rectangle {
 
     required property var tab
     signal go(string path)
-    // a right-click: place = { path, name, kind: "builtin" | "pin" | "disk" | "tag" | "device" | "section", device },
+    // clicking Vault before it has been created asks to open the create flow
+    signal vaultCreateAsked()
+    // a right-click: place = { path, name, kind: "builtin" | "vault" | "pin" | "disk" | "tag" | "device" | "section", device },
     // at = in this item
     signal menuAsked(var place, point at)
     // the ⏏ of a mounted disc image (FilesWindow ejects it)
@@ -39,6 +41,8 @@ Rectangle {
             return { key: "pin:" + s, pin: true, at: s, path: "", label: "Favorites", spring: false };
         for (const r of rowsOf(col)) {
             if (!r.shown || !r.visible || r.missing)
+                continue;
+            if (r.isVault && !Vault.open)
                 continue;
             const p = mapToItem(r, x, y);
             if (p.x >= 0 && p.y >= 0 && p.x < r.width && p.y < r.height && r.tagName !== "")
@@ -284,9 +288,11 @@ Rectangle {
                         PlaceRow {
                             sidebar: bar
                             builtin: true
+                            isVault: !!bf.modelData.vault
                             path: bf.modelData.path
                             label: bf.modelData.name
                             icon: bf.modelData.icon
+                            detail: bf.modelData.vault && Vault.state === "none" ? "Set up" : ""
                             shown: favs.open && bf.open
                         }
                     }
@@ -652,6 +658,7 @@ Rectangle {
         property real usedFrac: -1
         property bool shown: true
         property bool builtin: false
+        property bool isVault: false
         // a user pin: its place among the shown pins (-1: not a pin)
         property int pinIndex: -1
         // a pin whose folder isn't there (an unplugged disk)
@@ -684,7 +691,9 @@ Rectangle {
             if (row._dragged)
                 return;
             if (m.button === Qt.RightButton)
-                sidebar.menuAsked({ path: path, name: tagName || label, kind: tagName !== "" ? "tag" : device !== "" ? "device" : ejectable ? "image" : pinIndex >= 0 ? "pin" : builtin ? "builtin" : "disk", device: device }, mapToItem(sidebar, m.x, m.y));
+                sidebar.menuAsked({ path: path, name: tagName || label, kind: isVault ? "vault" : tagName !== "" ? "tag" : device !== "" ? "device" : ejectable ? "image" : pinIndex >= 0 ? "pin" : builtin ? "builtin" : "disk", device: device }, mapToItem(sidebar, m.x, m.y));
+            else if (isVault && Vault.state === "none")
+                sidebar.vaultCreateAsked();
             else
                 sidebar.go(path);
         }
@@ -765,13 +774,40 @@ Rectangle {
                 ratio: 0.6
                 epsilon: 0.2
             }
+            // expressive 100 Hz tactile pop when the Vault locks or unlocks
+            SpringValue {
+                id: vaultPop
+                target: 1
+                stiffness: 650
+                ratio: 0.55
+                epsilon: 0.002
+            }
+            SpringValue {
+                id: vaultTilt
+                target: 0
+                stiffness: 650
+                ratio: 0.55
+                epsilon: 0.1
+            }
+            Connections {
+                target: row.isVault ? Vault : null
+                function onOpenChanged() {
+                    vaultPop.fling(1, Vault.open ? 4.5 : -3.5);
+                    vaultTilt.fling(0, Vault.open ? -260 : 180);
+                }
+            }
             x: glyphX.value
             anchors.verticalCenter: parent.verticalCenter
             visible: row.tagName === ""
-            name: row.icon || "label"
+            scale: row.isVault ? vaultPop.value : 1
+            rotation: row.isVault ? vaultTilt.value : 0
+            name: row.isVault ? (Vault.open ? "lock_open" : "lock") : (row.icon || "label")
             size: 20
-            filled: row.active || row.dropping
-            color: row.dropping ? Colors.on_primary_container : row.active ? Colors.on_secondary_container : Colors.on_surface_variant
+            filled: row.active || row.dropping || (row.isVault && Vault.open)
+            color: row.dropping ? Colors.on_primary_container
+                 : row.active ? Colors.on_secondary_container
+                 : row.isVault && Vault.open ? Colors.primary
+                 : Colors.on_surface_variant
         }
         // macOS Finder's eject: a standard icon button at the trailing edge, always there (nothing moves on hover)
         IconButton {

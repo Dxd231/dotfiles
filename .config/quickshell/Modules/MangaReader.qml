@@ -591,10 +591,11 @@ PanelWindow {
 
         MangaBackdrop {
             anchors.fill: parent
-            volId: win.libOpen ? library.focusVol : win.vol ? win.vol.vol : -1
-            page: win.libOpen ? 0 : win.mode === "scroll" ? win.page : (win.views[win.viewIndex] || [win.page])[0]
-            turn: win.libOpen ? library.focusTurn : win.viewIndex
-            active: win.active
+            volId: win.vol ? win.vol.vol : -1
+            page: win.mode === "scroll" ? win.page : (win.views[win.viewIndex] || [win.page])[0]
+            turn: win.viewIndex
+            active: win.active && !win.libOpen
+            visible: !win.libOpen
         }
 
         // ---- the pages ----

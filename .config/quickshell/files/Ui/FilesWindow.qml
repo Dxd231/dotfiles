@@ -18,7 +18,7 @@ Rectangle {
     required property var tabs
     signal newWindow()
     // the layout on show: rows, the justified pictures, the gallery, else the tile grid (icons and the media tiles)
-    readonly property var view: tab.view === "list" ? list : tab.view === "pictures" ? pics : tab.view === "gallery" ? gallery : grid
+    readonly property var view: tab.view === "list" ? list : tab.view === "pictures" ? pics : tab.view === "gallery" && galleryL.item ? galleryL.item : grid
 
     color: Colors.surface
     focus: true
@@ -26,6 +26,73 @@ Rectangle {
 
     function refocus() {
         win.forceActiveFocus();
+    }
+
+    // The rarely-open overlays (menus, cards, sheets) and the gallery are built on first use and then kept:
+    // built up front they were about half of a window's ~10k objects. `want(loader)` builds one (synchronously,
+    // complete before the caller opens it, so its entrance still runs) and gives the item; an unbuilt one is
+    // closed, which the reads below report.
+    function want(l) {
+        l.active = true;
+        return l.item;
+    }
+    readonly property bool viewMenuOpen: !!menuL.item && menuL.item.open
+    readonly property bool layoutMenuOpen: !!layoutMenuL.item && layoutMenuL.item.open
+    readonly property bool lookShown: !!lookL.item && lookL.item.shown
+    readonly property bool infoShown: !!infoL.item && infoL.item.shown
+    readonly property bool helpShown: !!helpSheetL.item && helpSheetL.item.shown
+    readonly property bool hubOpen: !!sessionHubL.item && sessionHubL.item.open
+    // the window's Peek for the lazy views: inside their components a bare `peek` is their own property
+    readonly property var peekRef: peek
+    function setViewMenu(on) {
+        if (on)
+            want(menuL).open = true;
+        else if (menuL.item)
+            menuL.item.open = false;
+    }
+    function setLayoutMenu(on) {
+        if (on)
+            want(layoutMenuL).open = true;
+        else if (layoutMenuL.item)
+            layoutMenuL.item.open = false;
+    }
+    function setLook(on) {
+        if (on)
+            want(lookL).shown = true;
+        else if (lookL.item)
+            lookL.item.shown = false;
+    }
+    function closeInfo() {
+        if (infoL.item)
+            infoL.item.close();
+    }
+
+    // while the tab is at/inside ~/Vault and the vault is not open, hide the grid and show VaultUnlockCard
+    // (unless the user clicked "Show files" to move out stray unencrypted files)
+    property bool showingStray: false
+    readonly property bool inVault: Vault.inside(win.tab.path)
+    readonly property bool vaultGated: inVault && !Vault.open && !(Vault.stray && showingStray)
+    readonly property bool strayBannerShown: inVault && !Vault.open && Vault.stray && showingStray
+    onInVaultChanged: if (!inVault) showingStray = false
+    Connections {
+        target: Vault
+        function onOpenChanged() {
+            if (Vault.open)
+                win.showingStray = false;
+        }
+        function onStrayChanged() {
+            if (!Vault.stray)
+                win.showingStray = false;
+        }
+    }
+    Connections {
+        target: win.tab
+        function onCountChanged() {
+            if (win.strayBannerShown && !win.tab.loading && win.tab.count === 0) {
+                win.showingStray = false;
+                Vault.refresh();
+            }
+        }
     }
 
     Connections {
@@ -95,10 +162,10 @@ Rectangle {
     // its pill sits on
     property var _shownTab: null
     onTabChanged: {
-        info.close();
+        win.closeInfo();
         const old = _shownTab;
         _shownTab = tab;
-        look.shown = false;
+        win.setLook(false);
         if (!old || !tab)
             return;
         old.renaming = "";
@@ -153,15 +220,15 @@ Rectangle {
         id: peek
         path: win._entry ? win._entry.path : win.tab.isVirtual ? "" : win.tab.path
         kind: win._entry ? win._entry.kind : "folder"
-        active: Places.prefs.preview || look.shown || info.shown || win.tab.view === "gallery"
+        active: Places.prefs.preview || win.lookShown || win.infoShown || win.tab.view === "gallery"
     }
     // a refreshed listing may mean the file itself changed
     Connections {
         target: win.tab
         function onEntriesChanged() { peek.refresh(); }
         function onPathChanged() {
-            look.shown = false;
-            info.close();
+            win.setLook(false);
+            win.closeInfo();
             fabMenu.expanded = false;
         }
         function onSelCountChanged() {
@@ -176,11 +243,11 @@ Rectangle {
         searchBar.open();
     }
     function showInfo() {
-        look.shown = false;
-        info.show(tab);
+        win.setLook(false);
+        win.want(infoL).show(tab);
     }
     function toggleLook() {
-        look.shown = !look.shown && tab.currentIndex >= 0;
+        win.setLook(!win.lookShown && tab.currentIndex >= 0);
     }
     // the preview pane's width springs open and shut. M3 puts a supporting pane beside the content only in
     // expanded windows (840 and up); narrower, it stays folded and the setting waits
@@ -248,6 +315,7 @@ Rectangle {
                 win.tab.go(p, "in");
                 win.refocus();
             }
+            onVaultCreateAsked: win.openVaultCreate()
             onMenuAsked: (place, at) => win.openPlaceMenu(place, side.mapToItem(win, at.x, at.y))
             onEjectAsked: p => win.eject(p)
             onEditDone: win.refocus()
@@ -313,6 +381,8 @@ Rectangle {
                     const t = win.tab, p = t.path;
                     if (p === Places.home)
                         return "clover4";
+                    if (Vault.inside(p))
+                        return Vault.open ? "arch" : "cookie9";
                     if (t.isRecents)
                         return "sunny";
                     if (t.isTag)
@@ -335,6 +405,8 @@ Rectangle {
                         return "delete";
                     if (p === Places.home)
                         return "home";
+                    if (Vault.inside(p))
+                        return Vault.open ? "lock_open" : "lock";
                     const b = Places.favorites.find(f => f.path === p) || Places.disks.find(d => d.path === p);
                     return b && b.icon ? b.icon : "folder";
                 }
@@ -472,13 +544,41 @@ Rectangle {
                     }
                 }
                 Item { width: 1; height: 4 }
-                PathBar {
-                    id: path
-                    tab: win.tab
-                    dropKey: win.dropKey
+                Row {
                     width: parent.width
-                    onGo: p => win.tab.go(p, "in")
-                    onDone: win.refocus()
+                    spacing: 8
+
+                    PathBar {
+                        id: path
+                        tab: win.tab
+                        dropKey: win.dropKey
+                        width: parent.width - (vaultLockPill.visible ? vaultLockPill.implicitWidth + 8 : 0)
+                        onGo: p => win.tab.go(p, "in")
+                        onDone: win.refocus()
+                    }
+
+                    Button {
+                        id: vaultLockPill
+                        anchors.verticalCenter: parent.verticalCenter
+                        readonly property bool shown: win.inVault && Vault.open
+                        size: "s"
+                        style: "tonal"
+                        color: Colors.tertiary_container
+                        contentColor: Colors.on_tertiary_container
+                        icon: "lock"
+                        text: Vault.state === "locking" ? "Locking…" : "Lock"
+                        enabled: shown && Vault.state !== "locking"
+                        opacity: shown ? 1 : 0
+                        scale: 0.9 + 0.1 * opacity
+                        visible: opacity > 0.01
+                        Behavior on opacity { Fade {} }
+                        Tooltip {
+                            text: "Lock Vault"
+                            keys: "⇧Ctrl L"
+                            position: "below"
+                        }
+                        onClicked: win.lockVault()
+                    }
                 }
                 // what a search covers, folded in while a search is open
                 Collapse {
@@ -494,7 +594,7 @@ Rectangle {
                 ResumeBanner {
                     id: resumeBanner
                     width: parent.width
-                    onPickRequested: s => sessionHub.show(s)
+                    onPickRequested: s => win.want(sessionHubL).show(s)
                 }
             }
 
@@ -526,9 +626,13 @@ Rectangle {
 
                 Item {
                     width: stage.width
-                    height: stage.height
+                    y: strayBanner.visible ? strayBanner.height + 12 : 0
+                    height: Math.max(0, stage.height - y)
                     x: slide.value
-                    opacity: fade.value
+                    opacity: win.vaultGated ? 0 : fade.value
+                    enabled: !win.vaultGated
+                    visible: opacity > 0.01
+                    Behavior on opacity { Fade { speed: "default" } }
 
                     FileGrid {
                         id: grid
@@ -560,21 +664,34 @@ Rectangle {
                         visible: opacity > 0.01
                         Behavior on opacity { Fade { speed: "default" } }
                     }
-                    Gallery {
-                        id: gallery
+                    // built the first time a tab shows the gallery, then kept; it shows a turn after it is built,
+                    // so it fades in like the other layouts
+                    Loader {
+                        id: galleryL
+                        property bool used: false
+                        property bool ready: false
                         anchors.fill: parent
-                        tab: win.tab
-                        peek: peek
-                        shown: win.tab.view === "gallery"
-                        dropKey: win.dropKey
-                        onDragPrepared: dragger.prepare(win.tab)
-                        onDragRequested: dragger.start()
-                        onPointerUsed: win.refocus()
-                        onTabRequested: p => win.tabs.add(p, false)
-                        onMenuRequested: (i, at) => win.openMenu(i, at)
-                        opacity: shown ? 1 : 0
-                        visible: opacity > 0.01
-                        Behavior on opacity { Fade { speed: "default" } }
+                        active: used || win.tab.view === "gallery"
+                        onLoaded: {
+                            used = true;
+                            Qt.callLater(() => galleryL.ready = true);
+                        }
+                        sourceComponent: Component {
+                            Gallery {
+                                tab: win.tab
+                                peek: win.peekRef
+                                shown: galleryL.ready && win.tab.view === "gallery"
+                                dropKey: win.dropKey
+                                onDragPrepared: dragger.prepare(win.tab)
+                                onDragRequested: dragger.start()
+                                onPointerUsed: win.refocus()
+                                onTabRequested: p => win.tabs.add(p, false)
+                                onMenuRequested: (i, at) => win.openMenu(i, at)
+                                opacity: shown ? 1 : 0
+                                visible: opacity > 0.01
+                                Behavior on opacity { Fade { speed: "default" } }
+                            }
+                        }
                     }
                     FileList {
                         id: list
@@ -625,10 +742,69 @@ Rectangle {
                     onTriggered: on = true
                 }
 
+                // stray plain files banner (shown only after "Show files" on the locked Vault card)
+                Rectangle {
+                    id: strayBanner
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.leftMargin: 16
+                    anchors.rightMargin: 16
+                    anchors.topMargin: 4
+                    height: strayBannerRow.implicitHeight + 16
+                    radius: Motion.shapeLarge
+                    color: Colors.error_container
+                    opacity: win.strayBannerShown ? 1 : 0
+                    visible: opacity > 0.01
+                    Behavior on opacity { Fade {} }
+
+                    Row {
+                        id: strayBannerRow
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        anchors.leftMargin: 16
+                        anchors.rightMargin: 10
+                        spacing: 12
+
+                        Icon {
+                            anchors.verticalCenter: parent.verticalCenter
+                            name: "warning"
+                            size: 20
+                            filled: true
+                            color: Colors.on_error_container
+                        }
+                        StyledText {
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: Math.max(80, parent.width - 32 - strayBackBtn.implicitWidth - 12)
+                            role: "bodyMedium"
+                            emphasized: true
+                            color: Colors.on_error_container
+                            wrapMode: Text.WordWrap
+                            text: "Unencrypted files in ~/Vault — move or delete them to unlock"
+                        }
+                        Button {
+                            id: strayBackBtn
+                            anchors.verticalCenter: parent.verticalCenter
+                            size: "xs"
+                            style: "filled"
+                            color: Colors.on_error_container
+                            contentColor: Colors.error_container
+                            icon: "lock"
+                            text: "Back to unlock"
+                            onClicked: {
+                                win.showingStray = false;
+                                Vault.refresh();
+                            }
+                        }
+                    }
+                }
+
                 // empty folder, a folder that can't be read, or no helper at all
                 Column {
                     id: note
-                    readonly property string kind: Fs.missing ? "missing" : win.tab.error !== "" ? "error"
+                    readonly property string kind: win.vaultGated ? ""
+                        : Fs.missing ? "missing" : win.tab.error !== "" ? "error"
                         : win.tab.filtering && win.tab.count === 0 && !win.tab.searching && !win.tab.loading ? "none"
                         : !win.tab.filtering && !win.tab.loading && win.tab.count === 0 && Fs.ready ? "empty" : ""
                     anchors.centerIn: parent
@@ -673,6 +849,27 @@ Rectangle {
                         visible: text !== ""
                     }
                 }
+
+                // lazy Vault unlock card (built on first visit to a locked/uncreated Vault, kept thereafter)
+                Loader {
+                    id: vaultUnlockL
+                    property bool used: false
+                    anchors.fill: parent
+                    active: used || win.vaultGated
+                    onLoaded: used = true
+                    sourceComponent: Component {
+                        VaultUnlockCard {
+                            shown: win.vaultGated
+                            onCreateRequested: win.openVaultCreate()
+                            onForgotRequested: win.openVaultPassword("recover")
+                            onShowStrayRequested: {
+                                win.showingStray = true;
+                                win.tab.reload(true);
+                                win.refocus();
+                            }
+                        }
+                    }
+                }
             }
 
             // the snackbar / delete ask, just above the toolbar (it drops to the toolbar's place while that is tucked away)
@@ -685,7 +882,7 @@ Rectangle {
                 y: parent.height - 16 - height - snackLift.value
                 SpringValue {
                     id: snackLift
-                    target: toolbar.tucked && !menu.open && !toolbar.selecting ? 0 : 64 + 8
+                    target: toolbar.tucked && !win.viewMenuOpen && !toolbar.selecting ? 0 : 64 + 8
                     stiffness: 380
                     ratio: 0.8
                 }
@@ -697,19 +894,23 @@ Rectangle {
                 anchors.horizontalCenter: parent.horizontalCenter
                 anchors.bottom: parent.bottom
                 anchors.bottomMargin: 16
+                opacity: win.vaultGated ? 0 : 1
+                visible: opacity > 0.01
+                enabled: !win.vaultGated
+                Behavior on opacity { Fade {} }
                 maxWidth: Math.max(0, pane.width - 32)
-                menuOpen: menu.open
-                layoutOpen: layoutMenu.open
+                menuOpen: win.viewMenuOpen
+                layoutOpen: win.layoutMenuOpen
                 fabMenuOpen: fabMenu.expanded
                 onMenu: {
-                    layoutMenu.open = false;
+                    win.setLayoutMenu(false);
                     fabMenu.expanded = false;
-                    menu.open = !menu.open;
+                    win.setViewMenu(!win.viewMenuOpen);
                 }
                 onLayouts: {
-                    menu.open = false;
+                    win.setViewMenu(false);
                     fabMenu.expanded = false;
-                    layoutMenu.open = !layoutMenu.open;
+                    win.setLayoutMenu(!win.layoutMenuOpen);
                 }
                 previewOpen: Places.prefs.preview && win.previewFits
                 previewEnabled: win.previewFits
@@ -718,7 +919,7 @@ Rectangle {
                 onPin: win.pinSelection()
                 onFabAction: id => win.runFabAction(id)
                 onFabMenuToggle: p => win.toggleFabMenu(toolbar.mapToItem(win, p.x, p.y))
-                onTags: p => tagCard.show(win.tab, win.tab.selectedPaths(), toolbar.mapToItem(win, p.x, p.y - 8), true)
+                onTags: p => win.want(tagCardL).show(win.tab, win.tab.selectedPaths(), toolbar.mapToItem(win, p.x, p.y - 8), true)
                 onMore: p => {
                     fabMenu.expanded = false;
                     const at = toolbar.mapToItem(win, p.x, p.y - 8);
@@ -728,26 +929,40 @@ Rectangle {
         }
     }
 
-    ViewMenu {
-        id: menu
+    Loader {
+        id: menuL
         anchors.fill: parent
-        up: true
-        centered: true
-        anchorPoint: Qt.point(pane.x + pane.width / 2, pane.y + pane.height - 16 - 64 - 8)
-        onClosed: open = false
-        onOpenChanged: if (!open) win.refocus()
-        onHelpRequested: helpSheet.open()
+        active: false
+        sourceComponent: Component {
+            ViewMenu {
+                id: menu
+                up: true
+                centered: true
+                inVault: win.inVault
+                anchorPoint: Qt.point(pane.x + pane.width / 2, pane.y + pane.height - 16 - 64 - 8)
+                onClosed: open = false
+                onOpenChanged: if (!open) win.refocus()
+                onHelpRequested: win.want(helpSheetL).open()
+                onVaultIdleSelected: v => win.setVaultIdle(v)
+            }
+        }
     }
 
-    LayoutMenu {
-        id: layoutMenu
+    Loader {
+        id: layoutMenuL
         anchors.fill: parent
-        tab: win.tab
-        up: true
-        centered: true
-        anchorPoint: Qt.point(pane.x + pane.width / 2, pane.y + pane.height - 16 - 64 - 8)
-        onClosed: open = false
-        onOpenChanged: if (!open) win.refocus()
+        active: false
+        sourceComponent: Component {
+            LayoutMenu {
+                id: layoutMenu
+                tab: win.tab
+                up: true
+                centered: true
+                anchorPoint: Qt.point(pane.x + pane.width / 2, pane.y + pane.height - 16 - 64 - 8)
+                onClosed: open = false
+                onOpenChanged: if (!open) win.refocus()
+            }
+        }
     }
 
     FileMenu {
@@ -790,100 +1005,186 @@ Rectangle {
         }
     }
 
+    // lazy Vault create flow modal (built on first use, kept alive for the 60s clipboard clear timer)
+    Loader {
+        id: vaultCreateL
+        anchors.fill: parent
+        z: 185
+        active: false
+        sourceComponent: Component {
+            VaultCreateCard {
+                onClosed: win.refocus()
+            }
+        }
+    }
+
+    // lazy Vault Change / Forgot password modal
+    Loader {
+        id: vaultPwL
+        anchors.fill: parent
+        z: 185
+        active: false
+        sourceComponent: Component {
+            VaultPasswordCard {
+                onClosed: win.refocus()
+            }
+        }
+    }
+
     // the tag card ("Tags…"): takes the keys while it is open
-    TagCard {
-        id: tagCard
+    Loader {
+        id: tagCardL
         anchors.fill: parent
         z: 150
-        onClosed: win.refocus()
+        active: false
+        sourceComponent: Component {
+            TagCard {
+                id: tagCard
+                onClosed: win.refocus()
+            }
+        }
     }
 
     // Send to device (LocalSend): nearby devices, tap one to send the items
-    ShareCard {
-        id: shareCard
+    Loader {
+        id: shareCardL
         anchors.fill: parent
         z: 150
-        onClosed: win.refocus()
+        active: false
+        sourceComponent: Component {
+            ShareCard {
+                id: shareCard
+                onClosed: win.refocus()
+            }
+        }
     }
 
     // Image Convert & Resize modal dialog
-    ImageToolCard {
-        id: imageToolCard
+    Loader {
+        id: imageToolCardL
         anchors.fill: parent
         z: 150
-        onClosed: win.refocus()
+        active: false
+        sourceComponent: Component {
+            ImageToolCard {
+                id: imageToolCard
+                onClosed: win.refocus()
+            }
+        }
     }
 
     // Remove Background model selector dialog
-    RemoveBgCard {
-        id: removeBgCard
+    Loader {
+        id: removeBgCardL
         anchors.fill: parent
         z: 150
-        onClosed: win.refocus()
+        active: false
+        sourceComponent: Component {
+            RemoveBgCard {
+                id: removeBgCard
+                onClosed: win.refocus()
+            }
+        }
     }
 
     // Video Tools modal dialog (Convert / Extract Audio / GIF / Trim)
-    VideoToolCard {
-        id: videoToolCard
+    Loader {
+        id: videoToolCardL
         anchors.fill: parent
         z: 150
-        onClosed: win.refocus()
+        active: false
+        sourceComponent: Component {
+            VideoToolCard {
+                id: videoToolCard
+                onClosed: win.refocus()
+            }
+        }
     }
 
     // Go to folder (Ctrl+Shift+G): a path card with folder completion; it takes the keys while it is open
-    GoToCard {
-        id: goTo
+    Loader {
+        id: goToL
         anchors.fill: parent
         z: 150
-        onClosed: win.refocus()
+        active: false
+        sourceComponent: Component {
+            GoToCard {
+                id: goTo
+                onClosed: win.refocus()
+            }
+        }
     }
 
     // Modal Session Hub (Ctrl+Shift+S / FAB menu / Resume Banner "Pick…")
-    SessionHubCard {
-        id: sessionHub
+    Loader {
+        id: sessionHubL
         anchors.fill: parent
         z: 160
-        onClosed: win.refocus()
+        active: false
+        sourceComponent: Component {
+            SessionHubCard {
+                id: sessionHub
+                onClosed: win.refocus()
+            }
+        }
     }
 
     function toggleSessionHub() {
-        if (sessionHub.open)
-            sessionHub.close();
+        if (win.hubOpen)
+            sessionHubL.item.close();
         else
-            sessionHub.show(null);
+            win.want(sessionHubL).show(null);
     }
 
     // Get Info (Ctrl+I): a modal side sheet under the menus and the tag card (its "Tags…" opens over it)
-    InfoSheet {
-        id: info
+    Loader {
+        id: infoL
         anchors.fill: parent
         z: 140
-        peek: peek
-        onClosed: win.refocus()
-        onRefocus: win.refocus()
-        onTagsRequested: (ps, at) => tagCard.show(info.tab, ps, win.mapFromItem(null, at.x, at.y), false)
+        active: false
+        sourceComponent: Component {
+            InfoSheet {
+                id: info
+                peek: win.peekRef
+                onClosed: win.refocus()
+                onRefocus: win.refocus()
+                onTagsRequested: (ps, at) => win.want(tagCardL).show(info.tab, ps, win.mapFromItem(null, at.x, at.y), false)
+            }
+        }
     }
 
     // Quick Look: over everything, the window still owns the keys
-    QuickLookSheet {
-        id: look
+    Loader {
+        id: lookL
         anchors.fill: parent
         z: 200
-        peek: peek
-        onCloseRequested: shown = false
-        onOpenRequested: {
-            shown = false;
-            win.tab.open(win.tab.currentIndex);
+        active: false
+        sourceComponent: Component {
+            QuickLookSheet {
+                id: look
+                peek: win.peekRef
+                onCloseRequested: shown = false
+                onOpenRequested: {
+                    shown = false;
+                    win.tab.open(win.tab.currentIndex);
+                }
+                onShownChanged: if (!shown) win.refocus()
+            }
         }
-        onShownChanged: if (!shown) win.refocus()
     }
 
     // Keyboard shortcuts & help cheat sheet (? or F1, or View menu)
-    HelpSheet {
-        id: helpSheet
+    Loader {
+        id: helpSheetL
         anchors.fill: parent
         z: 205
-        onClosed: win.refocus()
+        active: false
+        sourceComponent: Component {
+            HelpSheet {
+                id: helpSheet
+                onClosed: win.refocus()
+            }
+        }
     }
 
     // "this name is taken" during a copy or move: over everything (Quick Look and the menus give way to it)
@@ -893,9 +1194,10 @@ Rectangle {
         z: 210
         onShownChanged: {
             if (shown) {
-                look.shown = false;
-                helpSheet.shown = false;
-                menu.open = false;
+                win.setLook(false);
+                if (helpSheetL.item)
+                    helpSheetL.item.shown = false;
+                win.setViewMenu(false);
                 itemMenu.open = false;
             } else {
                 win.refocus();
@@ -942,7 +1244,7 @@ Rectangle {
         if (t.tag !== undefined)
             return ps.every(p => _hasTag(p, t.tag)) ? "" : "tag";
         if (t.trash || Places.trash !== "" && (t.path === Places.trash || t.path.startsWith(Places.trash + "/")))
-            return ps.every(p => Ops._dir(p) === Places.trash) ? "" : "trash";
+            return ps.every(p => Places.isTrashDir(Ops._dir(p))) ? "" : "trash";
         // Recents, a tag's files and a device's are lists, not folders: nothing is dropped in
         if (t.path === Places.recents || Tags.isTagPath(t.path) || Nearby.isDevicePath(t.path))
             return "";
@@ -1213,7 +1515,7 @@ Rectangle {
     function openMenu(index, at) {
         const t = tab;
         const ask = ++_menuAsk;
-        look.shown = false;
+        win.setLook(false);
         if (index >= 0 && !t.isSelected(t.entryAt(index).path))
             t.select(index);
         else if (index === -1)
@@ -1430,7 +1732,7 @@ Rectangle {
         if (!ps.length)
             return;
         if (qaId === "img_rmbg")
-            removeBgCard.show(ps, t);
+            win.want(removeBgCardL).show(ps, t);
         else if (qaId === "img_rot_left")
             MediaTools.run("img_rotate", ps, { dir: "left" }, t);
         else if (qaId === "img_rot_right")
@@ -1446,13 +1748,13 @@ Rectangle {
         else if (qaId === "vid_audio")
             MediaTools.run("vid_audio", ps, { format: MediaTools.audioFormat }, t);
         else if (qaId === "img_convert")
-            imageToolCard.show(ps, t);
+            win.want(imageToolCardL).show(ps, t);
         else if (qaId === "vid_convert")
-            videoToolCard.show(ps, "convert", t);
+            win.want(videoToolCardL).show(ps, "convert", t);
         else if (qaId === "vid_gif")
-            videoToolCard.show(ps, "gif", t);
+            win.want(videoToolCardL).show(ps, "gif", t);
         else if (qaId === "vid_trim")
-            videoToolCard.show(ps, "trim", t);
+            win.want(videoToolCardL).show(ps, "trim", t);
     }
     function _showMenu(groups, at, up) {
         // a menu already open closes first, then the new one grows from the new point
@@ -1483,9 +1785,38 @@ Rectangle {
     // or the sidebar itself (which built-in rows show)
     property var _place: null
     function openPlaceMenu(place, at) {
-        look.shown = false;
+        win.setLook(false);
         _place = place;
         const g = [];
+        if (place.kind === "vault") {
+            if (Vault.state === "none") {
+                g.push([{ id: "vault-create", text: "Set up Vault…", icon: "lock" }]);
+                g.push([{ id: "place-unpin", text: "Hide from sidebar", icon: "visibility_off" }]);
+            } else {
+                const top = [{ id: "place-newtab", text: "Open in new tab", icon: "tab" }];
+                if (Vault.open)
+                    top.push({ id: "vault-lock", text: "Lock Vault", icon: "lock", key: "⇧Ctrl L" });
+                g.push(top);
+                g.push([
+                    { id: "vault-passwd", text: "Change password…", icon: "password" },
+                    { id: "vault-recover", text: "Forgot password…", icon: "key" },
+                    {
+                        id: "vault-autolock",
+                        text: "Auto-lock",
+                        icon: "timer",
+                        items: [[
+                            { id: "vault-idle:5m", text: "5 minutes", selected: Vault.idle === "5m" },
+                            { id: "vault-idle:15m", text: "15 minutes", selected: Vault.idle === "15m" },
+                            { id: "vault-idle:1h", text: "1 hour", selected: Vault.idle === "1h" },
+                            { id: "vault-idle:", text: "Never", selected: Vault.idle === "" }
+                        ]]
+                    }
+                ]);
+                g.push([{ id: "place-unpin", text: "Hide from sidebar", icon: "visibility_off" }]);
+            }
+            _showMenu(g, at, false);
+            return;
+        }
         if (place.kind === "tag") {
             g.push([{ id: "place-newtab", text: "Open in new tab", icon: "tab" }]);
             g.push([{ id: "tagrow", pick: Tags.keyOf(place.name) }, { id: "place-tagrename", text: "Rename", icon: "edit" }]);
@@ -1518,6 +1849,34 @@ Rectangle {
                 g.push([{ id: "place-pin", text: "Add to Favorites", icon: "bookmark_add" }]);
         }
         _showMenu(g, at, false);
+    }
+    // ---- Vault actions (create/password cards wire in phases U3/U5)
+    function lockVault() {
+        if (!Vault.open)
+            return;
+        Vault.lock(ok => {
+            if (ok)
+                return;
+            if (Vault.error === "busy" && Vault.holders && Vault.holders.length > 0) {
+                const names = [...new Set(Vault.holders.map(h => h.name).filter(Boolean))];
+                Ops.say("Close " + (names.length ? names.join(", ") : "open files") + " to lock");
+            } else if (Vault.error) {
+                Ops.say("Couldn't lock Vault");
+            }
+        });
+    }
+    function openVaultCreate() {
+        win.setLook(false);
+        win.want(vaultCreateL).show(win.tab);
+    }
+    function openVaultPassword(mode) {
+        win.setLook(false);
+        win.want(vaultPwL).show(mode);
+    }
+    function setVaultIdle(val) {
+        Places.set("vaultIdle", val);
+        const labels = { "5m": "5 min", "15m": "15 min", "1h": "1 hour", "": "Never" };
+        Ops.say(val === "" ? "Vault auto-lock turned off" : "Vault auto-locks after " + (labels[val] || val));
     }
     // a mounted disc image: this window's tabs inside it go home first, then it is unmounted (a failure comes
     // as a notification from mountimage.sh)
@@ -1552,9 +1911,19 @@ Rectangle {
         } else if (id.startsWith("qa:")) {
             win.runQuickAction(id.slice(3), win.itemPaths);
         } else if (id === "tags") {
-            tagCard.show(t, t.selectedPaths(), itemMenu.at, itemMenu.up);
+            win.want(tagCardL).show(t, t.selectedPaths(), itemMenu.at, itemMenu.up);
         } else if (id === "share") {
-            shareCard.show(t.selectedPaths(), itemMenu.at, itemMenu.up);
+            win.want(shareCardL).show(t.selectedPaths(), itemMenu.at, itemMenu.up);
+        } else if (id === "vault-lock") {
+            win.lockVault();
+        } else if (id === "vault-create") {
+            win.openVaultCreate();
+        } else if (id === "vault-passwd") {
+            win.openVaultPassword("change");
+        } else if (id === "vault-recover") {
+            win.openVaultPassword("recover");
+        } else if (id.startsWith("vault-idle:")) {
+            win.setVaultIdle(id.slice(11));
         } else if (id === "place-tagrename") {
             side.renaming = _place.path;
         } else if (id === "place-forget") {
@@ -1585,7 +1954,7 @@ Rectangle {
         else if (id === "newtab")
             win.tabs.add(t.current, false);
         else if (id === "look")
-            look.shown = t.currentIndex >= 0;
+            win.setLook(t.currentIndex >= 0);
         else if (id === "info")
             win.showInfo();
         else if (id === "reveal")
@@ -1609,7 +1978,7 @@ Rectangle {
         else if (id === "extract")
             t.extractSelected();
         else if (id === "goto")
-            goTo.show(t);
+            win.want(goToL).show(t);
         else if (id === "sessions")
             win.toggleSessionHub();
         else if (id === "terminal")
@@ -1627,8 +1996,8 @@ Rectangle {
             fabMenu.expanded = false;
             return;
         }
-        menu.open = false;
-        layoutMenu.open = false;
+        win.setViewMenu(false);
+        win.setLayoutMenu(false);
         itemMenu.open = false;
         win.fabMenuAnchor = at;
         if (toolbar.writable) {
@@ -1735,7 +2104,7 @@ Rectangle {
         else if (id === "terminal")
             t.openTerminal("");
         else if (id === "goto")
-            goTo.show(t);
+            win.want(goToL).show(t);
         else if (id === "sessions")
             win.toggleSessionHub();
         else if (id === "newtab")
@@ -1751,9 +2120,9 @@ Rectangle {
         else if (id === "compress")
             t.compressSelected();
         else if (id === "share")
-            shareCard.show(t.selectedPaths(), Qt.point(win.fabMenuAnchor.x || (pane.x + pane.width / 2), pane.y + pane.height - 16 - 64 - 8), true);
+            win.want(shareCardL).show(t.selectedPaths(), Qt.point(win.fabMenuAnchor.x || (pane.x + pane.width / 2), pane.y + pane.height - 16 - 64 - 8), true);
         else if (id === "tags")
-            tagCard.show(t, t.selectedPaths(), Qt.point(win.fabMenuAnchor.x || (pane.x + pane.width / 2), pane.y + pane.height - 16 - 64 - 8), true);
+            win.want(tagCardL).show(t, t.selectedPaths(), Qt.point(win.fabMenuAnchor.x || (pane.x + pane.width / 2), pane.y + pane.height - 16 - 64 - 8), true);
         else if (id === "info")
             win.showInfo();
         else if (id === "deepsearch")
@@ -1810,34 +2179,47 @@ Rectangle {
             e.accepted = true;
             return;
         }
-        if (menu.open || itemMenu.open || layoutMenu.open || fabMenu.expanded) {
+        if (win.viewMenuOpen || itemMenu.open || win.layoutMenuOpen || fabMenu.expanded) {
             if (e.key === Qt.Key_Escape) {
-                menu.open = false;
-                layoutMenu.open = false;
+                win.setViewMenu(false);
+                win.setLayoutMenu(false);
                 itemMenu.open = false;
                 fabMenu.expanded = false;
                 e.accepted = true;
             }
             return;
         }
+        // Vault create / password modals: Esc closes when allowed, the rest stays inside their TextFields
+        if (vaultCreateL.item && vaultCreateL.item.open) {
+            if (e.key === Qt.Key_Escape && vaultCreateL.item.canCancel)
+                vaultCreateL.item.close();
+            e.accepted = true;
+            return;
+        }
+        if (vaultPwL.item && vaultPwL.item.open) {
+            if (e.key === Qt.Key_Escape)
+                vaultPwL.item.close();
+            e.accepted = true;
+            return;
+        }
         // Session Hub is modal: Esc or Ctrl+Shift+S closes it
-        if (sessionHub.open) {
+        if (win.hubOpen) {
             if (e.key === Qt.Key_Escape || (ctrl && (e.modifiers & Qt.ShiftModifier) && e.key === Qt.Key_S))
-                sessionHub.close();
+                sessionHubL.item.close();
             e.accepted = true;
             return;
         }
         // Help cheat sheet is modal: Esc, F1 or ? closes it
-        if (helpSheet.shown) {
+        if (win.helpShown) {
             if (e.key === Qt.Key_Escape || e.key === Qt.Key_F1 || e.key === Qt.Key_Question)
-                helpSheet.close();
+                helpSheetL.item.close();
             e.accepted = true;
             return;
         }
         // Get Info is modal: Esc or Ctrl+I closes it, the rest waits (its name field takes its own keys)
-        if (info.shown) {
+        if (win.infoShown) {
             if (e.key === Qt.Key_Escape || ctrl && e.key === Qt.Key_I)
-                info.close();
+                win.closeInfo();
             e.accepted = true;
             return;
         }
@@ -1887,11 +2269,11 @@ Rectangle {
         }
         // Quick Look up: ←/→ step through the folder (in either view), Space/Esc close, Enter opens; the
         // rest of the keys wait
-        if (look.shown) {
+        if (win.lookShown) {
             if (e.key === Qt.Key_Escape || e.key === Qt.Key_Space)
-                look.shown = false;
+                win.setLook(false);
             else if (e.key === Qt.Key_Return || e.key === Qt.Key_Enter)
-                look.openRequested();
+                lookL.item.openRequested();
             else if (e.key === Qt.Key_Right)
                 _move(i + 1);
             else if (e.key === Qt.Key_Left)
@@ -1917,17 +2299,19 @@ Rectangle {
         else if (ctrl && e.key === Qt.Key_3)
             t.setView("gallery");
         else if (ctrl && e.key === Qt.Key_4) {
-            menu.open = false;
-            layoutMenu.open = true;
+            win.setViewMenu(false);
+            win.setLayoutMenu(true);
         }
         else if (ctrl && !shift && e.key === Qt.Key_F)
             searchBar.open();
         else if (ctrl && e.key === Qt.Key_H)
             Places.set("hidden", !Places.prefs.hidden);
+        else if (ctrl && shift && e.key === Qt.Key_L)
+            win.lockVault();
         else if (ctrl && e.key === Qt.Key_L)
             path.edit();
         else if (ctrl && shift && e.key === Qt.Key_G)
-            goTo.show(t);
+            win.want(goToL).show(t);
         else if (ctrl && shift && e.key === Qt.Key_S)
             win.toggleSessionHub();
         else if (ctrl && alt && e.key === Qt.Key_T)
@@ -1935,7 +2319,7 @@ Rectangle {
         else if ((ctrl && e.key === Qt.Key_R) || e.key === Qt.Key_F5)
             t.reload(false);
         else if (e.key === Qt.Key_F1 || (e.key === Qt.Key_Question && !ctrl && !alt && typed.text === ""))
-            helpSheet.open();
+            win.want(helpSheetL).open();
         else if (e.key === Qt.Key_F2)
             t.startRename();
         else if (ctrl && e.key === Qt.Key_I)

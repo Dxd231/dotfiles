@@ -155,8 +155,14 @@ Modules/MangaBackdrop.qml	Behind the pages: a blurred wash of the page being rea
 Modules/MangaBubbleCard.qml	What the pointer finds on a page
 Modules/MangaBubbles.qml	The speech bubbles of one page, found by the text recognition.
 Modules/MangaEndCard.qml	Shown at the end of a volume
-Modules/MangaLibrary.qml	Pick what to read, laid out like SpotifyLibrary: head row (stats, text recognition chip opening MangaOcrCard, Continue), Reading/All/Finished/Recent pills, one grid of volume covers (fat rounded rectangles, NEXT/progress/check badges, reset).
-Modules/MangaOcrCard.qml	Where the page text recognition stands, beside the volume being read
+Modules/Manga/MangaContextMenu.qml	Android 16 MenuGroup popover for manga volumes (Read/Resume, View series, Mark as finished, Reset progress, Open folder).
+Modules/Manga/MangaCoverCard.qml	Expressive M3E portrait manga volume card with 100 Hz spring zoom/corner morph, vivid solid badges (% pill, NEXT cookie9, check clover4), and right-click menu.
+Modules/Manga/MangaHome.qml	Editorial Manga Home stage: Cinema Continue Reading hero (blurred cover wash only inside hero card + flat scrim, WavyProgress, Continue/View series) + In progress & Up next shelves.
+Modules/Manga/MangaNavRail.qml	Collapsible M3E Navigation Rail (96 <-> 248 px) with gliding SelectionFill pill for Home/Series/Reading/Finished, quick-jump series list, and Rescan/Close controls.
+Modules/Manga/MangaSeriesCard.qml	Expressive M3E Series poster card showing lead cover, volume count/progress pill, bottom completion bar, and status subtitle.
+Modules/Manga/MangaSeriesDetail.qml	Editorial Series Detail page: series hero banner with completion WavyProgress, Continue/Start CTA, Open folder, and clean volume-only grid.
+Modules/MangaLibrary.qml	Adaptive 2-pane M3E Manga Library (MangaNavRail + clean tonal stage hosting Home, Series, Reading, Finished, Series Detail, MangaContextMenu, and MangaOcrCard).
+Modules/MangaOcrCard.qml	Refreshed M3E text recognition popover card with paired container roles, ShapeMask cover, WavyProgress, and inset idle-reading/pause controls.
 Modules/MangaPage.qml	One page: a placeholder with a loading indicator until the picture is ready, then the picture fades in.
 Modules/MangaReader.qml	The manga reader: a fullscreen overlay.
 Modules/MangaScrollView.qml	Vertical scrolling: every page at one width, heights known from the page sizes so nothing jumps while pictures load.
@@ -634,3 +640,8 @@ wallpaper/Ui/Cut.qml	Wallpaper transition "cut": no motion.
 wallpaper/Ui/Crossfade.qml	Legacy plumbing wallpaper cross-fade (replaced in WallLayer by FadeThrough).
 wallpaper/Ui/FadeThrough.qml	M3E fade-through wallpaper transition ("fade", default for automatic changes and startup): calm 800 ms overlapping cross-fade (Motion.extraLong2, standard) with subtle incoming settle (depthScale 1.03->1.0, emphasizedDecelerate).
 wallpaper/Ui/ShapeReveal.qml	Android 16/17-inspired M3E shape reveal wallpaper transition ("shape", default for manual changes): Beat 1 pops the incoming picture into a prominent prefs.shape cutout (~54% screen height, spring 280/0.62, -18°->0°) over the dimmed/receding outgoing wallpaper; Beat 2 sweeps the bold scalloped silhouette out to full screen (spring 95/0.85, +45° turn, settling 1.06->1.0) before rounding into a circle past the edges; GPU layers active only while running.
+files/helper/src/vault.rs	The Vault (gocryptfs): vault_status/create/unlock/lock/passwd/recover ops, passwords on stdin only, recovery key = master key via gocryptfs-xray, lock names holders, locks when the helper exits; inside()/thumb_root() used by recents, search, tags index and thumbs to keep vault paths private.
+files/Services/Vault.qml	The Vault service (gocryptfs via helper vault.rs): state none/locked/unlocking/open/locking/missing, error codes, unlock/lock/create/changePassword/recover/adopt, recovery key shown once, idle from Places.prefs.vaultIdle (15m); tabs in it reset on lock; inside() used by Sessions/Places to keep vault paths off disk. IPC `vault status|lock|adopt` in files/shell.qml; main LockScreen calls `vault lock`.
+files/Ui/VaultUnlockCard.qml	Centred M3E unlock card shown in place of the Finder grid when at/inside ~/Vault while locked: morphing ShapeIcon hero + LoadingIndicator, password field with IME/sensitive hints, 100 Hz error shake + worded error keeping focus/selection, stray-files warning with inline "Show files" reveal, Forgot password link, Set up Vault button when uncreated.
+files/Ui/VaultCreateCard.qml	Modal M3E Create Vault flow (state === "none"): stepped Password twice -> Recovery key shown once in 2x4 monospace groups (Copy with 60s wl-copy --clear + required "I saved it" tick + forgetRecovery) -> optional "Move .secrets into Vault" (default on, unlock + adopt, moved count) -> lands in open Vault.
+files/Ui/VaultPasswordCard.qml	Modal M3E Vault password screens: Change password (current + new twice -> Vault.changePassword) and Forgot password (monospace recovery key + new twice -> Vault.recover, bad-key wording); sensitive IME hints and immediate field clearing.

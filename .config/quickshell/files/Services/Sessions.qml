@@ -132,9 +132,17 @@ Singleton {
                 const t = set.open[j];
                 if (!t || !t.path)
                     continue;
+                // the Vault's tabs are never saved; others forget the vault folders in their history
+                if (Vault.inside(t.path))
+                    continue;
                 if (t === set.current)
                     activeIdx = tabs.length;
-                tabs.push(t.snapshot());
+                const s = t.snapshot();
+                s.back = s.back.filter(p => !Vault.inside(p));
+                s.forward = s.forward.filter(p => !Vault.inside(p));
+                if (Vault.inside(s.current))
+                    s.current = "";
+                tabs.push(s);
             }
             if (tabs.length > 0)
                 wins.push({ active: activeIdx, tabs: tabs });

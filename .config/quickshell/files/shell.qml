@@ -199,6 +199,22 @@ ShellRoot {
         });
     }
 
+    // the Vault (Services/Vault). No unlock here: a password never goes on a command line.
+    // `lock` is called by the main shell's lock screen (Modules/LockScreen.qml).
+    IpcHandler {
+        target: "vault"
+        function status(): string {
+            return JSON.stringify({ state: Vault.state, error: Vault.error, stray: Vault.stray, holders: Vault.holders, root: Vault.root, idle: Vault.idle });
+        }
+        function lock(): void {
+            Vault.lock();
+        }
+        // move a plain folder's files into the open vault (the old ~/.secrets)
+        function adopt(path: string): void {
+            Vault.adopt(path);
+        }
+    }
+
     IpcHandler {
         target: "files"
         // open a folder (or a file's folder with it selected) in the window that last had the keys

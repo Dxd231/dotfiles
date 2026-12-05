@@ -10,6 +10,8 @@ Rectangle {
     id: ws
 
     readonly property var kanji: ["一", "二", "三", "四", "五", "六", "七", "八", "九", "十", "十一", "十二", "十三", "十四", "十五"]
+    readonly property var wsShapes: ["sunny", "cookie9", "clover4", "pentagon", "cookie4", "softBurst", "pill", "squircle", "burst"]
+    readonly property real wsShapeFit: Shapes.spinFit(wsShapes)
     readonly property int slotSize: 30
     readonly property int slotGap: 4
     readonly property int pad: 3
@@ -71,7 +73,21 @@ Rectangle {
     // On a special workspace (activeIndex -1) it fades where it was: aiming it at the first slot slid it there
     // while it faded, and back across from there when the special workspace closed.
     property int _lastActive: 0
-    onActiveIndexChanged: if (activeIndex >= 0) _lastActive = activeIndex
+    property real _spinTarget: 0
+    onActiveIndexChanged: {
+        if (activeIndex >= 0) {
+            if (activeIndex !== _lastActive)
+                _spinTarget += (activeIndex > _lastActive ? 90 : -90);
+            _lastActive = activeIndex;
+        }
+    }
+    SpringValue {
+        id: wsSpinSv
+        target: ws._spinTarget
+        stiffness: 260
+        ratio: 0.65
+        epsilon: 0.2
+    }
     readonly property real targetX: pad + (activeIndex >= 0 ? activeIndex : _lastActive) * (slotSize + slotGap)
     readonly property real leftEdge: leftSv.value
     readonly property real rightEdge: rightSv.value
@@ -103,6 +119,16 @@ Rectangle {
         visible: opacity > 0
         Behavior on opacity { Fade {} }
         Behavior on color { ColorFade {} }
+
+        MaterialShape {
+            anchors.centerIn: parent
+            width: 20
+            height: 20
+            shape: ws.wsShapes[ws._lastActive % ws.wsShapes.length]
+            color: Colors.on_primary
+            fit: ws.wsShapeFit
+            spin: wsSpinSv.value
+        }
     }
 
     MouseArea {
@@ -162,14 +188,14 @@ Rectangle {
                     text: ws.kanji[slot.index] || slot.wsId
                     jp: true
                     role: slot.index >= 10 ? "labelSmall" : "labelLarge"
-                    emphasized: slot.current
+                    emphasized: false
                     fadeColor: false
-                    color: ws.mixColor(Colors.on_surface_variant, Colors.on_primary, slot.covered)
-                    opacity: slot.current || slot.occupied ? 1 : 0
+                    color: Colors.on_surface_variant
+                    opacity: slot.occupied && !slot.current ? Math.max(0, 1 - slot.covered * 1.6) : 0
                     scale: glyphSv.value
                     SpringValue {
                         id: glyphSv
-                        target: slot.current ? 1.14 : slot.occupied ? 1 : 0.5
+                        target: slot.occupied && !slot.current ? 1 : 0.5
                         stiffness: 800
                         ratio: 0.6
                     }

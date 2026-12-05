@@ -44,6 +44,8 @@ QtObject {
     // not a folder on disk: nothing to drop or paste into, no parent
     readonly property bool isVirtual: isRecents || isTag || isDevice
     readonly property bool inTrash: Places.trash !== "" && path === Places.trash
+    // a tab that starts in the Trash (a restored session) listed it as a plain folder before Places knew it
+    onInTrashChanged: if (inTrash) reload(false)
     // a file chooser's card (Ui/PickerCard) shows this tab: it narrows the listing (`narrow(list)`) and takes
     // the item that was opened (`activate(entry)`)
     property var picker: null
@@ -402,6 +404,8 @@ QtObject {
         loading = true;
         // Recents comes already in the order it wants (newest opened first), whatever the folder sort is
         const ask = isRecents ? { op: "recents", state: Paths.state, hidden: Places.prefs.hidden, limit: 200 }
+                  : inTrash ? { op: "trash_list", hidden: Places.prefs.hidden, sort: Places.prefs.sort, desc: Places.prefs.desc,
+                               foldersFirst: Places.prefs.foldersFirst }
                   : isDevice ? { op: "received", state: Paths.state, fingerprint: deviceFp, hidden: Places.prefs.hidden }
                   : isTag ? { op: "tags_files", tag: tagName, hidden: Places.prefs.hidden, sort: Places.prefs.sort, desc: Places.prefs.desc,
                               foldersFirst: Places.prefs.foldersFirst }
@@ -431,6 +435,9 @@ QtObject {
                 return;
             }
             error = "";
+            // the Trash lists every disk's trash: watch the ones that came up since (a first trash on a disk)
+            if (r.dirs && JSON.stringify(r.dirs) !== JSON.stringify(Places.trashes))
+                Places.trashes = r.dirs;
             free = r.free || 0;
             total = r.total || 0;
             listing = r.entries;
@@ -1040,6 +1047,11 @@ QtObject {
     property Connections _fs: Connections {
         target: Fs
         function onChanged(p, exists) {
+            // the Trash shows every disk's trash; one going away (an unmount) only lists again
+            if (tab.inTrash && Places.isTrashDir(p)) {
+                tab.reload(false);
+                return;
+            }
             if (p !== tab.path)
                 return;
             if (exists)

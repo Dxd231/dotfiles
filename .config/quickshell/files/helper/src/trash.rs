@@ -125,6 +125,33 @@ fn trash_for(p: &Path, home: &Path) -> Result<(PathBuf, Option<PathBuf>), String
     Ok((own, Some(top)))
 }
 
+/// Every trash's files/ folder the user has: the home trash first, then each mounted disk's own
+/// ($topdir/.Trash/$uid, $topdir/.Trash-$uid) that exists. Only block-device mounts are looked at (a stat on
+/// a network or fuse mount can hang), and only real folders of ours (the spec says not to follow links).
+pub fn all_files(home: &Path) -> Vec<PathBuf> {
+    all_files_in(home, &fs::read_to_string("/proc/self/mounts").unwrap_or_default())
+}
+
+fn all_files_in(home: &Path, mounts: &str) -> Vec<PathBuf> {
+    let uid = unsafe { libc::getuid() };
+    let mut v = vec![home.join("files")];
+    for line in mounts.lines() {
+        let f: Vec<&str> = line.split_whitespace().collect();
+        if f.len() < 3 || !f[0].starts_with("/dev/") || matches!(f[2], "squashfs" | "swap" | "iso9660" | "udf") {
+            continue;
+        }
+        let top = PathBuf::from(unescape(f[1]));
+        for t in [top.join(".Trash").join(uid.to_string()), top.join(format!(".Trash-{uid}"))] {
+            let ours = fs::symlink_metadata(&t).map(|m| m.is_dir() && m.uid() == uid).unwrap_or(false);
+            let files = t.join("files");
+            if ours && fs::symlink_metadata(&files).map(|m| m.is_dir()).unwrap_or(false) && !v.contains(&files) {
+                v.push(files);
+            }
+        }
+    }
+    v
+}
+
 /// Move `p` to its trash. `home` is the home trash (tests point it at a fixture).
 pub fn trash(p: &Path, home: &Path) -> Result<Trashed, String> {
     let p = if p.is_absolute() { p.to_path_buf() } else { return Err("not an absolute path".into()) };
@@ -280,6 +307,22 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn all_trashes() {
+        let d = fixture("all");
+        let home = d.join("home/Trash");
+        let uid = unsafe { libc::getuid() };
+        // a disk with its own trash, one with an admin .Trash/<uid>, one with none, one that is a fuse mount
+        fs::create_dir_all(d.join(format!("a/.Trash-{uid}/files"))).unwrap();
+        fs::create_dir_all(d.join(format!("b/.Trash/{uid}/files"))).unwrap();
+        fs::create_dir_all(d.join("c")).unwrap();
+        fs::create_dir_all(d.join(format!("f/.Trash-{uid}/files"))).unwrap();
+        let m = |dir: &str, dev: &str| format!("{dev} {} ext4 rw 0 0\n", d.join(dir).to_string_lossy().replace(' ', "\\040"));
+        let text = m("a", "/dev/sda1") + &m("b", "/dev/sdb1") + &m("c", "/dev/sdc1") + &m("f", "fuse") + &m("a", "/dev/sda1");
+        let v = all_files_in(&home, &text);
+        assert_eq!(v, vec![home.join("files"), d.join(format!("a/.Trash-{uid}/files")), d.join(format!("b/.Trash/{uid}/files"))]);
     }
 
     #[test]

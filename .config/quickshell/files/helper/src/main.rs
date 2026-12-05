@@ -12,6 +12,7 @@
 //! Tags (tags.rs) push {"event": "tags"} when the start-up walk of $HOME found tags the index didn't know.
 //! An `archive` (archive.rs: compress to zip, extract) is a job like a transfer; `complete` lists folders for Go to folder.
 //! Windows programs (win.rs): `winrun` starts one through qs-winrun and pushes `winrun_failed` if it dies at once.
+//! The Vault (vault.rs, gocryptfs): `vault_status|create|unlock|lock|passwd|recover|adopt`, {event: vault, open} on change; locked again when stdin closes.
 //! On start it prints {"ready": true, "version": "..."}. It exits when stdin closes.
 
 mod archive;
@@ -31,6 +32,7 @@ mod tags;
 mod thumbs;
 mod tools;
 mod trash;
+mod vault;
 mod watch;
 mod win;
 mod xfer;
@@ -61,6 +63,7 @@ fn main() {
     let out = Out::new();
     let st = Arc::new(State { out: out.clone(), watch: watch::Watch::start(out.clone()), thumbs: thumbs::Thumbs::start(out.clone()), jobs: xfer::Jobs::default(), search: search::Search::default(), sizer: info::Sizer::default() });
     bookmarks::watch(out.clone());
+    vault::watch(out.clone());
     out.send(json!({ "ready": true, "version": ops::VERSION }));
 
     // a slow disk listing never blocks the next request
@@ -105,4 +108,6 @@ fn main() {
     for w in workers {
         let _ = w.join();
     }
+    // the Finder quit (or its helper pipe closed): the Vault locks with it
+    vault::lock_at_exit();
 }

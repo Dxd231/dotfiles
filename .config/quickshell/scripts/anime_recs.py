@@ -8,7 +8,8 @@ Files in <state>/quickshell/immersion/:
   anime-seeds.json  written by the shell (Services/AnimeRecs.qml), read here:
                     {at, shows: [{key, name, ids: [AniList ids], favorite, minutes, days, rewatched, last, firstAt,
                                   parts: [{id, watched, total, minutes}]}], dismissed: [AniList ids],
-                     roots: [anime folders]}  (a show whose folder name holds a candidate's title is never suggested,
+                     watched: [AniList ids marked watched from a suggestion: their franchise is never suggested
+                               and their AniList list entry is no seed], roots: [anime folders]}  (a show whose folder name holds a candidate's title is never suggested,
                      even when the shell never matched it)
   anime-media.json  media cache {"<id>": {at, title, romaji, english, coverUrl, format, status, episodes, duration, score,
                     popularity, year, adult, genres, tags: [[name, rank]], studio, idMal, rels: [[id, rel, format]]}}
@@ -288,11 +289,13 @@ def build_seeds(seeds_in, viewer, media, now):
 
     vw = viewer or {}
     lst = vw.get("list") or {}
+    # marked watched from a suggestion: AniList lists it COMPLETED, but nothing says you liked it
+    watched = {i for i in (seeds_in or {}).get("watched") or [] if isinstance(i, int)}
     for sid, e in lst.items():
         status, score, progress, updated, repeat = (list(e) + [0] * 5)[:5]
-        if status == "PLANNING":
-            continue
         i = int(sid)
+        if status == "PLANNING" or i in watched:
+            continue
         g = grp(i)
         g["ids"].add(i)
         m = known(media, i) or {}
@@ -409,9 +412,10 @@ def rank(seeds_in, viewer, pools, media, now):
     for sid, e in lst.items():
         if e and e[0] != "PLANNING":
             seen_roots.add(fr.find(int(sid)))
-    for i in (seeds_in or {}).get("library") or []:
-        if isinstance(i, int):
-            seen_roots.add(fr.find(i))
+    for key in ("library", "watched"):
+        for i in (seeds_in or {}).get(key) or []:
+            if isinstance(i, int):
+                seen_roots.add(fr.find(i))
     dismissed = {int(x) for x in (seeds_in or {}).get("dismissed") or [] if str(x).lstrip("-").isdigit()}
     owned = (seeds_in or {}).get("owned") or []
 

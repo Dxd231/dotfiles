@@ -19,11 +19,25 @@ Singleton {
     property var disks: []
     // every line of the bookmarks file: { uri, label, path (null: not a local folder), name, exists }
     property var pins: []
-    // the built-in rows as shown (Recents first), and the pins as shown (local, not a built-in again)
-    readonly property var builtins: [{ name: "Recents", path: recents, icon: "schedule" }].concat(favorites)
+    // the built-in rows as shown (Recents first, then Vault when gocryptfs is installed), and the pins as shown (local, not a built-in again)
+    readonly property bool _vaultAvailable: Vault.state !== "missing"
+    readonly property var builtins: {
+        const head = [{ name: "Recents", path: recents, icon: "schedule" }];
+        if (_vaultAvailable)
+            head.push({ name: "Vault", path: Vault.root, icon: "lock", vault: true });
+        return head.concat(favorites);
+    }
     readonly property var shownBuiltins: builtins.filter(b => (prefs.hiddenPlaces || []).indexOf(b.path) < 0)
-    readonly property var shownPins: pins.filter(p => p.path && !favorites.some(f => f.path === p.path))
+    readonly property var shownPins: pins.filter(p => p.path && !builtins.some(b => b.path === p.path))
     property string trash: ""
+    // every trash's files/ folder (the home one + each disk's own .Trash-$uid): the Trash place lists them all
+    property var trashes: []
+    function isTrashDir(dir) {
+        return dir === trash || trashes.indexOf(dir) >= 0;
+    }
+    function inAnyTrash(path) {
+        return [trash].concat(trashes).some(t => t !== "" && (path === t || path.startsWith(t + "/")));
+    }
     // the pseudo folder of the files opened lately (a tab's path while it shows them)
     readonly property string recents: "recents:"
     // folders that get a media layout on their own: { pictures, videos, music, manga: [roots] }
@@ -63,6 +77,8 @@ Singleton {
             if (JSON.stringify(r.disks) !== JSON.stringify(disks))
                 disks = r.disks;
             trash = r.trash;
+            if (JSON.stringify(r.trashes || []) !== JSON.stringify(trashes))
+                trashes = r.trashes || [];
             media = r.media || media;
         });
     }
@@ -96,7 +112,7 @@ Singleton {
         return shownBuiltins.some(b => b.path === path) || shownPins.some(p => p.path === path);
     }
     function canPin(path) {
-        return !!path && path !== recents && path !== trash && !path.startsWith(trash + "/") && !Nearby.isDevicePath(path);
+        return !!path && path !== recents && !inAnyTrash(path) && !Nearby.isDevicePath(path);
     }
     // a pin that was just added (its row folds in), for a moment
     property string arrived: ""
@@ -178,6 +194,11 @@ Singleton {
         const name = (builtins.find(b => b.path === path) || pins.find(p => p.path === path) || { name: _name(path) }).name;
         Ops.say("Removed “" + name + "” from Favorites", Ops._push({ kind: "pins", before: before, hidden: hiddenBefore, undone: "Put “" + name + "” back in Favorites" }));
     }
+    // drop a pin quietly (no snackbar, no undo): the Vault took that folder in and it is gone
+    function forgetPin(path) {
+        if (pins.some(p => p.path === path))
+            _write(pins.filter(p => p.path !== path));
+    }
     // reorder: the shown pin `from` to shown slot `to` (counted with it still in the list); false: nothing moved
     function movePin(from, to) {
         const shown = shownPins;
@@ -242,8 +263,16 @@ Singleton {
         id: save
         interval: 400
         onTriggered: {
-            if (places._loaded)
-                file.setText(JSON.stringify(places.prefs, null, 1));
+            if (!places._loaded)
+                return;
+            // the Vault's folders keep their views for this run only: their names never reach the disk
+            const p = Object.assign({}, places.prefs);
+            p.views = {};
+            Object.keys(places.prefs.views || {}).forEach(k => {
+                if (!Vault.inside(k))
+                    p.views[k] = places.prefs.views[k];
+            });
+            file.setText(JSON.stringify(p, null, 1));
         }
     }
 }

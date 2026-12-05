@@ -20,6 +20,8 @@ Scope {
 
     property var notifications: null
     property bool locked: false
+    // the Finder's Vault locks with the screen (files/Services/Vault.qml); nothing happens when Finder isn't running
+    onLockedChanged: if (locked) Quickshell.execDetached(["qs", "ipc", "-p", Quickshell.shellDir + "/files/shell.qml", "call", "vault", "lock"])
     property bool unlocking: false
 
     function beginUnlock() {

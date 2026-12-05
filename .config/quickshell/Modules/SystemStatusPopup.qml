@@ -286,7 +286,7 @@ BarPopup {
 
             RowLayout {
                 Layout.fillWidth: true
-                spacing: 6
+                spacing: 12
                 StyledText {
                     Layout.fillWidth: true
                     role: "titleMedium"
@@ -294,44 +294,49 @@ BarPopup {
                     preset: "editorial"
                     text: "Last minute"
                 }
-                Rectangle {
-                    implicitHeight: 24
-                    implicitWidth: cpuPillRow.implicitWidth + 16
-                    radius: height / 2
-                    color: Colors.primary_container
-                    Row {
-                        id: cpuPillRow
-                        anchors.centerIn: parent
-                        spacing: 5
-                        Rectangle { anchors.verticalCenter: parent.verticalCenter; width: 8; height: 8; radius: Motion.shapeFull; color: Colors.primary }
-                        StyledText {
-                            anchors.verticalCenter: parent.verticalCenter
-                            role: "labelSmall"
-                            emphasized: true
-                            preset: "badge"
-                            color: Colors.on_primary_container
-                            text: "CPU " + Math.round(win.cpu) + "% · pk " + win.peakOf(SystemStats.cpuHistory) + "%"
-                        }
+                Row {
+                    Layout.alignment: Qt.AlignVCenter
+                    spacing: 5
+                    Rectangle {
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 10
+                        height: 4
+                        radius: 2
+                        color: Colors.primary
+                    }
+                    StyledText {
+                        anchors.verticalCenter: parent.verticalCenter
+                        role: "labelSmall"
+                        emphasized: true
+                        preset: "badge"
+                        color: Colors.on_surface
+                        text: "CPU " + Math.round(win.cpu) + "%"
+                    }
+                    StyledText {
+                        anchors.verticalCenter: parent.verticalCenter
+                        role: "labelSmall"
+                        preset: "badge"
+                        color: Colors.on_surface_variant
+                        text: "pk " + win.peakOf(SystemStats.cpuHistory) + "%"
                     }
                 }
-                Rectangle {
-                    implicitHeight: 24
-                    implicitWidth: memPillRow.implicitWidth + 16
-                    radius: height / 2
-                    color: Colors.tertiary_container
-                    Row {
-                        id: memPillRow
-                        anchors.centerIn: parent
-                        spacing: 5
-                        Rectangle { anchors.verticalCenter: parent.verticalCenter; width: 8; height: 8; radius: Motion.shapeFull; color: Colors.tertiary }
-                        StyledText {
-                            anchors.verticalCenter: parent.verticalCenter
-                            role: "labelSmall"
-                            emphasized: true
-                            preset: "badge"
-                            color: Colors.on_tertiary_container
-                            text: "Mem " + Math.round(win.mem) + "%"
-                        }
+                Row {
+                    Layout.alignment: Qt.AlignVCenter
+                    spacing: 5
+                    Rectangle {
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 10
+                        height: 4
+                        radius: 2
+                        color: Colors.tertiary
+                    }
+                    StyledText {
+                        anchors.verticalCenter: parent.verticalCenter
+                        role: "labelSmall"
+                        emphasized: true
+                        preset: "badge"
+                        color: Colors.on_surface
+                        text: "Mem " + Math.round(win.mem) + "%"
                     }
                 }
             }

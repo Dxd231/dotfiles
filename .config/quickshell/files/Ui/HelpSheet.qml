@@ -83,6 +83,7 @@ Item {
                 { label: "New window", keys: ["Ctrl", "N"] },
                 { label: "Sessions & restore", keys: ["Ctrl", "⇧", "S"] },
                 { label: "Pin to Favorites", keys: ["Ctrl", "⇧", "T"] },
+                { label: "Lock Vault", keys: ["Ctrl", "⇧", "L"] },
                 { label: "Open terminal here", keys: ["Ctrl", "Alt", "T"] }
             ]
         },

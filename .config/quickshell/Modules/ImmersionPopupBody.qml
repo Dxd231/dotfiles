@@ -89,18 +89,34 @@ ColumnLayout {
     readonly property var rec: Immersion.currentRec
     readonly property var resumeItem: (Immersion.unfinishedRotation || []).length > 0 ? Immersion.unfinishedRotation[0] : null
 
+    // the newest day that reached the goal: the only one the heatmap draws as a spinning star (as in Anki and Hydration)
+    readonly property string lastGoalDay: {
+        void Immersion.todayMinutes;
+        void Immersion.rhythmMode;
+        void Immersion.goal;
+        void DayMarks.marks;
+        const keys = Object.keys(Immersion.days || {});
+        if (keys.indexOf(Immersion.todayKey) < 0)
+            keys.push(Immersion.todayKey);
+        let best = "";
+        for (const k of keys)
+            if (k > best && Immersion.rhythmLevelOf(Immersion.dayMinutes(k), k) >= 4)
+                best = k;
+        return best;
+    }
     readonly property var dayInfo: {
         void Immersion.days;
         void Immersion.todayMinutes;
         void Immersion.rhythmMode;
         void Immersion.goal;
+        const goalDay = lastGoalDay;
         return key => {
             const mins = Immersion.dayMinutes(key);
             const lvl = Immersion.rhythmLevelOf(mins, key);
             return {
                 level: lvl,
                 label: mins > 0 ? Immersion.fmt(mins) : "No immersion",
-                star: lvl >= 4
+                star: key === goalDay
             };
         };
     }
@@ -142,6 +158,160 @@ ColumnLayout {
             out.push(s);
         }
         return out;
+    }
+
+    // ---- header: icon badge + title + Today | Stats connected switcher ----
+    RowLayout {
+        Layout.fillWidth: true
+        spacing: 10
+
+        ShapeBadge {
+            width: 36
+            height: 36
+            shapeRest: "cookie9"
+            shapeActive: "star4"
+            active: root.inRhythm || root.isOverdrive
+            spinning: false
+            color: root.isOverdrive
+                ? Colors.tertiary_container
+                : root.inRhythm ? Colors.secondary_container : Colors.primary_container
+
+            Icon {
+                anchors.centerIn: parent
+                size: 18
+                name: Immersion.kavitaNow ? "menu_book" : "live_tv"
+                color: root.isOverdrive
+                    ? Colors.on_tertiary_container
+                    : root.inRhythm ? Colors.on_secondary_container : Colors.on_primary_container
+            }
+        }
+
+        ColumnLayout {
+            Layout.fillWidth: true
+            Layout.minimumWidth: 0
+            spacing: 0
+
+            StyledText {
+                Layout.fillWidth: true
+                role: "titleMedium"
+                emphasized: true
+                color: Colors.on_surface
+                text: "Immersion"
+            }
+            StyledText {
+                Layout.fillWidth: true
+                role: "labelMedium"
+                color: root.isLive ? Colors.tertiary : Colors.on_surface_variant
+                text: root.isLive
+                    ? ("Live · " + Immersion.fmt(Immersion.todayMinutes))
+                    : (Immersion.fmt(root.weekMinutes) + " · " + root.weekActiveDays + "/7d")
+            }
+        }
+
+        // M3E connected 2-segment page switcher (100 Hz spring corners + ButtonGroup press physics)
+        ButtonGroup {
+            spacing: 2
+            expandedRatio: 0.08
+            minCompressRatio: 0.90
+
+            Clickable {
+                id: immTodayTab
+                checkable: true
+                checked: root.page === "home"
+                implicitHeight: 34
+                implicitWidth: immTodayTabRow.implicitWidth + 18
+                color: checked ? Colors.secondary_container : Colors.surface_container_high
+                contentColor: checked ? Colors.on_secondary_container : Colors.on_surface_variant
+                SpringValue {
+                    id: immTodayOuter
+                    target: immTodayTab.pressed ? Motion.shapeSmall : 17
+                    stiffness: 800; ratio: 0.6; epsilon: 0.05
+                    instant: !root.isOpen
+                }
+                SpringValue {
+                    id: immTodayInner
+                    target: immTodayTab.pressed ? Motion.shapeExtraSmall : (immTodayTab.checked ? 17 : Motion.shapeSmall)
+                    stiffness: 800; ratio: 0.6; epsilon: 0.05
+                    instant: !root.isOpen
+                }
+                topLeftRadius: immTodayOuter.value
+                bottomLeftRadius: immTodayOuter.value
+                topRightRadius: immTodayInner.value
+                bottomRightRadius: immTodayInner.value
+                onClicked: {
+                    UiCues.play("tap");
+                    root.page = "home";
+                }
+
+                Row {
+                    id: immTodayTabRow
+                    anchors.centerIn: parent
+                    spacing: 5
+                    Icon {
+                        anchors.verticalCenter: parent.verticalCenter
+                        size: 15
+                        name: "home"
+                        color: immTodayTab.contentColor
+                    }
+                    StyledText {
+                        anchors.verticalCenter: parent.verticalCenter
+                        role: "labelLarge"
+                        emphasized: true
+                        color: immTodayTab.contentColor
+                        text: "Home"
+                    }
+                }
+            }
+
+            Clickable {
+                id: immStatsTab
+                checkable: true
+                checked: root.page === "stats"
+                implicitHeight: 34
+                implicitWidth: immStatsTabRow.implicitWidth + 18
+                color: checked ? Colors.secondary_container : Colors.surface_container_high
+                contentColor: checked ? Colors.on_secondary_container : Colors.on_surface_variant
+                SpringValue {
+                    id: immStatsInner
+                    target: immStatsTab.pressed ? Motion.shapeExtraSmall : (immStatsTab.checked ? 17 : Motion.shapeSmall)
+                    stiffness: 800; ratio: 0.6; epsilon: 0.05
+                    instant: !root.isOpen
+                }
+                SpringValue {
+                    id: immStatsOuter
+                    target: immStatsTab.pressed ? Motion.shapeSmall : 17
+                    stiffness: 800; ratio: 0.6; epsilon: 0.05
+                    instant: !root.isOpen
+                }
+                topLeftRadius: immStatsInner.value
+                bottomLeftRadius: immStatsInner.value
+                topRightRadius: immStatsOuter.value
+                bottomRightRadius: immStatsOuter.value
+                onClicked: {
+                    UiCues.play("tap");
+                    root.page = "stats";
+                }
+
+                Row {
+                    id: immStatsTabRow
+                    anchors.centerIn: parent
+                    spacing: 5
+                    Icon {
+                        anchors.verticalCenter: parent.verticalCenter
+                        size: 15
+                        name: "trending_up"
+                        color: immStatsTab.contentColor
+                    }
+                    StyledText {
+                        anchors.verticalCenter: parent.verticalCenter
+                        role: "labelLarge"
+                        emphasized: true
+                        color: immStatsTab.contentColor
+                        text: "Stats"
+                    }
+                }
+            }
+        }
     }
 
     // ==== SHARED-AXIS PAGE DECK (Home <-> Stats) ====
@@ -268,12 +438,6 @@ ColumnLayout {
                             active: root.isLive || root.inRhythm
                             color: root.heroPillFg
                             text: root.eyebrowText
-                        }
-                        Icon {
-                            anchors.verticalCenter: parent.verticalCenter
-                            size: 14
-                            name: "chevron_right"
-                            color: Qt.alpha(root.heroPillFg, 0.82)
                         }
                     }
                 }
@@ -972,7 +1136,7 @@ ColumnLayout {
             Rectangle {
                 id: recCard
                 Layout.fillWidth: true
-                implicitHeight: Math.max(102, recRow.implicitHeight + 20)
+                implicitHeight: Math.max(116, recRow.implicitHeight + 20)
                 radius: recCorner.value
                 color: Colors.surface_container_highest
                 Behavior on color { ColorFade {} }
@@ -1035,8 +1199,8 @@ ColumnLayout {
 
                     // Poster thumbnail with spring zoom on card hover
                     ClippingRectangle {
-                        Layout.preferredWidth: 58
-                        Layout.preferredHeight: 82
+                        Layout.preferredWidth: 66
+                        Layout.preferredHeight: 96
                         Layout.alignment: Qt.AlignVCenter
                         radius: Motion.shapeMedium
                         color: Colors.primary_container
@@ -1084,91 +1248,104 @@ ColumnLayout {
                     ColumnLayout {
                         Layout.fillWidth: true
                         Layout.alignment: Qt.AlignVCenter
-                        spacing: 4
+                        spacing: 3
 
+                        // Editorial metadata eyebrow (never overflows)
                         RowLayout {
                             Layout.fillWidth: true
-                            spacing: 6
+                            spacing: 5
 
-                            // Solid "For you" pill
-                            Rectangle {
-                                implicitHeight: 22
-                                implicitWidth: forYouRow.implicitWidth + 14
-                                radius: height / 2
-                                color: Colors.primary_container
-
-                                Row {
-                                    id: forYouRow
-                                    anchors.centerIn: parent
-                                    spacing: 4
-                                    Icon {
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        size: 12
-                                        name: "auto_awesome"
-                                        color: Colors.on_primary_container
-                                    }
-                                    StyledText {
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        role: "labelSmall"
-                                        emphasized: true
-                                        preset: "badge"
-                                        color: Colors.on_primary_container
-                                        text: "For you"
-                                    }
-                                }
+                            Icon {
+                                Layout.alignment: Qt.AlignVCenter
+                                size: 13
+                                name: "auto_awesome"
+                                color: Colors.primary
+                            }
+                            StyledText {
+                                Layout.alignment: Qt.AlignVCenter
+                                role: "labelSmall"
+                                emphasized: true
+                                color: Colors.primary
+                                text: "For you"
                             }
 
-                            // Solid AniList score pill
-                            Rectangle {
+                            StyledText {
                                 visible: !!(root.rec && root.rec.score > 0)
-                                implicitHeight: 22
-                                implicitWidth: scoreRow.implicitWidth + 12
-                                radius: height / 2
-                                color: Colors.tertiary_container
-
-                                Row {
-                                    id: scoreRow
-                                    anchors.centerIn: parent
-                                    spacing: 3
-                                    Icon {
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        size: 12
-                                        name: "star"
-                                        color: Colors.on_tertiary_container
-                                    }
-                                    StyledText {
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        role: "labelSmall"
-                                        emphasized: true
-                                        preset: "badge"
-                                        color: Colors.on_tertiary_container
-                                        text: root.rec && root.rec.score ? (root.rec.score + "%") : ""
-                                    }
-                                }
+                                Layout.alignment: Qt.AlignVCenter
+                                role: "labelSmall"
+                                color: Colors.on_surface_variant
+                                text: "·"
+                            }
+                            Icon {
+                                visible: !!(root.rec && root.rec.score > 0)
+                                Layout.alignment: Qt.AlignVCenter
+                                size: 12
+                                name: "star"
+                                filled: true
+                                color: Colors.tertiary
+                            }
+                            StyledText {
+                                visible: !!(root.rec && root.rec.score > 0)
+                                Layout.alignment: Qt.AlignVCenter
+                                role: "labelSmall"
+                                emphasized: true
+                                color: Colors.tertiary
+                                text: root.rec && root.rec.score ? (root.rec.score + "%") : ""
                             }
 
-                            // Quiet Planning indicator when on user's AniList Planning list
-                            Row {
+                            StyledText {
                                 visible: !!(root.rec && root.rec.planning)
                                 Layout.alignment: Qt.AlignVCenter
-                                spacing: 3
-                                Icon {
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    size: 13
-                                    name: "bookmark"
-                                    filled: true
-                                    color: Colors.secondary
-                                }
-                                StyledText {
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    role: "labelSmall"
-                                    emphasized: true
-                                    color: Colors.secondary
-                                    text: "Planning"
-                                }
+                                role: "labelSmall"
+                                color: Colors.on_surface_variant
+                                text: "·"
+                            }
+                            Icon {
+                                visible: !!(root.rec && root.rec.planning)
+                                Layout.alignment: Qt.AlignVCenter
+                                size: 12
+                                name: "bookmark"
+                                filled: true
+                                color: Colors.secondary
+                            }
+                            StyledText {
+                                visible: !!(root.rec && root.rec.planning)
+                                Layout.alignment: Qt.AlignVCenter
+                                role: "labelSmall"
+                                emphasized: true
+                                color: Colors.secondary
+                                text: "Planning"
                             }
 
                             Item { Layout.fillWidth: true }
+                        }
+
+                        SwapText {
+                            Layout.fillWidth: true
+                            role: "titleSmall"
+                            emphasized: true
+                            jp: true
+                            maximumLineCount: 1
+                            elide: Text.ElideRight
+                            color: Colors.on_surface
+                            value: root.rec ? (root.rec.title || root.rec.romaji || "") : ""
+                        }
+
+                        SwapText {
+                            Layout.fillWidth: true
+                            role: "bodySmall"
+                            jp: true
+                            maximumLineCount: 2
+                            wrapMode: Text.Wrap
+                            elide: Text.ElideRight
+                            color: Colors.on_surface_variant
+                            value: root.rec ? (root.rec.reason || "") : ""
+                        }
+
+                        // Dedicated M3E ButtonGroup for card actions
+                        ButtonGroup {
+                            Layout.topMargin: 4
+                            spacing: 6
 
                             IconButton {
                                 size: "xs"
@@ -1183,6 +1360,19 @@ ColumnLayout {
                                         AnimeRecs.toggleFavorite("al:" + root.rec.id);
                                 }
                                 Tooltip { text: recCard.recHearted ? "Remove favorite" : "Favorite" }
+                            }
+
+                            IconButton {
+                                size: "xs"
+                                style: "tonal"
+                                icon: "visibility"
+                                iconSize: 16
+                                onClicked: {
+                                    UiCues.play("dismiss");
+                                    if (root.rec && root.rec.id)
+                                        Immersion.markRecWatched(root.rec.id);
+                                }
+                                Tooltip { text: AniList.connected ? "Watched · AniList" : "Watched" }
                             }
 
                             IconButton {
@@ -1210,28 +1400,6 @@ ColumnLayout {
                                 Tooltip { text: "Not my vibe" }
                             }
                         }
-
-                        SwapText {
-                            Layout.fillWidth: true
-                            role: "titleSmall"
-                            emphasized: true
-                            jp: true
-                            maximumLineCount: 1
-                            elide: Text.ElideRight
-                            color: Colors.on_surface
-                            value: root.rec ? (root.rec.title || root.rec.romaji || "") : ""
-                        }
-
-                        SwapText {
-                            Layout.fillWidth: true
-                            role: "bodySmall"
-                            jp: true
-                            maximumLineCount: 2
-                            wrapMode: Text.Wrap
-                            elide: Text.ElideRight
-                            color: Colors.on_surface_variant
-                            value: root.rec ? (root.rec.reason || "") : ""
-                        }
                     }
                 }
             }
@@ -1239,7 +1407,7 @@ ColumnLayout {
     }
     } // end homePage
 
-    // ==== STATS PAGE (opened by clicking the Hero Rhythm Card or Weekly Pulse tiles) ====
+    // ==== STATS PAGE (opened via Stats tab or Hero/Weekly tiles) ====
     ColumnLayout {
         id: statsPage
         width: pageDeck.width
@@ -1249,54 +1417,6 @@ ColumnLayout {
         visible: pageSlide.value > 0.01
         enabled: root.page === "stats"
         spacing: 10
-
-        // Stats page header with back button
-        RowLayout {
-            Layout.fillWidth: true
-            spacing: 8
-
-            IconButton {
-                size: "xs"
-                style: "tonal"
-                icon: "arrow_back"
-                iconSize: 18
-                onClicked: {
-                    UiCues.play("tap");
-                    root.page = "home";
-                }
-                Tooltip {
-                    text: "Back to overview"
-                    below: true
-                }
-            }
-
-            StyledText {
-                role: "titleMedium"
-                emphasized: true
-                preset: "editorial"
-                color: Colors.on_surface
-                text: "Activity & history"
-            }
-
-            Item { Layout.fillWidth: true }
-
-            Rectangle {
-                implicitHeight: 24
-                implicitWidth: statsWeekTxt.implicitWidth + 14
-                radius: height / 2
-                color: Colors.tertiary_container
-
-                StyledText {
-                    id: statsWeekTxt
-                    anchors.centerIn: parent
-                    role: "labelSmall"
-                    emphasized: true
-                    preset: "badge"
-                    color: Colors.on_tertiary_container
-                    text: Immersion.fmt(root.weekMinutes) + " · " + root.weekActiveDays + "/7d"
-                }
-            }
-        }
 
     // ---- 5a. Activity Heatmap ----
     Rectangle {

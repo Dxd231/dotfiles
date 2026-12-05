@@ -221,6 +221,20 @@ check("a DROPPED low score stays negative", any(s["id"] == 60 and s["w"] < 0 for
 p31 = next((it for it in r3["items"] if it["id"] == 31), None)
 check("a Planning entry stays a candidate, flagged", p31 is not None and p31["planning"] is True, p31)
 
+# marked watched from a suggestion (yuru camp 30, keion!! 40): AniList now lists them COMPLETED
+ws = dict(SEEDS, watched=[30, 40])
+wv = json.loads(json.dumps(viewer))
+wv["list"]["30"] = ["COMPLETED", 0, 12, NOW, 0]
+wv["list"]["40"] = ["COMPLETED", 0, 12, NOW, 0]
+rw = ar.rank(ws, wv, POOLS, MEDIA, NOW)
+wids = [it["id"] for it in rw["items"]]
+check("a show marked watched is not suggested", 30 not in wids, wids)
+check("nor its franchise (keion!! marked hides keion!)", 41 not in wids, wids)
+check("a show marked watched is no seed, though AniList lists it COMPLETED",
+      not any({30, 40} & set(s.get("ids") or [s["id"]]) for s in rw["seeds"]), rw["seeds"])
+check("marking watched works before AniList knows (local list only)",
+      not {30, 41} & {it["id"] for it in ar.rank(ws, None, POOLS, MEDIA, NOW)["items"]})
+
 # weigh() edges
 g = {"minutes": 0, "days": 0, "rewatched": 0, "finished": False, "last": 0, "heart": False, "alfav": False,
      "scores": [], "dropped": True, "started": False, "frac": 1.0}

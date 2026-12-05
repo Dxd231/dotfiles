@@ -137,9 +137,11 @@ ColumnLayout {
             }
         }
 
-        // M3E connected 2-segment page switcher
-        Row {
+        // M3E connected 2-segment page switcher (100 Hz spring corners + ButtonGroup press physics)
+        ButtonGroup {
             spacing: 2
+            expandedRatio: 0.08
+            minCompressRatio: 0.90
 
             Clickable {
                 id: todayTab
@@ -149,11 +151,22 @@ ColumnLayout {
                 implicitWidth: todayTabRow.implicitWidth + 18
                 color: checked ? Colors.secondary_container : Colors.surface_container_high
                 contentColor: checked ? Colors.on_secondary_container : Colors.on_surface_variant
-                topLeftRadius: 17
-                bottomLeftRadius: 17
-                topRightRadius: checked ? 17 : Motion.shapeSmall
-                bottomRightRadius: checked ? 17 : Motion.shapeSmall
-                pressedRadius: Motion.shapeSmall
+                SpringValue {
+                    id: todayTabOuter
+                    target: todayTab.pressed ? Motion.shapeSmall : 17
+                    stiffness: 800; ratio: 0.6; epsilon: 0.05
+                    instant: !body.isOpen
+                }
+                SpringValue {
+                    id: todayTabInner
+                    target: todayTab.pressed ? Motion.shapeExtraSmall : (todayTab.checked ? 17 : Motion.shapeSmall)
+                    stiffness: 800; ratio: 0.6; epsilon: 0.05
+                    instant: !body.isOpen
+                }
+                topLeftRadius: todayTabOuter.value
+                bottomLeftRadius: todayTabOuter.value
+                topRightRadius: todayTabInner.value
+                bottomRightRadius: todayTabInner.value
                 onClicked: {
                     UiCues.play("tap");
                     body.page = "today";
@@ -187,11 +200,22 @@ ColumnLayout {
                 implicitWidth: statsTabRow.implicitWidth + 18
                 color: checked ? Colors.secondary_container : Colors.surface_container_high
                 contentColor: checked ? Colors.on_secondary_container : Colors.on_surface_variant
-                topLeftRadius: checked ? 17 : Motion.shapeSmall
-                bottomLeftRadius: checked ? 17 : Motion.shapeSmall
-                topRightRadius: 17
-                bottomRightRadius: 17
-                pressedRadius: Motion.shapeSmall
+                SpringValue {
+                    id: statsTabInner
+                    target: statsTab.pressed ? Motion.shapeExtraSmall : (statsTab.checked ? 17 : Motion.shapeSmall)
+                    stiffness: 800; ratio: 0.6; epsilon: 0.05
+                    instant: !body.isOpen
+                }
+                SpringValue {
+                    id: statsTabOuter
+                    target: statsTab.pressed ? Motion.shapeSmall : 17
+                    stiffness: 800; ratio: 0.6; epsilon: 0.05
+                    instant: !body.isOpen
+                }
+                topLeftRadius: statsTabInner.value
+                bottomLeftRadius: statsTabInner.value
+                topRightRadius: statsTabOuter.value
+                bottomRightRadius: statsTabOuter.value
                 onClicked: {
                     UiCues.play("tap");
                     body.page = "stats";

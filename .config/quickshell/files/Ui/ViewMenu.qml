@@ -14,8 +14,10 @@ Item {
     property bool up: false
     // centre the card on anchorPoint.x instead of ending there
     property bool centered: false
+    property bool inVault: false
     signal closed()
     signal helpRequested()
+    signal vaultIdleSelected(string value)
 
     visible: card.opacity > 0.01
 
@@ -106,6 +108,32 @@ Item {
                     text: "Folders first"
                     selected: Places.prefs.foldersFirst
                     onClicked: Places.set("foldersFirst", !Places.prefs.foldersFirst)
+                }
+            }
+            MenuGroup {
+                readonly property bool showVault: menu.inVault && Vault.state !== "missing" && Vault.state !== "none"
+                visible: showVault
+                width: col.width
+                position: "middle"
+                Repeater {
+                    model: [
+                        { value: "5m", label: "Auto-lock: 5 min" },
+                        { value: "15m", label: "Auto-lock: 15 min" },
+                        { value: "1h", label: "Auto-lock: 1 hour" },
+                        { value: "", label: "Auto-lock: Never" }
+                    ]
+                    delegate: MenuItem {
+                        required property var modelData
+                        required property int index
+                        x: 4
+                        width: parent.width - 8
+                        grouped: true
+                        position: index === 0 ? "first" : index === 3 ? "last" : "middle"
+                        icon: index === 0 ? "timer" : ""
+                        text: modelData.label
+                        selected: Vault.idle === modelData.value
+                        onClicked: menu.vaultIdleSelected(modelData.value)
+                    }
                 }
             }
             MenuGroup {

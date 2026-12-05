@@ -42,6 +42,8 @@ Singleton {
     property string rhythmMode: "adaptive"
     // AniList IDs the user marked "Not my vibe"
     property var dismissedRecs: []
+    // suggestions you marked watched (AniList ids): hidden with their franchise, and COMPLETED on AniList
+    property var watchedRecs: []
     property int recIndex: 0
     property var entries: []
     // seriesKey -> true / false, beating the language rule
@@ -233,7 +235,8 @@ Singleton {
     readonly property string rhythmTier: insights ? insights.tier : "resting"
     readonly property var tasteProfile: Insights.buildTasteProfile(seriesList, AniList.details, (k, s) => AniList.entryFor(k, s), nowSec)
     // the shell's own anime suggestions (Services/AnimeRecs.qml, scripts/anime_recs.py), minus the skipped ones
-    readonly property var rankedRecs: AnimeRecs.items.filter(r => r && dismissedRecs.indexOf(Number(r.id)) < 0)
+    readonly property var rankedRecs: AnimeRecs.items.filter(r => r && dismissedRecs.indexOf(Number(r.id)) < 0
+                                                             && watchedRecs.indexOf(Number(r.id)) < 0)
     readonly property var currentRec: rankedRecs.length > 0 ? rankedRecs[Math.abs(recIndex) % rankedRecs.length] : null
 
     function rhythmLevelOf(minutes, key) {
@@ -925,6 +928,7 @@ Singleton {
         adapter.pane = pane;
         adapter.rhythmMode = rhythmMode;
         adapter.dismissedRecs = dismissedRecs;
+        adapter.watchedRecs = watchedRecs;
         store.writeAdapter();
     }
     function setRhythmMode(mode) {
@@ -951,6 +955,17 @@ Singleton {
         _undo = { type: "dismissRec", id: sid };
         _save();
         imm.undoable("Skipped recommendation");
+    }
+    // you've seen it: hide it (and its franchise, at the next rank) and mark it COMPLETED on AniList
+    function markRecWatched(id) {
+        const sid = Number(id);
+        if (!Number.isInteger(sid) || sid <= 0 || watchedRecs.indexOf(sid) >= 0)
+            return;
+        watchedRecs = watchedRecs.concat([sid]);
+        _undo = { type: "watchedRec", id: sid };
+        _save();
+        AniList.markWatched(sid);
+        imm.undoable("Marked as watched");
     }
     function resetDismissedRecs() {
         dismissedRecs = [];
@@ -1036,6 +1051,9 @@ Singleton {
                 pins = [u.key].concat(pins);
         } else if (u.type === "dismissRec") {
             dismissedRecs = dismissedRecs.filter(x => Number(x) !== Number(u.id));
+        } else if (u.type === "watchedRec") {
+            watchedRecs = watchedRecs.filter(x => Number(x) !== Number(u.id));
+            AniList.unmarkWatched(u.id);
         }
         _save();
         rebuild();
@@ -1298,6 +1316,7 @@ Singleton {
             imm.pane = adapter.pane || "";
             imm.rhythmMode = (adapter.rhythmMode === "gentle" || adapter.rhythmMode === "fixed") ? adapter.rhythmMode : "adaptive";
             imm.dismissedRecs = Array.isArray(adapter.dismissedRecs) ? adapter.dismissedRecs : [];
+            imm.watchedRecs = Array.isArray(adapter.watchedRecs) ? adapter.watchedRecs.map(Number) : [];
             imm.rebuild();
         }
 
@@ -1313,6 +1332,7 @@ Singleton {
             property string pane: ""
             property string rhythmMode: "adaptive"
             property var dismissedRecs: []
+            property var watchedRecs: []
         }
     }
 }

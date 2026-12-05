@@ -42,6 +42,26 @@ fn cache_root() -> PathBuf {
         .join("thumbnails")
 }
 
+/// forget every cached thumbnail (and failure marker) of `path` in the shared cache: every size other apps
+/// write and every fail folder (vault.rs, when files move into the Vault)
+pub fn purge(path: &Path) {
+    let root = cache_root();
+    let name = hash_name(&uri(path));
+    for size in ["normal", "large", "x-large", "xx-large"] {
+        let _ = std::fs::remove_file(root.join(size).join(&name));
+    }
+    if let Ok(rd) = std::fs::read_dir(root.join("fail")) {
+        for d in rd.flatten() {
+            let _ = std::fs::remove_file(d.path().join(&name));
+        }
+    }
+}
+
+/// the shared cache, or RAM for the Vault's files (vault.rs)
+pub(crate) fn root_for(path: &Path) -> PathBuf {
+    if crate::vault::inside(path) { crate::vault::thumb_root() } else { cache_root() }
+}
+
 /// file:// URI the way GLib's g_filename_to_uri writes it (the hash must match other apps')
 pub fn uri(path: &Path) -> String {
     use std::os::unix::ffi::OsStrExt;
@@ -56,7 +76,7 @@ pub fn uri(path: &Path) -> String {
     s
 }
 
-fn hash_name(uri: &str) -> String {
+pub(crate) fn hash_name(uri: &str) -> String {
     format!("{:x}.png", md5::compute(uri.as_bytes()))
 }
 
@@ -397,7 +417,7 @@ impl Thumbs {
         self.set_gen(g);
         let mt = mtime(&path).ok_or("no such file")?;
         let name = hash_name(&uri(&path));
-        let root = cache_root();
+        let root = root_for(&path);
         // a bigger one than asked for will do
         let sizes: &[&str] = if size_arg(&req) == "x-large" { &["x-large"] } else { &["large", "x-large"] };
         for size in sizes {
@@ -419,7 +439,7 @@ fn make(path: &Path, size: &str, cover: bool) -> Result<String, String> {
     let mt = mtime(path).ok_or("no such file")?;
     let u = uri(path);
     let name = hash_name(&u);
-    let root = cache_root();
+    let root = root_for(path);
     let dest = root.join(size).join(&name);
     if fresh_for(&dest, mt, path) {
         return Ok(dest.to_string_lossy().into_owned());

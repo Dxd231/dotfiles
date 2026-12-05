@@ -132,6 +132,21 @@ Singleton {
     function cover(path) {
         return path ? "file://" + path + "?r=" + covRev : "";
     }
+    function markFinished(volId, pages) {
+        const last = Math.max(0, (pages || 1) - 1);
+        request({ op: "progress", vol: volId, page: last, finished: true }, () => refreshLibrary());
+    }
+    function resetProgress(volId) {
+        if (reader && reader.vol && reader.vol.vol === volId) {
+            reader.furthest = 0;
+            reader.page = 0;
+        }
+        request({ op: "progress", vol: volId, page: 0, reset: true }, () => refreshLibrary());
+    }
+    function openFolder(path) {
+        if (path)
+            Paths.showInFiles(path);
+    }
 
     function request(req, done) {
         req.id = ++_seq;

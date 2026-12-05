@@ -72,7 +72,7 @@ fn library(st: &State) -> Result<Value, String> {
         let started: bool = r.get(15).unwrap();
         let cover = thumbs::thumb_path(st, &v, 0, COVER_W);
         let vj = json!({
-            "id": v.id, "number": v.number, "title": v.title, "name": v.name, "pages": v.pages, "kind": v.kind,
+            "id": v.id, "number": v.number, "title": v.title, "name": v.name, "pages": v.pages, "kind": v.kind, "path": v.path,
             "page": r.get::<_, Option<i64>>(11).unwrap().unwrap_or(0), "max": r.get::<_, Option<i64>>(12).unwrap().unwrap_or(0),
             "finished": r.get::<_, Option<i64>>(13).unwrap().unwrap_or(0) != 0, "updated": r.get::<_, Option<f64>>(14).unwrap().unwrap_or(0.0),
             "started": started, "cover": path_json(&cover), "ocr": r.get::<_, i64>(16).unwrap(), "bookmarks": r.get::<_, i64>(17).unwrap(),

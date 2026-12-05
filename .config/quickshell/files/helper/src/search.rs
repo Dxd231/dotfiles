@@ -64,6 +64,9 @@ pub fn walk(root: &Path, o: &Opts, live: &dyn Fn() -> bool, emit: &mut dyn FnMut
     let mut batch: Vec<Value> = Vec::new();
     let mut last = Instant::now();
     let mut capped = false;
+    // a walk from outside never enters the Vault (one started inside it stays there)
+    let vault = crate::vault::mount_dir();
+    let skip_vault = !root.starts_with(&vault);
     'walk: while let Some(dir) = queue.pop_front() {
         if !live() {
             return (scanned, false);
@@ -81,7 +84,7 @@ pub fn walk(root: &Path, o: &Opts, live: &dyn Fn() -> bool, emit: &mut dyn FnMut
             if ft.is_dir() {
                 // never walk into the kernel's or the runtime's virtual trees
                 let p = path.to_string_lossy();
-                if !(p == "/proc" || p == "/sys" || p == "/dev" || p == "/run") {
+                if !(p == "/proc" || p == "/sys" || p == "/dev" || p == "/run" || (skip_vault && path == vault)) {
                     queue.push_back(path.clone());
                 }
             }

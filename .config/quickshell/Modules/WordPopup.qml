@@ -24,6 +24,8 @@ Item {
     property bool below: false
     // the most the glossary may take before it scrolls
     property real maxBodyH: 360
+    // optional cap on total card height so expanding never hits the screen edge and shifts away from the mouse
+    property real maxCardH: 0
     readonly property alias hovered: hover.hovered
     signal pinToggled()
     signal picked(string status)
@@ -67,15 +69,17 @@ Item {
     readonly property var sections: def ? def.sections : []
     readonly property var shownSections: allDicts ? sections : sections.slice(0, 2)
 
-    // ---- kanji & mining sub-pages: a click slides the card horizontally to a dedicated page ----
+    // ---- kanji, mining & meanings sub-pages: a click slides the card horizontally to a dedicated page ----
     property string kanjiChar: ""
     readonly property bool inKanji: kanjiChar !== ""
     property bool inMine: false
+    property bool inAlts: false
     readonly property string mineState: tok ? (Lexicon.mineState[tok.term] || "") : ""
     readonly property bool mineBusy: mineState === "adding" || mineState === "finishing"
     readonly property int mineLines: tok ? (Lexicon.mineLines[tok.term] || 1) : 1
     readonly property bool isManga: ctx !== null && ctx !== undefined && ctx.kind === "manga"
     signal kanjiOpened()
+    signal altsOpened()
     // 0 = the word page, 1 = the kanji page (100 Hz SpringValue)
     SpringValue {
         id: ktSpring
@@ -94,17 +98,34 @@ Item {
         epsilon: 0.002
     }
     readonly property real mt: mtSpring.value
-    readonly property real subT: Math.max(kt, mt)
+    // 0 = the word page, 1 = the meanings sub-page (100 Hz SpringValue)
+    SpringValue {
+        id: atSpring
+        target: pop.inAlts ? 1 : 0
+        stiffness: 480
+        ratio: 0.9
+        epsilon: 0.002
+    }
+    readonly property real at: atSpring.value
+    readonly property real subT: Math.max(kt, mt, at)
     function openKanji(ch) {
         inMine = false;
+        inAlts = false;
         kanjiChar = ch;
         kanjiOpened();
     }
     function openMine() {
         kanjiChar = "";
+        inAlts = false;
         grow = true;
         growOff.restart();
         inMine = true;
+    }
+    function openAlts() {
+        kanjiChar = "";
+        inMine = false;
+        inAlts = true;
+        altsOpened();
     }
 
     property bool settled: false
@@ -123,8 +144,9 @@ Item {
     }
     // until it has settled the card lays out at once: sections snap open instead of easing, so it never grows after it shows
     readonly property bool still: !settled
-    // the card keeps the word page's height (or grows for the mine page if taller): the kanji page fills it and scrolls
-    readonly property real cardH: pop.inMine ? Math.max(pageCol.implicitHeight, minePageCol.implicitHeight) : pageCol.implicitHeight
+    // the card keeps the word page's height (or grows for the mine page if taller): the kanji & meanings pages fill it and scroll
+    readonly property real _rawCardH: pop.inMine ? Math.max(pageCol.implicitHeight, minePageCol.implicitHeight) : pageCol.implicitHeight
+    readonly property real cardH: pop.maxCardH > 0 ? Math.min(_rawCardH, pop.maxCardH) : _rawCardH
     // the card is sized for its content before it shows and does not animate afterwards, except when the
     // user expands the glossary or a section opens
     property bool grow: false
@@ -185,8 +207,20 @@ Item {
 
     // ---- the cut editor: the word and its neighbours letter by letter, a click on a gap toggles a cut ----
     property bool cutting: false
-    property bool choosing: false
     readonly property var alts: def && def.alts ? def.alts : []
+    readonly property bool isPicked: (tok && tok.picked === true) || (def && def.picked === true)
+    function pickAlt(t, r) {
+        inAlts = false;
+        switching = true;
+        retargetRequested(tok.s);
+        Lexicon.setPick(tok, t, r);
+    }
+    function resetAlt() {
+        inAlts = false;
+        switching = true;
+        retargetRequested(tok.s);
+        Lexicon.setPick(tok, "", "");
+    }
     property var cutLetters: []
     property var cutTokOf: []
     property var cutOrig: []
@@ -290,6 +324,7 @@ Item {
 
     onTokChanged: {
         inMine = false;
+        inAlts = false;
         Qt.callLater(loadSpan);
         cutting = false;
         kanjiChar = "";
@@ -301,7 +336,6 @@ Item {
             load(true);
             return;
         }
-        choosing = false;
         settled = false;
         settleTimer.restart();
         settleCap.restart();
@@ -333,6 +367,7 @@ Item {
             stage = 3;
             _fresh = false;
             inMine = false;
+            inAlts = false;
         }
     }
     Timer {
@@ -832,69 +867,63 @@ Item {
                         }
                     }
 
-                    // ---- alternate dictionary entries toggle (only shown when multiple entries exist) ----
+                    // ---- alternate dictionary entries button: opens the Meanings sliding sub-page ----
                     Collapse {
+                        id: altSection
                         frameSpring: true
                         animate: !pop.still
                         open: !pop.cutting && !pop.lookupOnly && pop.phase === "ready" && pop.alts.length > 1
                         Layout.fillWidth: true
-                        Button {
-                            style: pop.choosing ? "filled" : "tonal"
-                            size: "xs"
-                            icon: "translate"
-                            text: pop.alts.length + " meanings"
-                            onClicked: pop.choosing = !pop.choosing
-                        }
-                    }
+                        RowLayout {
+                            width: parent.width
+                            spacing: 6
 
-                    // ---- other dictionary entries for the same spelling ----
-                    ColumnLayout {
-                        id: altList
-
-                        readonly property bool open: !pop.cutting && pop.choosing && pop.alts.length > 1
-                        SpringValue {
-                            id: altReveal
-                            target: altList.open ? 1 : 0
-                            instant: pop.still
-                            stiffness: 460
-                            ratio: 0.9
-                            epsilon: 0.002
-                        }
-                        readonly property real reveal: altReveal.value
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: implicitHeight * Math.max(0, reveal)
-                        Layout.topMargin: -10 * (1 - Math.min(1, Math.max(0, reveal)))
-                        visible: open || reveal > 0.01
-                        opacity: Math.min(1, Math.max(0, reveal))
-                        clip: true
-                        spacing: 4
-                        Repeater {
-                            model: pop.alts
-                            Button {
-                                id: alt
-
-                                required property var modelData
-                                readonly property bool current: modelData.term === pop.term && modelData.reading === pop.reading
+                            Clickable {
+                                id: altsBtn
                                 Layout.fillWidth: true
-                                style: current ? "tonal" : "text"
-                                size: "xs"
-                                text: modelData.term + (modelData.reading !== modelData.term ? "  " + modelData.reading : "") + (modelData.chain.length > 0 ? "  ·  " + modelData.chain.join(" ← ") : "")
-                                onClicked: {
-                                    pop.switching = true;
-                                    pop.retargetRequested(pop.tok.s);
-                                    Lexicon.setPick(pop.tok, alt.modelData.term, alt.modelData.reading);
+                                implicitHeight: 36
+                                animate: !pop.still
+                                restRadius: Motion.shapeFull
+                                pressedRadius: Motion.shapeMedium
+                                color: Colors.secondary_container
+                                contentColor: Colors.on_secondary_container
+                                onClicked: pop.openAlts()
+
+                                RowLayout {
+                                    x: 14
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: parent.width - 28
+                                    spacing: 6
+                                    Icon {
+                                        name: "translate"
+                                        size: 16
+                                        color: altsBtn.contentColor
+                                        fadeColor: false
+                                    }
+                                    StyledText {
+                                        Layout.fillWidth: true
+                                        role: "labelMedium"
+                                        emphasized: true
+                                        color: altsBtn.contentColor
+                                        text: pop.alts.length + " meanings"
+                                    }
+                                    Icon {
+                                        name: "chevron_right"
+                                        size: 18
+                                        color: altsBtn.contentColor
+                                        fadeColor: false
+                                    }
                                 }
                             }
-                        }
-                        Button {
-                            style: "text"
-                            size: "xs"
-                            icon: "refresh"
-                            text: "Back to automatic"
-                            onClicked: {
-                                pop.switching = true;
-                                pop.retargetRequested(pop.tok.s);
-                                Lexicon.setPick(pop.tok, "", "");
+
+                            Button {
+                                visible: pop.isPicked
+                                animate: !pop.still
+                                style: "text"
+                                size: "xs"
+                                icon: "refresh"
+                                text: "Auto"
+                                onClicked: pop.resetAlt()
                             }
                         }
                     }
@@ -1092,7 +1121,10 @@ Item {
                             opacity: pop.stage >= 2 ? 1 : 0
                             Behavior on opacity { Fade {} }
                             transform: Translate { y: bodyLift.value }
-                            implicitHeight: Math.min(sectionList.implicitHeight, pop.maxBodyH)
+                            readonly property real cappedBodyH: pop.maxCardH > 0
+                                ? Math.max(120, Math.min(pop.maxBodyH, pop.maxCardH - headerBlock.implicitHeight - altSection.implicitHeight - 130))
+                                : pop.maxBodyH
+                            implicitHeight: Math.min(sectionList.implicitHeight, cappedBodyH)
 
                             Flickable {
                                 id: flick
@@ -1244,6 +1276,248 @@ Item {
             shown: pop.inKanji
             ch: pop.kanjiChar
             onCloseRequested: pop.kanjiChar = ""
+        }
+
+        // the meanings sub-page: full-card scrollable list of all dictionary entries for the same spelling
+        Item {
+            id: altsPage
+            x: 32 * (1 - Math.min(1, pop.at))
+            y: 0
+            width: card.width
+            height: card.height
+            opacity: Math.max(0, pop.at * 1.6 - 0.6)
+            visible: pop.at > 0.01
+            clip: true
+
+            Column {
+                anchors.fill: parent
+                spacing: 0
+
+                // Full-bleed editorial top header matching KanjiView and minePage
+                Rectangle {
+                    id: altsHeader
+                    width: parent.width
+                    height: altsHeaderCol.implicitHeight + 24
+                    topLeftRadius: Motion.shapeExtraLarge
+                    topRightRadius: Motion.shapeExtraLarge
+                    color: Colors.surface_container_highest
+
+                    Item {
+                        anchors.fill: parent
+                        visible: pop.watermarkGlyph !== ""
+                        layer.enabled: pop.shown && pop.inAlts && pop.watermarkGlyph !== ""
+                        layer.effect: MultiEffect {
+                            maskEnabled: true
+                            maskSource: altsWmMask
+                            maskThresholdMin: 0.5
+                            maskSpreadAtMin: 1.0
+                        }
+                        StyledText {
+                            anchors.right: parent.right
+                            anchors.bottom: parent.bottom
+                            anchors.rightMargin: -10
+                            anchors.bottomMargin: -28
+                            jp: true
+                            emphasized: true
+                            font.pixelSize: 118
+                            color: Qt.alpha(Colors.on_surface, 0.06)
+                            text: pop.watermarkGlyph
+                        }
+                    }
+                    Rectangle {
+                        id: altsWmMask
+                        anchors.fill: parent
+                        topLeftRadius: Motion.shapeExtraLarge
+                        topRightRadius: Motion.shapeExtraLarge
+                        visible: false
+                        layer.enabled: true
+                    }
+
+                    ColumnLayout {
+                        id: altsHeaderCol
+                        x: 16
+                        y: 12
+                        width: parent.width - 32
+                        spacing: 6
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 6
+                            IconButton {
+                                size: "xs"
+                                icon: "arrow_back"
+                                onClicked: pop.inAlts = false
+                                Tooltip { text: "Back to word"; below: true }
+                            }
+                            StyledText {
+                                Layout.fillWidth: true
+                                role: "labelLarge"
+                                emphasized: true
+                                color: Colors.on_surface_variant
+                                text: "Meanings"
+                            }
+                            StyledText {
+                                role: "labelMedium"
+                                color: Colors.on_surface_variant
+                                text: pop.alts.length + " entries"
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Layout.leftMargin: 4
+                            Layout.rightMargin: 4
+                            spacing: 8
+                            StyledText {
+                                jp: true
+                                role: "titleLarge"
+                                emphasized: true
+                                color: Colors.on_surface
+                                text: pop.tok ? pop.tok.s : pop.term
+                                elide: Text.ElideRight
+                                Layout.maximumWidth: altsHeaderCol.width * 0.65
+                            }
+                            StyledText {
+                                visible: pop.hasKanji && pop.reading !== ""
+                                Layout.fillWidth: true
+                                jp: true
+                                role: "bodyMedium"
+                                color: Colors.on_surface_variant
+                                elide: Text.ElideRight
+                                text: pop.reading
+                            }
+                        }
+                    }
+                }
+
+                // Scrollable segmented list of all meanings
+                Item {
+                    width: parent.width
+                    height: Math.max(0, altsPage.height - altsHeader.height)
+
+                    Flickable {
+                        id: altsFlick
+                        anchors.fill: parent
+                        contentWidth: width
+                        contentHeight: altsSubCol.implicitHeight + 28
+                        clip: true
+                        boundsBehavior: Flickable.StopAtBounds
+
+                        ColumnLayout {
+                            id: altsSubCol
+                            x: 14
+                            y: 12
+                            width: altsFlick.width - 28
+                            spacing: 10
+
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 2
+
+                                Repeater {
+                                    model: pop.alts
+                                    Clickable {
+                                        id: subAltRow
+
+                                        required property var modelData
+                                        required property int index
+                                        readonly property bool current: modelData.term === pop.term && modelData.reading === pop.reading
+                                        readonly property bool first: index === 0
+                                        readonly property bool last: index === pop.alts.length - 1
+                                        readonly property real _state: current || pressed ? Motion.shapeLarge : hovered ? Motion.shapeMedium : -1
+                                        SpringValue {
+                                            id: srTop
+                                            stiffness: 800
+                                            ratio: 0.6
+                                            epsilon: 0.05
+                                            instant: !pop.inAlts
+                                            target: subAltRow._state >= 0 ? subAltRow._state : subAltRow.first ? Motion.shapeLarge : Motion.shapeExtraSmall
+                                        }
+                                        SpringValue {
+                                            id: srBot
+                                            stiffness: 800
+                                            ratio: 0.6
+                                            epsilon: 0.05
+                                            instant: !pop.inAlts
+                                            target: subAltRow._state >= 0 ? subAltRow._state : subAltRow.last ? Motion.shapeLarge : Motion.shapeExtraSmall
+                                        }
+
+                                        Layout.fillWidth: true
+                                        implicitHeight: subAltInner.implicitHeight + 16
+                                        animate: pop.inAlts
+                                        topLeftRadius: srTop.value
+                                        topRightRadius: srTop.value
+                                        bottomLeftRadius: srBot.value
+                                        bottomRightRadius: srBot.value
+                                        color: current ? Colors.secondary_container : Colors.surface
+                                        contentColor: current ? Colors.on_secondary_container : Colors.on_surface
+                                        onClicked: pop.pickAlt(modelData.term, modelData.reading)
+
+                                        RowLayout {
+                                            id: subAltInner
+                                            x: 14
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            width: parent.width - 28
+                                            spacing: 8
+                                            Column {
+                                                Layout.fillWidth: true
+                                                StyledText {
+                                                    width: parent.width
+                                                    jp: true
+                                                    role: "bodyLarge"
+                                                    emphasized: subAltRow.current
+                                                    elide: Text.ElideRight
+                                                    color: subAltRow.contentColor
+                                                    text: subAltRow.modelData.term + (subAltRow.modelData.reading !== subAltRow.modelData.term ? "  " + subAltRow.modelData.reading : "")
+                                                }
+                                                StyledText {
+                                                    width: parent.width
+                                                    visible: subAltRow.modelData.chain && subAltRow.modelData.chain.length > 0
+                                                    jp: true
+                                                    role: "bodyMedium"
+                                                    elide: Text.ElideRight
+                                                    color: subAltRow.current ? Colors.on_secondary_container : Colors.on_surface_variant
+                                                    text: subAltRow.modelData.chain ? subAltRow.modelData.chain.join(" ← ") : ""
+                                                }
+                                            }
+                                            Icon {
+                                                visible: subAltRow.current
+                                                name: "check"
+                                                size: 18
+                                                color: Colors.on_secondary_container
+                                                fadeColor: false
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            Button {
+                                visible: pop.isPicked
+                                Layout.alignment: Qt.AlignLeft
+                                animate: pop.inAlts
+                                style: "tonal"
+                                size: "xs"
+                                icon: "refresh"
+                                text: "Back to automatic"
+                                onClicked: pop.resetAlt()
+                            }
+                        }
+                    }
+
+                    // Thin scroll thumb while scrolling the meanings list
+                    Rectangle {
+                        x: parent.width - width - 4
+                        y: altsFlick.visibleArea.yPosition * parent.height
+                        width: 4
+                        height: Math.max(16, altsFlick.visibleArea.heightRatio * parent.height)
+                        radius: Motion.shapeFull
+                        color: Colors.on_surface_variant
+                        opacity: altsFlick.moving && altsFlick.visibleArea.heightRatio < 1 ? 0.5 : 0
+                        Behavior on opacity { Fade { speed: "default" } }
+                    }
+                }
+            }
         }
 
         // the mining sub-page: dedicated full-card view for sentence span curation and Anki export

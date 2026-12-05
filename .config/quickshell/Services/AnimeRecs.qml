@@ -105,7 +105,8 @@ Singleton {
                          last: s.last || 0, firstAt: s.firstAt || 0, parts: parts });
         });
         // roots: the anime folders, so nothing already on disk is suggested even when it was never matched
-        return { shows: shows, dismissed: (Immersion.dismissedRecs || []).map(Number), roots: Immersion.animeRoots };
+        return { shows: shows, dismissed: (Immersion.dismissedRecs || []).map(Number),
+                 watched: (Immersion.watchedRecs || []).map(Number), roots: Immersion.animeRoots };
     }
     // re-rank from the caches (no network); skipped when the seeds didn't change
     function rank(force) {
@@ -257,6 +258,7 @@ Singleton {
         target: Immersion
         function onSeriesListChanged() { seedSoon.restart(); }
         function onDismissedRecsChanged() { seedSoon.restart(); }
+        function onWatchedRecsChanged() { seedSoon.restart(); }
     }
 
     FileView {
@@ -308,6 +310,14 @@ Singleton {
             if (!Number.isInteger(n) || n <= 0)
                 return "bad id";
             Immersion.dismissRec(n);
+            return "ok";
+        }
+        // mark a suggestion watched by AniList id (hidden with its franchise, COMPLETED on AniList; Undo toast)
+        function watched(id: string): string {
+            const n = Number(id);
+            if (!Number.isInteger(n) || n <= 0)
+                return "bad id";
+            Immersion.markRecWatched(n);
             return "ok";
         }
         function favorites(): string { return JSON.stringify(ar.favorites); }

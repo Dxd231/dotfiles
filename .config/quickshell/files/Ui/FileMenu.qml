@@ -375,6 +375,7 @@ Item {
                                 icon: modelData.icon || ""
                                 key: modelData.key || ""
                                 note: modelData.note || ""
+                                selected: !!modelData.selected
                                 tone: modelData.tone || "normal"
                                 onClicked: {
                                     const id = modelData.id;

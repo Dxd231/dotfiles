@@ -623,7 +623,19 @@ PanelWindow {
             readonly property rect a: win.popAnchor
             readonly property real roomAbove: a.y - 20
             readonly property real roomBelow: scene.height - (a.y + a.height) - 20
-            readonly property bool flip: height > roomAbove && roomBelow > roomAbove
+            property bool _flipLocked: false
+            property bool _latchedFlip: false
+            readonly property bool flip: _flipLocked ? _latchedFlip : (height > roomAbove && roomBelow > roomAbove)
+            readonly property real chosenRoom: flip ? roomBelow : roomAbove
+            onSettledChanged: {
+                if (settled && shown && !_flipLocked) {
+                    _latchedFlip = height > roomAbove && roomBelow > roomAbove;
+                    _flipLocked = true;
+                } else if (!settled) {
+                    _flipLocked = false;
+                }
+            }
+            onShownChanged: if (!shown) _flipLocked = false
 
             z: 20
             lookupOnly: true
@@ -633,7 +645,8 @@ PanelWindow {
             pinned: win.popPinned
             below: flip
             width: 420
-            maxBodyH: Math.max(120, Math.min(420, Math.max(roomAbove, roomBelow) - 260))
+            maxCardH: Math.max(260, chosenRoom)
+            maxBodyH: Math.max(120, Math.min(420, chosenRoom - 260))
             x: Math.max(12, Math.min(a.x + a.width / 2 - width / 2, scene.width - width - 12))
             y: Math.max(12, Math.min(scene.height - height - 12, flip ? a.y + a.height + 8 : a.y - height - 8))
 
@@ -650,6 +663,7 @@ PanelWindow {
                     win.popPinned = true;
             }
             onKanjiOpened: win.popPinned = true
+            onAltsOpened: win.popPinned = true
             onCloseRequested: win.closeWord()
         }
 

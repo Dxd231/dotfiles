@@ -123,6 +123,10 @@ pub fn add(state: &Path, path: &str) -> Result<(), String> {
     if !path.starts_with('/') {
         return Err("not an absolute path".into());
     }
+    // the Vault's files are never noted
+    if crate::vault::inside_str(path) {
+        return Ok(());
+    }
     let mut m = read_own(state);
     m.insert(path.to_string(), now());
     if m.len() > KEEP {
@@ -139,6 +143,10 @@ pub fn add(state: &Path, path: &str) -> Result<(), String> {
 }
 
 fn skip(path: &str, trash_dirs: &[String]) -> bool {
+    // the Vault: other apps may have noted its files (recently-used.xbel); they don't show
+    if crate::vault::inside_str(path) {
+        return true;
+    }
     if trash_dirs.iter().any(|t| path.starts_with(t.as_str())) {
         return true;
     }

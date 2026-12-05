@@ -137,7 +137,8 @@ static INDEX: Mutex<Option<Index>> = Mutex::new(None);
 
 impl Index {
     fn save(&self) {
-        let files: BTreeMap<&String, &Vec<String>> = self.files.iter().collect();
+        // the Vault's files keep their tags (in their xattrs) but never go into the index on disk
+        let files: BTreeMap<&String, &Vec<String>> = self.files.iter().filter(|(p, _)| !crate::vault::inside_str(p)).collect();
         let tmp = self.file.with_extension("json.tmp");
         if fs::write(&tmp, serde_json::to_vec(&json!({ "version": 1, "files": files })).unwrap_or_default()).is_ok() {
             let _ = fs::rename(&tmp, &self.file);

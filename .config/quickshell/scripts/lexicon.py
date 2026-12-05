@@ -1258,6 +1258,8 @@ def annotate(texts):
                            auto=store.is_auto(term, reading, rank))
                 tok["key"] = term + "|" + reading
                 tok["base"] = w.get("base") or w["lemma"]
+                if (w["s"], tok["base"]) in store.picks:
+                    tok["picked"] = True
                 flag_card(tok)
                 if KANJI.search(w["s"]):
                     tok["ruby"] = ruby(w["morph"])
@@ -1993,6 +1995,8 @@ def handle(req):
         s["uk"] = any(t.get("name") == "uk" for d in e.get("definitions", []) for t in d.get("tags", []))
         s["status"] = store.status(s["term"], s["reading"], s["rank"])
         s["auto"] = store.is_auto(s["term"], s["reading"], s["rank"])
+        base = req.get("base")
+        s["picked"] = (surface, base) in store.picks if base else any(k[0] == surface for k in store.picks)
         return s
     if op == "kanji":
         if not yom.alive():

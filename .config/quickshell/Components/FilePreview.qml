@@ -65,7 +65,7 @@ Item {
     // it shows (0 when this isn't a picture), else the height its text, list or glyph needs
     readonly property real naturalAspect: picBox.on ? picBox.ar : 0
     readonly property real naturalWidth: !picBox.on ? 0 : picBox.loaded.width > 0 ? Math.max(96, picBox.loaded.width * 2) : 1e6
-    readonly property real naturalHeight: view === "text" ? textBody.implicitHeight
+    readonly property real naturalHeight: view === "text" ? (textLoader.item ? textLoader.item.contentHeight : 0)
         : view === "dir" ? (count === 0 ? 96 : _dirGrid ? (dirLoader.item ? dirLoader.item.implicitHeight : 96) : dirCol.implicitHeight)
         : view === "glyph" || view === "missing" || view === "icon" ? glyphSize * 120 / 52
         : view === "wait" ? 96 : 0
@@ -151,31 +151,42 @@ Item {
             }
         }
 
-        // text and code: the first 4 KB, selectable
-        Flickable {
-            id: textFlick
+        // text and code: the first 4 KB, selectable. Built when the first text shows, then kept: built with
+        // its window it cost ~400 ms per window (every text item's font was matched again)
+        Loader {
+            id: textLoader
+            property bool used: false
             anchors.fill: parent
+            active: used || fp.view === "text"
             visible: fp.view === "text"
-            contentHeight: textBody.implicitHeight
-            boundsBehavior: Flickable.StopAtBounds
-            clip: true
-            TextEdit {
-                id: textBody
-                width: textFlick.width
-                readOnly: true
-                selectByMouse: true
-                wrapMode: TextEdit.Wrap
-                textFormat: TextEdit.PlainText
-                color: Colors.on_surface
-                selectionColor: Colors.primary
-                selectedTextColor: Colors.on_primary
-                font.family: fp.mono ? Typography.familyMono : Typography.family
-                font.pixelSize: Typography.size(fp.mono ? "bodyMedium" : "bodyLarge")
-                font.weight: Typography.weight(fp.mono ? "bodyMedium" : "bodyLarge")
-                font.letterSpacing: Typography.tracking(fp.mono ? "bodyMedium" : "bodyLarge")
-                text: fp.view === "text" ? fp.text + (fp.more ? "\n…" : "") : ""
+            onLoaded: used = true
+            sourceComponent: Component {
+                Flickable {
+                    id: textFlick
+                    anchors.fill: parent
+                    visible: fp.view === "text"
+                    contentHeight: textBody.implicitHeight
+                    boundsBehavior: Flickable.StopAtBounds
+                    clip: true
+                    TextEdit {
+                        id: textBody
+                        width: textFlick.width
+                        readOnly: true
+                        selectByMouse: true
+                        wrapMode: TextEdit.Wrap
+                        textFormat: TextEdit.PlainText
+                        color: Colors.on_surface
+                        selectionColor: Colors.primary
+                        selectedTextColor: Colors.on_primary
+                        font.family: fp.mono ? Typography.familyMono : Typography.family
+                        font.pixelSize: Typography.size(fp.mono ? "bodyMedium" : "bodyLarge")
+                        font.weight: Typography.weight(fp.mono ? "bodyMedium" : "bodyLarge")
+                        font.letterSpacing: Typography.tracking(fp.mono ? "bodyMedium" : "bodyLarge")
+                        text: fp.view === "text" ? fp.text + (fp.more ? "\n…" : "") : ""
+                    }
+                    onVisibleChanged: contentY = 0
+                }
             }
-            onVisibleChanged: contentY = 0
         }
 
         // folders: the first entries, folders first

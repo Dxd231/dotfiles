@@ -14,7 +14,7 @@ Design grammar for the desktop widget family hosted by `Modules/DesktopWidgets.q
 - **Nested inner containers** step down by at least one token: `Motion.shapeLargeIncreased` (20 px) or `Motion.shapeLarge` (16 px) inside 32 px cards, `Motion.shapeMedium` (12 px) for tight connected seams. Never use literal corner radii.
 - **Unplated sculptural faces** (`DesktopCard.plated: false`) let expressive geometry stand directly on the desktop without a grey wrapper box:
   - `WidgetClock`: interlocking two-tone digital blocks + docked pill, or scalloped `cookie12`/`cookie9` analog dial.
-  - `WidgetWeather` (simple face): dark overlapping double-circle (`176 px` temp + H/L circle interlocked with `120 px` raised circle holding an Android Weather v4 SVG).
+  - `WidgetWeather` (simple face): Android 16 M3E slanted `-38°` organic pebble (`252 × 162`, `secondary_container`) uniting two overlapping circles — a lower-left `surface_container` stage (`124 px` `MaterialShape`, resting `"circle"` and morphing to the live condition's M3E shape on hover) with an Android Weather v4 SVG, overlapped by an upper-right `primary_container` circle (`138 px`) holding the giant Google Sans Flex temperature + H/L.
   - `WidgetContinue`: unplated split-bento full-bleed cover tiles that morph `shapeExtraLarge` (28 px) → `shapeExtraExtraLarge` (48 px) on hover.
 
 ### 2. Color-Blocked Surfaces & Pairing
@@ -46,7 +46,7 @@ Design grammar for the desktop widget family hosted by `Modules/DesktopWidgets.q
 | Widget | Plated | Primary Role | Signature Android 16 Element |
 |---|---|---|---|
 | `WidgetClock` | No | `primary_container` + `tertiary_container` | 108 px interlocking XXL blocks + At-a-Glance dock / `cookie12` dial with bold `12/3/6/9` |
-| `WidgetWeather` | No | Dark tonal (`surface_container` + `surface_container_highest`) | 74 px `hero` temp + Android Weather v4 SVGs + 100 Hz `HourlyStrip` / dark overlapping double-circle compact face |
+| `WidgetWeather` | No | `secondary`/`primary_container` + `surface_container` well | Unified Android 16 card (32 px): front `secondary_container` (morphing collapse icon, 56 px temp + H/L, 4-hr strip, 2-day well, live telemetry) ↔ back `primary_container` (14-day `TempGraph` + 7-day well) / `-38°` slanted pebble compact face |
 | `WidgetNowPlaying` | Yes (32 px) | `MediaPalette.accentContainer` | 52 px circle↔squircle Play/Pause + `cookie4`→`sunny` cover + 12 px `WavyProgress` |
 | `WidgetContinue` | No | Full-bleed art + `primary`/`tertiary_container` dock | Split-bento 28→48 px hover morph + unobstructed top art + `cookie9`→`sunny` play medallion |
 | `WidgetWord` | Yes (32 px) | Front `primary_container` / Back `secondary_container` | Two-tone 3D flip + 44 px Zen Maru headword + `tertiary` hanko `ShapeBadge` seal |

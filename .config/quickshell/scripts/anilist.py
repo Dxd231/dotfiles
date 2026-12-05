@@ -26,6 +26,11 @@ A part is a season number ("1"), "ova", "sp" (never matched unless pinned) or "m
                           <state>/quickshell/immersion/anilist-details.json {"<id>": {desc, genres, score, studio,
                           related: [{id, rel, title, romaji, format, year, episodes, cover}], at}} (asked again after
                           30 days) and covers/anilist-<id>.jpg for the relations it lacks
+  anilist.py list        stdin [{op: "complete"|"restore", id}]  marks anime watched (COMPLETED, every episode)
+                          and undoes it. The entry as it was is kept in <state>/quickshell/immersion/anilist-marked.json
+                          {"<id>": {entry, prev: {status, progress} | null, at}}, so "restore" puts it back, or deletes
+                          the entry the mark created. An entry already COMPLETED/REPEATING is left alone.
+                          Prints {done: [ids], failed: [ids], error}
   search / pin also take "type": "MANGA"
 """
 import json
@@ -53,6 +58,7 @@ DETAILS_RETRY = 30 * 24 * 3600
 PLANNING = os.path.join(DIR, "anilist-planning.json")
 GUIDE = os.path.join(DIR, "anilist-guide.json")
 GUIDE_TTL = 3 * 3600
+MARKED = os.path.join(DIR, "anilist-marked.json")
 UA = "quickshell-library/1.0"
 MISS_RETRY = 24 * 3600
 MISS_VER = 2
@@ -726,6 +732,75 @@ def do_push(items):
     save(FILE, s)
 
 
+ENTRY_Q = "query($id:Int){ Media(id:$id, type:ANIME){ episodes mediaListEntry { id status progress } } }"
+SAVE_SP = ("mutation($id:Int,$s:MediaListStatus,$p:Int){ SaveMediaListEntry(mediaId:$id, status:$s, progress:$p)"
+           "{ id } }")
+SAVE_S = "mutation($id:Int,$s:MediaListStatus){ SaveMediaListEntry(mediaId:$id, status:$s){ id } }"
+DELETE = "mutation($id:Int){ DeleteMediaListEntry(id:$id){ deleted } }"
+
+
+def do_list(ops):
+    done, failed, error = [], [], ""
+    token = load(AUTH, {}).get("token")
+    marked = load(MARKED, {})
+    if not isinstance(marked, dict):
+        marked = {}
+    todo = [op for op in ops if isinstance(op, dict) and isinstance(op.get("id"), int) and op["id"] > 0
+            and op.get("op") in ("complete", "restore")]
+    try:
+        if not token:
+            error = "signed out"
+            failed = [op["id"] for op in todo]
+            todo = []
+        for n, op in enumerate(todo):
+            mid, key = op["id"], str(op["id"])
+            if op["op"] == "complete":
+                data = gql(ENTRY_Q, {"id": mid}, token)
+                if data is None:
+                    failed.append(mid)
+                    continue
+                med = data.get("Media") or {}
+                cur = med.get("mediaListEntry")
+                if cur and cur.get("status") in ("COMPLETED", "REPEATING"):
+                    done.append(mid)  # already finished there: nothing to change, nothing to undo
+                    continue
+                eps = med.get("episodes") or 0
+                r = gql(SAVE_SP if eps else SAVE_S, {"id": mid, "s": "COMPLETED", "p": eps} if eps
+                        else {"id": mid, "s": "COMPLETED"}, token)
+                entry = ((r or {}).get("SaveMediaListEntry") or {}).get("id")
+                if not entry:
+                    failed.append(mid)
+                    continue
+                marked[key] = {"entry": entry, "at": int(time.time()),
+                               "prev": {"status": cur.get("status") or "PLANNING", "progress": cur.get("progress") or 0}
+                               if cur else None}
+                done.append(mid)
+            else:
+                rec = marked.get(key)
+                if not isinstance(rec, dict):
+                    done.append(mid)  # the mark changed nothing (or failed): nothing to put back
+                    continue
+                prev = rec.get("prev")
+                if prev:
+                    r = gql(SAVE_SP, {"id": mid, "s": prev.get("status") or "PLANNING",
+                                      "p": int(prev.get("progress") or 0)}, token)
+                    ok = bool((r or {}).get("SaveMediaListEntry"))
+                else:
+                    r = gql(DELETE, {"id": rec.get("entry")}, token)
+                    ok = bool(((r or {}).get("DeleteMediaListEntry") or {}).get("deleted"))
+                if ok:
+                    marked.pop(key, None)
+                    done.append(mid)
+                else:
+                    failed.append(mid)
+    except RateLimited:
+        error = "rate limited"
+        failed += [op["id"] for op in todo[n:]]
+    finally:
+        save(MARKED, marked)
+    print(json.dumps({"done": done, "failed": failed, "error": error}))
+
+
 BANNER_PAGE = "query($ids:[Int]){ Page(perPage:50){ media(id_in:$ids, type:ANIME){ id bannerImage } } }"
 
 
@@ -1041,6 +1116,8 @@ def main():
             do_match_manga(arg or [])
         elif cmd == "push_manga":
             do_push_manga(arg or [])
+        elif cmd == "list":
+            do_list(arg if isinstance(arg, list) else [])
         elif cmd == "client":
             s = state()
             s["clientId"] = (arg or {}).get("clientId") or ""

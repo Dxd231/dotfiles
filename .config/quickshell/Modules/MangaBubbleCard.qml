@@ -584,8 +584,20 @@ Item {
         readonly property rect a: root.popAnchor
         readonly property real roomAbove: a.y - 20
         readonly property real roomBelow: root.height - (a.y + a.height) - 20
-        // above the word when the whole card fits there, else on the roomier side
-        readonly property bool flip: height > roomAbove && roomBelow > roomAbove
+        // above the word when the whole card fits there, else on the roomier side; locked once settled so expanding never flips away from the mouse
+        property bool _flipLocked: false
+        property bool _latchedFlip: false
+        readonly property bool flip: _flipLocked ? _latchedFlip : (height > roomAbove && roomBelow > roomAbove)
+        readonly property real chosenRoom: flip ? roomBelow : roomAbove
+        onSettledChanged: {
+            if (settled && shown && !_flipLocked) {
+                _latchedFlip = height > roomAbove && roomBelow > roomAbove;
+                _flipLocked = true;
+            } else if (!settled) {
+                _flipLocked = false;
+            }
+        }
+        onShownChanged: if (!shown) _flipLocked = false
 
         canMine: true
         tok: root.popTok
@@ -594,7 +606,8 @@ Item {
         pinned: root.popPinned
         below: flip
         width: 420
-        maxBodyH: Math.max(120, Math.min(420, Math.max(roomAbove, roomBelow) - 260))
+        maxCardH: Math.max(260, chosenRoom)
+        maxBodyH: Math.max(120, Math.min(420, chosenRoom - 260))
         x: Math.max(12, Math.min(a.x - width / 2 + a.width / 2, root.width - width - 12))
         y: Math.max(12, Math.min(root.height - height - 12, flip ? a.y + a.height + 8 : a.y - height - 8))
 
@@ -612,6 +625,7 @@ Item {
                 root.popPinned = true;
         }
         onKanjiOpened: root.popPinned = true
+        onAltsOpened: root.popPinned = true
         onPicked: s => Lexicon.mark(popup.tok, s)
         onCloseRequested: root.closeWord()
         // another entry was chosen: the bubble is cut again and the card follows the word once the cut is in

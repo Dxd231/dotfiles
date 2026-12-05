@@ -109,7 +109,8 @@ pub fn places() -> Value {
     let dir = |d: Option<PathBuf>| d.map(|d| d.to_string_lossy().into_owned());
     let media = json!({ "pictures": dir(dirs::picture_dir()), "videos": dir(dirs::video_dir()), "music": dir(dirs::audio_dir()),
                         "manga": manga_roots().iter().map(|r| r.to_string_lossy().into_owned()).collect::<Vec<_>>() });
-    json!({ "home": h.to_string_lossy(), "favorites": fav, "pins": crate::bookmarks::read(), "media": media, "disks": disks, "trash": data.join("Trash/files").to_string_lossy() })
+    json!({ "home": h.to_string_lossy(), "favorites": fav, "pins": crate::bookmarks::read(), "media": media, "disks": disks, "trash": data.join("Trash/files").to_string_lossy(),
+           "trashes": crate::trash::all_files(&data.join("Trash")).iter().map(|d| d.to_string_lossy().into_owned()).collect::<Vec<_>>() })
 }
 
 #[cfg(test)]

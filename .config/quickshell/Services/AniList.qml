@@ -27,6 +27,10 @@ Singleton {
     property var details: ({})
     property string _matchSig: ""
     property string _mangaSig: ""
+    // list changes waiting to go out: [{op: "complete" | "restore", id}]
+    property var _listOps: []
+    // AniList didn't take a "watched" mark or its undo (error: "signed out", "rate limited" or "")
+    signal listFailed(string error)
 
     function entryFor(key, season) {
         const m = matches[key + "|" + (season || 1)];
@@ -145,6 +149,25 @@ Singleton {
         loginProc.run({ token: token, clientId: id });
     }
     function logout() { logoutProc.run(null); }
+    // mark an anime watched on your list (COMPLETED, every episode); unmarkWatched puts the entry back as it was
+    function markWatched(id) { _listOp("complete", id); }
+    function unmarkWatched(id) { _listOp("restore", id); }
+    function _listOp(op, id) {
+        const n = Number(id);
+        if (!connected || !Number.isInteger(n) || n <= 0)
+            return;
+        // an undo before the mark went out cancels both
+        const i = op === "restore" ? _listOps.findIndex(o => o.op === "complete" && o.id === n) : -1;
+        _listOps = i >= 0 ? _listOps.filter((o, j) => j !== i) : _listOps.concat([{ op: op, id: n }]);
+        listSoon.restart();
+    }
+    function _flushList() {
+        if (listProc.running || _listOps.length === 0)
+            return;
+        const ops = _listOps;
+        _listOps = [];
+        listProc.run(ops);
+    }
     function saveClient(id) {
         clientId = id;
         clientProc.run({ clientId: id });
@@ -157,6 +180,32 @@ Singleton {
     Runner { id: pinProc; sub: "pin" }
     Runner { id: clientProc; sub: "client" }
     Runner { id: logoutProc; sub: "logout" }
+    Runner {
+        id: listProc
+        sub: "list"
+        onFinished: text => {
+            try {
+                const r = JSON.parse(text);
+                if ((r.failed || []).length > 0)
+                    al.listFailed(r.error || "");
+            } catch (e) {
+                al.listFailed("");
+            }
+        }
+    }
+    Connections {
+        target: listProc
+        function onRunningChanged() {
+            if (!listProc.running)
+                al._flushList();
+        }
+    }
+    // a short wait lets a quick Undo cancel the mark before anything is sent
+    Timer {
+        id: listSoon
+        interval: 1500
+        onTriggered: al._flushList()
+    }
     Runner {
         id: searchProc
         sub: "search"

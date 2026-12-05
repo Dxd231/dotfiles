@@ -100,6 +100,164 @@ BarPopup {
         return Qt.formatDate(Tasks.dateOf(k), "ddd d MMM");
     }
 
+    // ---- header: icon badge + title + Today | Stats connected switcher ----
+    RowLayout {
+        Layout.fillWidth: true
+        spacing: 10
+
+        ShapeBadge {
+            width: 36
+            height: 36
+            shapeRest: "cookie9"
+            shapeActive: "star4"
+            active: Anki.goalMet
+            spinning: false
+            color: Anki.overGoal
+                ? Colors.tertiary_container
+                : Anki.goalMet ? Colors.secondary_container : Colors.primary_container
+
+            Icon {
+                anchors.centerIn: parent
+                size: 18
+                name: "style"
+                color: Anki.overGoal
+                    ? Colors.on_tertiary_container
+                    : Anki.goalMet ? Colors.on_secondary_container : Colors.on_primary_container
+            }
+        }
+
+        ColumnLayout {
+            Layout.fillWidth: true
+            Layout.minimumWidth: 0
+            spacing: 0
+
+            StyledText {
+                Layout.fillWidth: true
+                role: "titleMedium"
+                emphasized: true
+                color: Colors.on_surface
+                text: "Anki"
+            }
+            StyledText {
+                Layout.fillWidth: true
+                role: "labelMedium"
+                color: Anki.due > 0 ? Colors.tertiary : Colors.on_surface_variant
+                text: {
+                    if (!Anki.fresh && !Anki.online)
+                        return AnkiReview.enabled ? "Starting..." : "Anki offline";
+                    if (Anki.due > 0)
+                        return Anki.due + " due" + (Anki.streak > 0 ? (" · " + Anki.streak + "d") : "");
+                    return Anki.streak > 0 ? (Anki.streak + "d streak") : "All caught up";
+                }
+            }
+        }
+
+        // M3E connected 2-segment page switcher (100 Hz spring corners + ButtonGroup press physics)
+        ButtonGroup {
+            spacing: 2
+            expandedRatio: 0.08
+            minCompressRatio: 0.90
+
+            Clickable {
+                id: ankiTodayTab
+                checkable: true
+                checked: win.page === "home"
+                implicitHeight: 34
+                implicitWidth: ankiTodayTabRow.implicitWidth + 18
+                color: checked ? Colors.secondary_container : Colors.surface_container_high
+                contentColor: checked ? Colors.on_secondary_container : Colors.on_surface_variant
+                SpringValue {
+                    id: ankiTodayOuter
+                    target: ankiTodayTab.pressed ? Motion.shapeSmall : 17
+                    stiffness: 800; ratio: 0.6; epsilon: 0.05
+                    instant: !win.isOpen
+                }
+                SpringValue {
+                    id: ankiTodayInner
+                    target: ankiTodayTab.pressed ? Motion.shapeExtraSmall : (ankiTodayTab.checked ? 17 : Motion.shapeSmall)
+                    stiffness: 800; ratio: 0.6; epsilon: 0.05
+                    instant: !win.isOpen
+                }
+                topLeftRadius: ankiTodayOuter.value
+                bottomLeftRadius: ankiTodayOuter.value
+                topRightRadius: ankiTodayInner.value
+                bottomRightRadius: ankiTodayInner.value
+                onClicked: {
+                    UiCues.play("tap");
+                    win.page = "home";
+                }
+
+                Row {
+                    id: ankiTodayTabRow
+                    anchors.centerIn: parent
+                    spacing: 5
+                    Icon {
+                        anchors.verticalCenter: parent.verticalCenter
+                        size: 15
+                        name: "home"
+                        color: ankiTodayTab.contentColor
+                    }
+                    StyledText {
+                        anchors.verticalCenter: parent.verticalCenter
+                        role: "labelLarge"
+                        emphasized: true
+                        color: ankiTodayTab.contentColor
+                        text: "Home"
+                    }
+                }
+            }
+
+            Clickable {
+                id: ankiStatsTab
+                checkable: true
+                checked: win.page === "stats"
+                implicitHeight: 34
+                implicitWidth: ankiStatsTabRow.implicitWidth + 18
+                color: checked ? Colors.secondary_container : Colors.surface_container_high
+                contentColor: checked ? Colors.on_secondary_container : Colors.on_surface_variant
+                SpringValue {
+                    id: ankiStatsInner
+                    target: ankiStatsTab.pressed ? Motion.shapeExtraSmall : (ankiStatsTab.checked ? 17 : Motion.shapeSmall)
+                    stiffness: 800; ratio: 0.6; epsilon: 0.05
+                    instant: !win.isOpen
+                }
+                SpringValue {
+                    id: ankiStatsOuter
+                    target: ankiStatsTab.pressed ? Motion.shapeSmall : 17
+                    stiffness: 800; ratio: 0.6; epsilon: 0.05
+                    instant: !win.isOpen
+                }
+                topLeftRadius: ankiStatsInner.value
+                bottomLeftRadius: ankiStatsInner.value
+                topRightRadius: ankiStatsOuter.value
+                bottomRightRadius: ankiStatsOuter.value
+                onClicked: {
+                    UiCues.play("tap");
+                    win.page = "stats";
+                }
+
+                Row {
+                    id: ankiStatsTabRow
+                    anchors.centerIn: parent
+                    spacing: 5
+                    Icon {
+                        anchors.verticalCenter: parent.verticalCenter
+                        size: 15
+                        name: "trending_up"
+                        color: ankiStatsTab.contentColor
+                    }
+                    StyledText {
+                        anchors.verticalCenter: parent.verticalCenter
+                        role: "labelLarge"
+                        emphasized: true
+                        color: ankiStatsTab.contentColor
+                        text: "Stats"
+                    }
+                }
+            }
+        }
+    }
+
     // ---- shared-axis page deck (Home <-> Stats) ----
     Item {
         id: pageDeck
@@ -218,12 +376,6 @@ BarPopup {
                                 active: Anki.goalMet
                                 color: win.heroPillFg
                                 text: Anki.overGoal ? "Overdrive" : Anki.goalMet ? "Goal met" : "Daily mining"
-                            }
-                            Icon {
-                                anchors.verticalCenter: parent.verticalCenter
-                                size: 14
-                                name: "chevron_right"
-                                color: win.heroPillFg
                             }
                         }
                     }
@@ -564,7 +716,7 @@ BarPopup {
             }
         } // end homePage
 
-        // ==== STATS PAGE (opened by clicking the Hero Card or Streak/Best tiles) ====
+        // ==== STATS PAGE (opened via Stats tab or Hero/Streak tiles) ====
         ColumnLayout {
             id: statsPage
             width: pageDeck.width
@@ -574,54 +726,6 @@ BarPopup {
             visible: pageSlide.value > 0.01
             enabled: win.page === "stats"
             spacing: 12
-
-            // Stats page header with back button
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 8
-
-                IconButton {
-                    size: "xs"
-                    style: "tonal"
-                    icon: "arrow_back"
-                    iconSize: 18
-                    onClicked: {
-                        UiCues.play("tap");
-                        win.page = "home";
-                    }
-                    Tooltip {
-                        text: "Back to overview"
-                        below: true
-                    }
-                }
-
-                StyledText {
-                    role: "titleMedium"
-                    emphasized: true
-                    preset: "editorial"
-                    color: Colors.on_surface
-                    text: "Mining activity"
-                }
-
-                Item { Layout.fillWidth: true }
-
-                Rectangle {
-                    implicitHeight: 24
-                    implicitWidth: statsTodayTxt.implicitWidth + 14
-                    radius: height / 2
-                    color: Colors.tertiary_container
-
-                    StyledText {
-                        id: statsTodayTxt
-                        anchors.centerIn: parent
-                        role: "labelSmall"
-                        emphasized: true
-                        preset: "badge"
-                        color: Colors.on_tertiary_container
-                        text: Anki.minedToday + "/" + Anki.todayGoal + " today"
-                    }
-                }
-            }
 
             // ---- cards per day heatmap card ----
             Rectangle {

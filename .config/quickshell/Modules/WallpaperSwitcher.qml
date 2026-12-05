@@ -2089,8 +2089,8 @@ Item {
                 anchors.left: parent.left
                 anchors.topMargin: 28 - (1 - stage.openT) * 16
                 anchors.leftMargin: 36
-                implicitWidth: Math.min(headerRow.implicitWidth + 28, parent.width - 72)
-                implicitHeight: 68
+                implicitWidth: Math.min(8 + headerRow.implicitWidth + 20, parent.width - 144)
+                implicitHeight: 56
                 width: implicitWidth
                 height: implicitHeight
                 opacity: stage.openT
@@ -2106,21 +2106,14 @@ Item {
                     Row {
                         id: headerRow
                         anchors.verticalCenter: parent.verticalCenter
-                        x: 10
+                        anchors.left: parent.left
+                        anchors.leftMargin: 8
                         spacing: 12
 
-                        IconButton {
-                            anchors.verticalCenter: parent.verticalCenter
-                            icon: "close"
-                            style: "tonal"
-                            size: "s"
-                            onClicked: root.isOpen = false
-                            Tooltip { text: "Close"; keys: "Esc"; below: true }
-                        }
                         Item {
                             anchors.verticalCenter: parent.verticalCenter
-                            width: 44
-                            height: 44
+                            width: 42
+                            height: 42
                             MorphShape {
                                 anchors.fill: parent
                                 shape: root.selShape
@@ -2135,29 +2128,38 @@ Item {
                                 color: Colors.on_primary_container
                             }
                         }
-                        Column {
+                        StyledText {
                             anchors.verticalCenter: parent.verticalCenter
-                            spacing: 0
-                            StyledText {
-                                role: "titleLarge"
-                                emphasized: true
-                                preset: "editorial"
-                                color: Colors.on_surface
-                                text: "Wallpaper & style"
-                            }
-                            StyledText {
-                                role: "labelMedium"
-                                color: Colors.on_surface_variant
-                                text: "Colors follow your wallpaper"
-                            }
-                        }
-                        InfoPill {
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: root.colorMode === "dark" ? "Dark" : "Light"
-                            container: Colors.secondary_container
-                            content: Colors.on_secondary_container
+                            role: "titleLarge"
+                            emphasized: true
+                            preset: "editorial"
+                            color: Colors.on_surface
+                            text: "Wallpaper & style"
                         }
                     }
+                }
+            }
+
+            // ---- close button (top-right) ----
+            Item {
+                id: closeWrap
+                anchors.top: parent.top
+                anchors.right: parent.right
+                anchors.topMargin: 28 - (1 - stage.openT) * 16
+                anchors.rightMargin: 36
+                width: 56
+                height: 56
+                opacity: stage.openT
+
+                Elevation { anchors.fill: closeBtn; radius: closeBtn.radius; level: 3 }
+                IconButton {
+                    id: closeBtn
+                    anchors.fill: parent
+                    icon: "close"
+                    style: "tonal"
+                    size: "m"
+                    onClicked: root.isOpen = false
+                    Tooltip { text: "Close"; keys: "Esc"; below: true }
                 }
             }
 
